@@ -8,10 +8,14 @@ import { prepareAvatarFile } from '../utils/avatar'
 
 const MAX_HANDLES = 5
 
-function mergeHandles(existing: string[], rawInput: string): string[] {
+function mergeHandles(
+  existing: string[],
+  rawInput: string,
+  normalize?: (value: string) => string
+): string[] {
   const parts = rawInput
     .split(/[\s,，;；\n]+/)
-    .map((s) => s.trim())
+    .map((s) => (normalize ? normalize(s.trim()) : s.trim()))
     .filter(Boolean)
   const next = [...existing]
   const seen = new Set(existing.map((h) => h.toLowerCase()))
@@ -25,24 +29,34 @@ function mergeHandles(existing: string[], rawInput: string): string[] {
   return next
 }
 
+function normalizeNowCoderUid(raw: string): string {
+  const m = raw.match(/(?:profile\/|uid=)(\d+)/i)
+  if (m) return m[1]
+  return raw.replace(/^uid[:：\s]*/i, '').trim()
+}
+
 function HandleListEditor({
   label,
+  hint,
   placeholder,
   handles,
   draft,
   onDraftChange,
   onChange,
+  normalizeItem,
 }: {
   label: string
+  hint?: string
   placeholder: string
   handles: string[]
   draft: string
   onDraftChange: (v: string) => void
   onChange: (next: string[]) => void
+  normalizeItem?: (value: string) => string
 }) {
   const handleAdd = () => {
     if (!draft.trim()) return
-    const next = mergeHandles(handles, draft)
+    const next = mergeHandles(handles, draft, normalizeItem)
     onChange(next)
     onDraftChange('')
   }
@@ -60,11 +74,14 @@ function HandleListEditor({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <label className="text-base font-medium text-[#1D1D1F]">{label}</label>
-        <span className="text-xs text-[#6E6E73]">
-          已添加 {handles.length} / {MAX_HANDLES} 个
-        </span>
+      <div className="space-y-0.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <label className="text-base font-medium text-[#1D1D1F]">{label}</label>
+          <span className="text-xs text-[#6E6E73]">
+            已添加 {handles.length} / {MAX_HANDLES} 个
+          </span>
+        </div>
+        {hint && <p className="text-xs text-[#86868B]">{hint}</p>}
       </div>
 
       {handles.length > 0 && (
@@ -141,6 +158,8 @@ export function SettingsPage() {
   const [cfDraft, setCfDraft] = useState('')
   const [atcoderHandles, setAtcoderHandles] = useState<string[]>([])
   const [atcoderDraft, setAtcoderDraft] = useState('')
+  const [nowcoderHandles, setNowcoderHandles] = useState<string[]>([])
+  const [nowcoderDraft, setNowcoderDraft] = useState('')
   const [handleMsg, setHandleMsg] = useState<string | null>(null)
   const [handleErr, setHandleErr] = useState<string | null>(null)
   const [savingHandles, setSavingHandles] = useState(false)
@@ -166,6 +185,13 @@ export function SettingsPage() {
             ? [user.atcoder_handle]
             : []
       )
+      setNowcoderHandles(
+        user.nowcoder_handles?.length
+          ? user.nowcoder_handles
+          : user.nowcoder_handle
+            ? [user.nowcoder_handle]
+            : []
+      )
     }
   }, [user])
 
@@ -179,16 +205,22 @@ export function SettingsPage() {
 
     const finalCf = cfDraft.trim() ? mergeHandles(cfHandles, cfDraft) : cfHandles
     const finalAc = atcoderDraft.trim() ? mergeHandles(atcoderHandles, atcoderDraft) : atcoderHandles
+    const finalNc = nowcoderDraft.trim()
+      ? mergeHandles(nowcoderHandles, nowcoderDraft, normalizeNowCoderUid)
+      : nowcoderHandles
     setCfHandles(finalCf)
     setCfDraft('')
     setAtcoderHandles(finalAc)
     setAtcoderDraft('')
+    setNowcoderHandles(finalNc)
+    setNowcoderDraft('')
 
     setSavingHandles(true)
     try {
       await api.bindHandles({
         cf_handles: finalCf,
         atcoder_handles: finalAc,
+        nowcoder_handles: finalNc,
         verify_online: true,
       })
       await refreshMe()
@@ -206,7 +238,7 @@ export function SettingsPage() {
     setRefreshing(true)
     try {
       await api.refreshExternal()
-      setHandleMsg('所有关联的 Codeforces / AtCoder 账号均已刷新！')
+      setHandleMsg('所有关联的 Codeforces / AtCoder / 牛客账号均已刷新！')
     } catch (err) {
       setHandleErr(err instanceof Error ? err.message : '刷新失败')
     } finally {
@@ -374,6 +406,17 @@ export function SettingsPage() {
               draft={atcoderDraft}
               onDraftChange={setAtcoderDraft}
               onChange={setAtcoderHandles}
+            />
+
+            <HandleListEditor
+              label="牛客账号（UID）"
+              hint="填写牛客竞赛个人主页 URL 中的纯数字 UID（如 ac.nowcoder.com/acm/contest/profile/123456 填 123456，也可直接粘贴链接）"
+              placeholder="输入牛客数字 UID 或粘贴主页链接后点添加"
+              handles={nowcoderHandles}
+              draft={nowcoderDraft}
+              onDraftChange={setNowcoderDraft}
+              onChange={setNowcoderHandles}
+              normalizeItem={normalizeNowCoderUid}
             />
 
             <div className="flex flex-wrap items-center gap-3 pt-1">

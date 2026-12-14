@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { UserAvatar } from './UserAvatar'
 import type { LeaderboardRow } from '../types'
-import { formatDelta, getAtCoderRatingTier, getCfRatingTier } from '../utils/colors'
+import { formatDelta, getCfRatingTier, getExternalProfileUrl, getExternalRatingTier } from '../utils/colors'
 
 interface TopThreePodiumProps {
   topThree: LeaderboardRow[]
@@ -88,29 +88,31 @@ function ExternalPlatformRow({
   maxRating,
   rankTitle,
 }: {
-  platform: 'codeforces' | 'atcoder'
-  handle: string | null
+  platform: 'codeforces' | 'atcoder' | 'nowcoder'
+  handle: string | null | undefined
   handles?: string[]
-  rating: number | null
+  rating: number | null | undefined
   maxRating?: number | null
   rankTitle?: string | null
 }) {
-  const isCF = platform === 'codeforces'
-  const shortLabel = isCF ? 'CF' : 'ATC'
-  const fullLabel = isCF ? 'Codeforces' : 'AtCoder'
+  const shortLabel = platform === 'codeforces' ? 'CF' : platform === 'atcoder' ? 'ATC' : '牛客'
+  const fullLabel = platform === 'codeforces' ? 'Codeforces' : platform === 'atcoder' ? 'AtCoder' : '牛客'
+  const badgeTone =
+    platform === 'codeforces'
+      ? 'bg-blue-50/90 text-[#0071E3] ring-blue-200/70'
+      : platform === 'atcoder'
+        ? 'bg-slate-100/90 text-[#1D1D1F] ring-black/[0.08]'
+        : 'bg-emerald-50/90 text-emerald-700 ring-emerald-200/70'
   const allHandles = handles && handles.length > 0 ? handles : handle ? [handle] : []
   const extraCount = Math.max(0, allHandles.length - 1)
-  const profileUrl = handle
-    ? isCF
-      ? `https://codeforces.com/profile/${encodeURIComponent(handle)}`
-      : `https://atcoder.jp/users/${encodeURIComponent(handle)}`
-    : null
-  const tier = isCF ? getCfRatingTier(rating) : getAtCoderRatingTier(rating)
+  const profileUrl = handle ? getExternalProfileUrl(platform, handle) : null
+  const normalizedRating = rating ?? null
+  const tier = getExternalRatingTier(platform, normalizedRating)
 
   const tooltip = handle
     ? [
         `${fullLabel}: ${allHandles.join('、')}`,
-        rating !== null ? `当前 ${rating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
+        normalizedRating !== null ? `当前 ${normalizedRating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
         maxRating !== null && maxRating !== undefined ? `最高 ${maxRating}` : null,
       ]
         .filter(Boolean)
@@ -118,14 +120,10 @@ function ExternalPlatformRow({
     : `暂未绑定 ${fullLabel}`
 
   return (
-    <div className="flex items-center justify-between gap-2 py-2.5" title={tooltip}>
+    <div className="flex items-center justify-between gap-2 py-2" title={tooltip}>
       <div className="flex min-w-0 items-center gap-2">
         <span
-          className={`inline-flex w-10 shrink-0 items-center justify-center rounded-lg px-1.5 py-0.5 text-xs font-bold tracking-tight ring-1 ${
-            isCF
-              ? 'bg-blue-50/90 text-[#0071E3] ring-blue-200/70'
-              : 'bg-slate-100/90 text-[#1D1D1F] ring-black/[0.08]'
-          }`}
+          className={`inline-flex w-10 shrink-0 items-center justify-center rounded-lg px-1.5 py-0.5 text-xs font-bold tracking-tight ring-1 ${badgeTone}`}
         >
           {shortLabel}
         </span>
@@ -158,7 +156,7 @@ function ExternalPlatformRow({
             className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-sm font-semibold tabular-nums ${tier.bgClass}`}
             style={{ color: tier.color }}
           >
-            {rating ?? 'Unrated'}
+            {normalizedRating ?? 'Unrated'}
           </span>
         ) : (
           <span className="px-1 font-mono text-sm text-[#C7C7CC]">-</span>
@@ -292,7 +290,7 @@ function PodiumCard({
           </div>
         </div>
 
-        {/* Codeforces & AtCoder profile details */}
+        {/* Codeforces, AtCoder & NowCoder profile details */}
         <div className="mt-3 w-full divide-y divide-black/[0.06] rounded-2xl border border-black/[0.05] bg-[#F5F5F7]/70 px-3.5 text-left">
           <ExternalPlatformRow
             platform="codeforces"
@@ -309,6 +307,14 @@ function PodiumCard({
             rating={row.atcoder_rating}
             maxRating={row.atcoder_max_rating}
             rankTitle={row.atcoder_rank_title}
+          />
+          <ExternalPlatformRow
+            platform="nowcoder"
+            handle={row.nowcoder_handle}
+            handles={row.nowcoder_handles}
+            rating={row.nowcoder_rating}
+            maxRating={row.nowcoder_max_rating}
+            rankTitle={row.nowcoder_rank_title}
           />
         </div>
 

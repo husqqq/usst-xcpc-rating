@@ -4,6 +4,7 @@ import type {
   AdminHonorBatchImportResponse,
   AdminHonorImportPreviewResponse,
   AdminMember,
+  AdminOfflineContestCreate,
   AdminSeasonBackfillResponse,
   AdminSeasonBackfillsResponse,
   AdminUpdateContestRosterRequest,
@@ -17,9 +18,13 @@ import type {
   HonorContestOut,
   HonorsResponse,
   LeaderboardResponse,
+  OfflineContestOut,
+  OnlineContestDetailResponse,
+  OnlineContestSummary,
   SeasonOut,
   SeasonReplayStatusOut,
   SkippedMember,
+  UpcomingContestCard,
   UserProfileResponse,
   UserSummary,
 } from '../types'
@@ -119,13 +124,39 @@ export const api = {
     const qs = q.toString()
     return request<HonorsResponse>(`/api/honors${qs ? `?${qs}` : ''}`)
   },
+  getUpcomingContests: () => request<UpcomingContestCard[]>('/api/upcoming-contests'),
+  listOnlineContests: (params?: {
+    platform?: string
+    phase?: string
+    include_hidden?: boolean
+    limit?: number
+  }) => {
+    const q = new URLSearchParams()
+    if (params?.platform) q.set('platform', params.platform)
+    if (params?.phase) q.set('phase', params.phase)
+    if (params?.include_hidden) q.set('include_hidden', 'true')
+    if (params?.limit) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<OnlineContestSummary[]>(`/api/online-contests${qs ? `?${qs}` : ''}`)
+  },
+  getOnlineContestDetail: (platform: string, externalId: string) =>
+    request<OnlineContestDetailResponse>(
+      `/api/online-contests/${encodeURIComponent(platform)}/${encodeURIComponent(externalId)}`
+    ),
+  refreshOnlineContest: (platform: string, externalId: string) =>
+    request<OnlineContestDetailResponse>(
+      `/api/online-contests/${encodeURIComponent(platform)}/${encodeURIComponent(externalId)}/refresh`,
+      { method: 'POST' }
+    ),
 
   // Member Profile
   bindHandles: (payload: {
     cf_handle?: string | null
     atcoder_handle?: string | null
+    nowcoder_handle?: string | null
     cf_handles?: string[]
     atcoder_handles?: string[]
+    nowcoder_handles?: string[]
     verify_online?: boolean
   }) =>
     request<ExternalRatingOut[]>('/api/profile/handles', {
@@ -176,6 +207,13 @@ export const api = {
       is_active?: boolean
       clear_cf_handle?: boolean
       clear_atcoder_handle?: boolean
+      clear_nowcoder_handle?: boolean
+      cf_handle?: string | null
+      atcoder_handle?: string | null
+      nowcoder_handle?: string | null
+      cf_handles?: string[]
+      atcoder_handles?: string[]
+      nowcoder_handles?: string[]
     }
   ) =>
     request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}`, {
@@ -292,4 +330,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ items }),
     }),
+
+  // Admin Online & Offline Contests
+  adminSyncOnlineContests: () =>
+    request<Record<string, unknown>>('/api/admin/online-contests/sync', { method: 'POST' }),
+  adminSetOnlineContestHidden: (contestId: number, is_hidden: boolean) =>
+    request<{ id: number; platform: string; external_id: string; is_hidden: boolean }>(
+      `/api/admin/online-contests/${contestId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ is_hidden }),
+      }
+    ),
+  adminListOfflineContests: () => request<OfflineContestOut[]>('/api/admin/offline-contests'),
+  adminCreateOfflineContest: (payload: AdminOfflineContestCreate) =>
+    request<OfflineContestOut>('/api/admin/offline-contests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateOfflineContest: (id: number, payload: Partial<AdminOfflineContestCreate>) =>
+    request<OfflineContestOut>(`/api/admin/offline-contests/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteOfflineContest: (id: number) =>
+    request<void>(`/api/admin/offline-contests/${id}`, { method: 'DELETE' }),
 }

@@ -8,8 +8,10 @@ export interface UserSummary {
   is_active: boolean
   cf_handle: string | null
   atcoder_handle: string | null
+  nowcoder_handle?: string | null
   cf_handles?: string[]
   atcoder_handles?: string[]
+  nowcoder_handles?: string[]
   avatar_url?: string | null
   created_at: string
 }
@@ -53,7 +55,7 @@ export interface SeasonReplayStatusOut {
 
 export interface ExternalRatingOut {
   id?: number | null
-  platform: 'codeforces' | 'atcoder' | string
+  platform: 'codeforces' | 'atcoder' | 'nowcoder' | string
   handle: string
   is_primary?: boolean
   current_rating: number | null
@@ -88,6 +90,7 @@ export interface TrainingSummaryOut {
   total_solved: number
   cf_solved: number
   atcoder_solved: number
+  nowcoder_solved?: number
   solved_7d: number
   solved_30d: number
   total_submissions: number
@@ -121,6 +124,11 @@ export interface LeaderboardRow {
   atcoder_rating: number | null
   atcoder_max_rating?: number | null
   atcoder_rank_title?: string | null
+  nowcoder_handle?: string | null
+  nowcoder_handles?: string[]
+  nowcoder_rating?: number | null
+  nowcoder_max_rating?: number | null
+  nowcoder_rank_title?: string | null
 }
 
 export interface LeaderboardResponse {
@@ -512,4 +520,116 @@ export interface AdminSeasonBackfillResponse {
   updated_contests_count: number
   added_entries_count: number
   replay_queued: boolean
+}
+
+export type OnlinePlatform = 'codeforces' | 'atcoder' | 'nowcoder'
+export type OnlineContestPhase = 'BEFORE' | 'CODING' | 'FINISHED'
+
+export interface OnlineContestProblem {
+  index: string
+  problem_id?: string | null
+  title?: string | null
+  url?: string | null
+  rating?: number | null
+  points?: number | null
+}
+
+export interface OnlineProblemCell {
+  status: 'ac' | 'upsolved' | 'wa' | 'none'
+  time_seconds?: number | null
+  wrong_count?: number
+  points?: number | null
+  first_blood?: boolean
+}
+
+export interface OnlineContestSummary {
+  id: number
+  platform: OnlinePlatform | string
+  external_id: string
+  title: string
+  phase: OnlineContestPhase | string
+  start_time: string
+  duration_seconds: number
+  url: string
+  problems_count: number
+  participants_count: number
+  bound_members_count: number
+  standings_synced_at: string | null
+  is_hidden?: boolean
+}
+
+export interface OnlineContestDetail extends OnlineContestSummary {
+  problems: OnlineContestProblem[]
+}
+
+export interface OnlineContestResultRow {
+  team_rank: number | null
+  global_rank: number | null
+  student_id: string
+  display_name: string
+  grade: string | null
+  avatar_url?: string | null
+  is_active: boolean
+  handle: string
+  handle_display?: string | null
+  solved_count: number
+  points?: number | null
+  penalty_seconds?: number | null
+  old_rating?: number | null
+  new_rating?: number | null
+  rating_delta?: number | null
+  performance?: number | null
+  problems: Record<string, OnlineProblemCell>
+}
+
+export interface OnlineBoundMemberOut {
+  student_id: string
+  display_name: string
+  grade: string | null
+  avatar_url?: string | null
+  handles: string[]
+  primary_handle: string
+  handle_display?: string | null
+  current_rating: number | null
+  rank_title: string | null
+}
+
+export interface OnlineContestDetailResponse {
+  contest: OnlineContestDetail
+  results: OnlineContestResultRow[]
+  bound_members: OnlineBoundMemberOut[]
+}
+
+export interface UpcomingContestCard {
+  kind: 'offline' | 'online'
+  id: number
+  platform?: OnlinePlatform | string | null
+  external_id?: string | null
+  title: string
+  phase: 'BEFORE' | 'CODING' | string
+  start_time: string
+  duration_seconds: number
+  location?: string | null
+  url?: string | null
+  note?: string | null
+}
+
+export interface OfflineContestOut {
+  id: number
+  title: string
+  start_time: string
+  duration_minutes: number
+  location: string | null
+  url: string | null
+  note: string | null
+  created_at: string
+}
+
+export interface AdminOfflineContestCreate {
+  title: string
+  start_time: string
+  duration_minutes: number
+  location?: string | null
+  url?: string | null
+  note?: string | null
 }

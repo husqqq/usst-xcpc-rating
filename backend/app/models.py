@@ -51,6 +51,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     cf_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     atcoder_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    nowcoder_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     avatar_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -77,6 +78,10 @@ class User(Base):
     @property
     def atcoder_handles(self) -> list[str]:
         return self._ordered_platform_handles("atcoder", self.atcoder_handle)
+
+    @property
+    def nowcoder_handles(self) -> list[str]:
+        return self._ordered_platform_handles("nowcoder", self.nowcoder_handle)
 
     @property
     def avatar_url(self) -> str | None:
@@ -147,6 +152,11 @@ class SeasonLeaderboardSnapshot(Base):
     atcoder_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     atcoder_max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     atcoder_rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    nowcoder_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    nowcoder_handles: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    nowcoder_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    nowcoder_max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    nowcoder_rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)
     overall_rank: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
@@ -368,3 +378,65 @@ class HonorAwardMember(Base):
     seat_order: Mapped[int] = mapped_column(default=0, server_default="0")
     award: Mapped[HonorAward] = relationship(back_populates="members")
     user: Mapped[User] = relationship()
+
+
+class ExternalContest(Base):
+    __tablename__ = "external_contests"
+    __table_args__ = (
+        UniqueConstraint("platform", "external_id", name="uq_external_contest_platform_id"),
+        Index("idx_external_contests_phase_start", "phase", "start_time"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    platform: Mapped[str] = mapped_column(String(16))
+    external_id: Mapped[str] = mapped_column(String(128))
+    title: Mapped[str] = mapped_column(String(256))
+    phase: Mapped[str] = mapped_column(String(16))
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=7200, server_default="7200")
+    url: Mapped[str] = mapped_column(String(512))
+    problems_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
+    standings_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    extra: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=text("now()")
+    )
+
+
+class ExternalContestResult(Base):
+    __tablename__ = "external_contest_results"
+    __table_args__ = (
+        UniqueConstraint("contest_id", "user_id", name="uq_external_contest_result_user"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    contest_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("external_contests.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    handle: Mapped[str] = mapped_column(String(64))
+    handle_display: Mapped[str | None] = mapped_column(String(128))
+    global_rank: Mapped[int | None] = mapped_column(Integer)
+    team_rank: Mapped[int | None] = mapped_column(Integer)
+    solved_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    points: Mapped[float | None] = mapped_column(Float)
+    penalty_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    old_rating: Mapped[int | None] = mapped_column(Integer)
+    new_rating: Mapped[int | None] = mapped_column(Integer)
+    rating_delta: Mapped[int | None] = mapped_column(Integer)
+    performance: Mapped[int | None] = mapped_column(Integer)
+    problems_json: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+
+
+class UpcomingOfflineContest(Base):
+    __tablename__ = "upcoming_offline_contests"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(256))
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=180, server_default="180")
+    location: Mapped[str | None] = mapped_column(String(256))
+    url: Mapped[str | None] = mapped_column(String(512))
+    note: Mapped[str | None] = mapped_column(String(512))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))

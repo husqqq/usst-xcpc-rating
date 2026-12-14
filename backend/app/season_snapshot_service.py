@@ -67,10 +67,14 @@ def _live_items(db: Session, season: Season) -> list[dict]:
     for u in users:
         if not u.student_id:
             continue
-        cf_ext = pick_primary_external(u.external_ratings, "codeforces")
-        ac_ext = pick_primary_external(u.external_ratings, "atcoder")
-        cf_handles = u.cf_handles
-        atcoder_handles = u.atcoder_handles
+        external = {}
+        for platform, prefix in (("codeforces", "cf"), ("atcoder", "atcoder"), ("nowcoder", "nowcoder")):
+            primary = pick_primary_external(u.external_ratings, platform)
+            external[f"{prefix}_handle"] = primary.handle if primary else getattr(u, f"{prefix}_handle")
+            external[f"{prefix}_handles"] = getattr(u, f"{prefix}_handles")
+            external[f"{prefix}_rating"] = primary.current_rating if primary else None
+            external[f"{prefix}_max_rating"] = primary.max_rating if primary else None
+            external[f"{prefix}_rank_title"] = primary.rank_title if primary else None
         all_items.append(
             {
                 "student_id": u.student_id,
@@ -79,16 +83,7 @@ def _live_items(db: Session, season: Season) -> list[dict]:
                 "avatar_url": u.avatar_url,
                 "user_id": u.id,
                 **_rating_fields(season, ratings_by_uid.get(u.id)),
-                "cf_handle": cf_ext.handle if cf_ext else u.cf_handle,
-                "cf_handles": cf_handles,
-                "cf_rating": cf_ext.current_rating if cf_ext else None,
-                "cf_max_rating": cf_ext.max_rating if cf_ext else None,
-                "cf_rank_title": cf_ext.rank_title if cf_ext else None,
-                "atcoder_handle": ac_ext.handle if ac_ext else u.atcoder_handle,
-                "atcoder_handles": atcoder_handles,
-                "atcoder_rating": ac_ext.current_rating if ac_ext else None,
-                "atcoder_max_rating": ac_ext.max_rating if ac_ext else None,
-                "atcoder_rank_title": ac_ext.rank_title if ac_ext else None,
+                **external,
             }
         )
 

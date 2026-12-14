@@ -1,0 +1,178 @@
+"""Refresh external schedules and replace contest standings atomically."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
+import html
+import json
+import logging
+import re
+
+import httpx
+from sqlalchemy import case, delete, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
+from app.platforms.online_standings import FETCH_STANDINGS, KENKOOOO, rank_results
+
+logger = logging.getLogger(__name__)
+URLS = {
+    "codeforces": "https://codeforces.com/contest",
+    "atcoder": "https://atcoder.jp/contests",
+    "nowcoder": "https://ac.nowcoder.com/acm/contest",
+}
+SOURCE_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError)
+
+
+def _client(client):
+    if client is not None:
+        return nullcontext(client)
+    proxy = get_settings().outbound_proxy or None
+    return httpx.Client(timeout=20, follow_redirects=True, proxy=proxy, trust_env=bool(proxy))
+
+
+def phase_at(start: datetime, duration: int, now: datetime) -> str:
+    if now < start:
+        return "BEFORE"
+    return "CODING" if now < start + timedelta(seconds=duration) else "FINISHED"
+
+
+def phase_expression(now: datetime):
+    return case(
+        (ExternalContest.start_time > now, "BEFORE"),
+        (ExternalContest.start_time + ExternalContest.duration_seconds * timedelta(seconds=1) > now, "CODING"),
+        else_="FINISHED",
+    )
+
+
+def _codeforces(client):
+    data = client.get("https://codeforces.com/api/contest.list", params={"gym": "false"}).raise_for_status().json()
+    for row in data["result"]:
+        if row.get("startTimeSeconds"):
+            yield str(row["id"]), row["name"], row["startTimeSeconds"], row["durationSeconds"]
+
+
+def _algorithm(cid: str) -> bool:
+    return not cid.lower().startswith(("ahc", "adt_", "awc"))
+
+
+def _atcoder_upcoming(client):
+    page = client.get(f"{URLS['atcoder']}/?lang=en").raise_for_status().text
+    for table in re.findall(r"""id=["']contest-table-(?:upcoming|action)["'](.*?)</table>""", page, re.S):
+        for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S):
+            link = re.search(r"""href=["']/contests/([\w-]+)(?:\?[^"']*)?["'][^>]*>(.*?)</a>""", row, re.S)
+            stamp = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[+-]\d\d:?\d\d)", row)
+            length = re.search(r">\s*(\d+):(\d\d)\s*<", row)
+            if not (link and stamp and length and _algorithm(link[1])) or "Ⓗ" in row:
+                continue
+            start = datetime.strptime(stamp[1], "%Y-%m-%d %H:%M:%S%z")
+            title = html.unescape(re.sub("<[^>]*>", "", link[2])).strip()
+            yield link[1], title, start.timestamp(), int(length[1]) * 3600 + int(length[2]) * 60
+
+
+def _atcoder_archive(client):
+    for row in client.get(f"{KENKOOOO}/resources/contests.json").raise_for_status().json():
+        if _algorithm(row["id"]):
+            yield row["id"], row["title"], row["start_epoch_second"], row["duration_second"]
+
+
+def _nowcoder_rows(page):
+    for tag in re.findall(r"<[^>]*\bdata-json=[^>]*>", page):
+        cid = re.search(r"""data-id=["'](\d+)["']""", tag)
+        raw = re.search(r"""data-json=(["'])(.*?)\1""", tag, re.S)
+        if not (cid and raw):
+            continue
+        try:
+            data = json.loads(html.unescape(html.unescape(raw[2])))
+            start = int(data.get("contestStartTime") or data.get("startTime"))
+            end = data.get("contestEndTime") or data.get("endTime")
+            duration = int(data.get("contestDuration") or (int(end) - start if end else 7200000))
+            title = data.get("contestName") or data.get("name") or data["title"]
+            yield cid[1], title, start // 1000, duration // 1000
+        except (ValueError, KeyError, TypeError):
+            continue
+
+
+def _nowcoder(client):
+    base = URLS["nowcoder"]
+    page = client.get(f"{base}/vip-index?topCategoryFilter=13").raise_for_status().text
+    yield from _nowcoder_rows(page)
+    if "/acm/contest/vip-end-index" in page:
+        archive = client.get(f"{base}/vip-end-index?topCategoryFilter=13").raise_for_status().text
+        yield from _nowcoder_rows(archive)
+
+
+def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None) -> dict[str, int]:
+    now = utcnow()
+    schedules = {key: {} for key in URLS}
+    sources = [("codeforces", _codeforces), ("atcoder", _atcoder_upcoming),
+               ("atcoder", _atcoder_archive), ("nowcoder", _nowcoder)]
+    with _client(client) as http:
+        for platform, source in sources:
+            try:
+                for cid, title, epoch, duration in source(http):
+                    start = datetime.fromtimestamp(int(epoch), tz=timezone.utc)
+                    duration = int(duration)
+                    phase = phase_at(start, duration, now)
+                    if source is _atcoder_archive and phase != "FINISHED":
+                        continue
+                    if not cid or len(cid) > 128 or not title or not 0 < duration <= 2147483647:
+                        continue
+                    schedules[platform][cid] = dict(
+                        platform=platform, external_id=cid, title=title[:256], phase=phase,
+                        start_time=start, duration_seconds=duration, url=f"{URLS[platform]}/{cid}",
+                    )
+            except SOURCE_ERRORS as exc:
+                logger.warning("Schedule source %s unavailable: %s", source.__name__, exc)
+
+    phase = phase_expression(now)
+    db.execute(update(ExternalContest).where(ExternalContest.phase != phase).values(phase=phase)
+               .execution_options(synchronize_session="fetch"))
+    counts = {}
+    for platform, schedule in schedules.items():
+        rows = list(schedule.values())
+        upcoming = [r for r in rows if r["phase"] != "FINISHED"]
+        finished = sorted((r for r in rows if r["phase"] == "FINISHED"),
+                          key=lambda r: r["start_time"], reverse=True)
+        selected = upcoming + finished[:25]
+        counts[platform] = len(selected)
+        if selected:
+            stmt = insert(ExternalContest).values(selected)
+            fields = ("title", "phase", "start_time", "duration_seconds", "url", "updated_at")
+            db.execute(stmt.on_conflict_do_update(
+                constraint="uq_external_contest_platform_id", set_={k: stmt.excluded[k] for k in fields},
+            ))
+    db.commit()
+    db.expire_all()
+    return counts
+
+
+class StandingsUnavailable(Exception):
+    pass
+
+
+def sync_online_contest_standings(
+    db: Session, contest: ExternalContest, *, client: httpx.Client | None = None,
+) -> int:
+    accounts = db.scalars(
+        select(ExternalRating).join(User).where(
+            User.role == "member", ExternalRating.platform == contest.platform,
+        ).order_by(ExternalRating.is_primary.desc(), ExternalRating.id)
+    ).all()
+    try:
+        with _client(client) as http:
+            problems, rows = FETCH_STANDINGS[contest.platform](http, contest, accounts)
+            results = rank_results(rows)
+    except SOURCE_ERRORS as exc:
+        raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc
+
+    db.execute(delete(ExternalContestResult).where(ExternalContestResult.contest_id == contest.id))
+    db.add_all(results)
+    contest.problems_json = problems
+    contest.standings_synced_at = utcnow()
+    contest.phase = phase_at(contest.start_time, contest.duration_seconds, contest.standings_synced_at)
+    db.flush()
+    return len(results)

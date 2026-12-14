@@ -53,3 +53,8 @@ def get_platform_adapter(name: str, **kwargs: Any) -> ExternalPlatformAdapter:
 
 def list_platforms() -> list[str]:
     return sorted(_PLATFORMS.keys())
+
+
+def register_platform(cls: type[ExternalPlatformAdapter]) -> type[ExternalPlatformAdapter]:
+    register_platform_adapter(cls.platform_name, cls)
+    return cls

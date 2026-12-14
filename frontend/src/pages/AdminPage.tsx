@@ -13,6 +13,7 @@ import type { ImportFormatType } from '../components/ImportHelpGuide'
 import { AdminContestList } from '../components/AdminContestList'
 import { AdminDocsPanel, type AdminDocSection } from '../components/AdminDocsPanel'
 import { AdminHonorsPanel } from '../components/AdminHonorsPanel'
+import { AdminOfflineContestsPanel } from '../components/AdminOfflineContestsPanel'
 import { MemberDirectory } from '../components/MemberDirectory'
 import { useAuth } from '../context/AuthContext'
 import { prepareAvatarFile } from '../utils/avatar'
@@ -393,7 +394,7 @@ export function AdminPage() {
     try {
       const res = await api.adminSyncExternal()
       flash(
-        `同步完成：Codeforces 成功 ${res.codeforces?.ok ?? 0}/${res.codeforces?.total ?? 0}，AtCoder 成功 ${res.atcoder?.ok ?? 0}/${res.atcoder?.total ?? 0}`
+        `同步完成：Codeforces 成功 ${res.codeforces?.ok ?? 0}/${res.codeforces?.total ?? 0}，AtCoder 成功 ${res.atcoder?.ok ?? 0}/${res.atcoder?.total ?? 0}，牛客 成功 ${res.nowcoder?.ok ?? 0}/${res.nowcoder?.total ?? 0}`
       )
     } catch (e) {
       setError(e instanceof Error ? e.message : '同步失败')
@@ -429,7 +430,7 @@ export function AdminPage() {
           className="inline-flex h-11 items-center gap-2 rounded-full border border-black/10 bg-white px-5 text-base font-medium text-[#1D1D1F] shadow-xs transition-colors hover:bg-black/[0.03] disabled:opacity-50"
         >
           <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-          批量同步全队 CF / AtCoder
+          批量同步全队 CF / ATC / 牛客
         </button>
       </div>
 
@@ -899,6 +900,8 @@ export function AdminPage() {
             </div>
             )
           })()}
+
+          <AdminOfflineContestsPanel onFlash={flash} onError={showError} />
 
           <AdminContestList
             seasons={seasons}

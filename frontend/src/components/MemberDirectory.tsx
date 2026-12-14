@@ -80,8 +80,10 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
       u.display_name,
       u.cf_handle,
       u.atcoder_handle,
+      u.nowcoder_handle,
       ...(u.cf_handles ?? []),
       ...(u.atcoder_handles ?? []),
+      ...(u.nowcoder_handles ?? []),
     ]
     return keywords.every((word) => values.some((value) => value?.toLowerCase().includes(word)))
   })
@@ -108,7 +110,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
             <input
               type="search"
               aria-label="搜索学号、姓名或平台账号"
-              placeholder="学号、姓名、CF 或 AtCoder"
+              placeholder="学号、姓名、CF / ATC / 牛客"
               value={filters.query}
               onChange={(e) => setFilters({ ...filters, query: e.target.value })}
               className={field + ' pl-10'}
@@ -156,7 +158,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
             <th className="px-3 py-3">年级</th>
             <th className="px-3 py-3">状态</th>
             <th className="px-3 py-3 text-center">参赛场次</th>
-            <th className="hidden px-3 py-3 lg:table-cell">CF / AtCoder</th>
+            <th className="hidden px-3 py-3 lg:table-cell">CF / ATC / 牛客</th>
             <th className="px-5 py-3 text-right">操作</th>
           </tr>
         </thead>
@@ -214,7 +216,8 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
               </td>
               <td className="col-span-2 font-mono text-sm break-all text-[#6E6E73] md:hidden lg:table-cell lg:max-w-52 lg:px-3">
                 {(u.cf_handles?.length ? u.cf_handles.join(', ') : u.cf_handle) || '—'} /{' '}
-                {(u.atcoder_handles?.length ? u.atcoder_handles.join(', ') : u.atcoder_handle) || '—'}
+                {(u.atcoder_handles?.length ? u.atcoder_handles.join(', ') : u.atcoder_handle) || '—'} /{' '}
+                {(u.nowcoder_handles?.length ? u.nowcoder_handles.join(', ') : u.nowcoder_handle) || '—'}
               </td>
               <td className="col-span-2 md:px-3">
                 <div className="flex flex-wrap items-center justify-between md:justify-end">

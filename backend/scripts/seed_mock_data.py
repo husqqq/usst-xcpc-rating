@@ -37,7 +37,10 @@ from app.main import bootstrap_initial_data
 from app.models import (
     Contest,
     ContestEntry,
+    ExternalContest,
+    ExternalContestResult,
     ExternalRating,
+    UpcomingOfflineContest,
     HonorAward,
     HonorAwardMember,
     HonorContest,
@@ -47,6 +50,9 @@ from app.models import (
 )
 from app.platforms.atcoder import atcoder_color_from_rating
 from app.platforms.codeforces import cf_rank_from_rating
+from app.platforms.nowcoder import nowcoder_rank_from_rating
+from app.platforms.online_contests_service import URLS
+from app.platforms.online_standings import rank_results
 from app.rating.replay import recalculate_season
 from app.season_snapshot_service import freeze_season_leaderboard
 from app.security import hash_password
@@ -828,6 +834,98 @@ def _seed_honors(db: Session, users_by_sid: dict[str, User]) -> int:
     return award_count
 
 
+def _seed_nowcoder(db: Session, user: User, idx: int, skill: int) -> None:
+    rng = random.Random(RNG_SEED + idx)
+    user.nowcoder_handle = str(900000100 + idx)
+    current = skill - 220
+    history = []
+    for week in range(12):
+        delta = rng.randint(-37, 64)
+        date = REFERENCE_NOW - timedelta(weeks=11 - week, days=1)
+        history.append({
+            "contest_id": 900100 + week, "contest_name": f"牛客周赛 Round {163 + week}",
+            "rank": rng.randint(50, 1450), "old_rating": current, "new_rating": current + delta,
+            "delta": delta, "time": int(date.timestamp()),
+        })
+        current += delta
+    ac = {(REFERENCE_NOW - timedelta(days=i)).date().isoformat(): rng.randint(1, 6)
+          for i in range(120) if rng.random() < 0.6}
+    submissions = {day: count + rng.randint(0, 5) for day, count in ac.items()}
+    db.add(ExternalRating(
+        user_id=user.id, platform="nowcoder", handle=user.nowcoder_handle, is_primary=True,
+        current_rating=current, max_rating=max(h["new_rating"] for h in history),
+        rank_title=nowcoder_rank_from_rating(current), history_json=history, stats_json={
+            "nickname": f"星河算法_{idx:02d}", "total_solved": sum(ac.values()),
+            "total_submissions": sum(submissions.values()), "daily_sub": submissions,
+            "daily_ac": ac, "ac_submissions": sum(ac.values()),
+            **{f"solved_{n}d": sum(v for d, v in ac.items()
+                                   if d > (REFERENCE_NOW - timedelta(days=n)).date().isoformat()) for n in (7, 30)},
+        }, sync_status="ok", synced_at=REFERENCE_NOW,
+    ))
+
+
+def _seed_calendar(db: Session) -> None:
+    now = datetime.now(CN_TZ).replace(second=0, microsecond=0)
+    db.add(UpcomingOfflineContest(
+        title="2026 冬季集训队线下周赛 #8", location="图文信息中心 402 机房",
+        start_time=(now + timedelta(days=3)).replace(hour=14, minute=0),
+    ))
+    schedule = [
+        ("codeforces", "2297", "Codeforces Round 1141 (Div. 2)", "2298", "Codeforces Round 1142 (Div. 3)", 7200),
+        ("atcoder", "abc488", "AtCoder Beginner Contest 488", "abc489", "AtCoder Beginner Contest 489", 6000),
+        ("nowcoder", "900111", "牛客周赛 Round 174", "900112", "牛客周赛 Round 175", 7200),
+    ]
+    titles = ["Lost Cards", "Binary Garden", "Longest Walk", "Flip the Grid", "Tree Queries", "Colorful Paths", "Min Cost"]
+    for day, (platform, cid, title, future_id, future_title, duration) in enumerate(schedule, 1):
+        base = URLS[platform]
+        db.add(ExternalContest(
+            platform=platform, external_id=future_id, title=future_title, phase="BEFORE",
+            start_time=(now + timedelta(days=day)).replace(hour=19 + day, minute=0),
+            duration_seconds=duration, url=f"{base}/{future_id}", extra={"mock": True},
+        ))
+        problems = []
+        for i, index in enumerate("ABCDEFG"):
+            pid = f"{cid}_{index.lower()}" if platform == "atcoder" else f"{cid}{index}"
+            suffix = {"atcoder": f"tasks/{pid}", "codeforces": f"problem/{index}", "nowcoder": index}[platform]
+            problems.append(dict(index=index, problem_id=pid, title=titles[i], url=f"{base}/{cid}/{suffix}",
+                                 points=(i + 1) * 100, rating=800 + i * 250 if platform != "nowcoder" else None))
+        contest = ExternalContest(
+            platform=platform, external_id=cid, title=title, phase="FINISHED", start_time=now - timedelta(days=day),
+            duration_seconds=duration, url=f"{base}/{cid}", problems_json=problems,
+            standings_synced_at=now, extra={"mock": True},
+        )
+        db.add(contest)
+        db.flush()
+        accounts = db.scalars(
+            select(ExternalRating).join(User).where(
+                User.is_active.is_(True), ExternalRating.platform == platform, ExternalRating.is_primary.is_(True),
+            ).order_by(ExternalRating.current_rating.desc(), User.id).limit(12)
+        )
+        results = []
+        for place, account in enumerate(accounts, 1):
+            solved = 6 - (place - 1) // 3
+            cells = {}
+            for i, p in enumerate(problems):
+                status = "ac" if i < solved else "upsolved" if i == solved and place % 2 else "wa" if i == solved else "none"
+                cells[p["index"]] = {
+                    "status": status, "wrong_count": (i + place) % 3 if status == "ac" else int(status != "none"),
+                    "time_seconds": 150 + i * 835 + place * 49 if status == "ac" else None,
+                    "points": p["points"] if status == "ac" else 0, "first_blood": place == 1 and i == 0,
+                }
+            delta = 52 - place * 7
+            results.append(ExternalContestResult(
+                contest_id=contest.id, user_id=account.user_id, handle=account.handle,
+                handle_display=account.stats_json.get("nickname"), global_rank=place * 87 + day,
+                solved_count=solved, points=sum(c["points"] for c in cells.values()),
+                penalty_seconds=sum((c["time_seconds"] or 0) + 300 * c["wrong_count"]
+                                    for c in cells.values() if c["status"] == "ac"),
+                old_rating=account.current_rating - delta, new_rating=account.current_rating, rating_delta=delta,
+                performance=account.current_rating + delta * 3 if platform == "atcoder" else None,
+                problems_json=cells,
+            ))
+        db.add_all(rank_results(results))
+
+
 def seed_mock_data(*, reset: bool = False) -> None:
     rng = random.Random(RNG_SEED)
 
@@ -844,7 +942,8 @@ def seed_mock_data(*, reset: bool = False) -> None:
         if reset:
             db.execute(
                 text(
-                    "TRUNCATE TABLE season_leaderboard_snapshots, user_avatars, "
+                    "TRUNCATE TABLE upcoming_offline_contests, external_contest_results, external_contests, "
+                    "season_leaderboard_snapshots, user_avatars, "
                     "honor_award_members, honor_awards, honor_contests, "
                     "external_ratings, season_ratings, rating_history, "
                     "contest_entries, contests, seasons, users RESTART IDENTITY CASCADE"
@@ -904,6 +1003,9 @@ def seed_mock_data(*, reset: bool = False) -> None:
                         updated_at=REFERENCE_NOW,
                     )
                 )
+
+            if idx <= 18:
+                _seed_nowcoder(db, user, idx, skill)
 
             if cf_primary is not None and cf_base is not None:
                 cur, mx, title, hist, stats = _build_cf_mock_payload(rng, cf_base, idx, is_secondary=False)
@@ -1082,6 +1184,7 @@ def seed_mock_data(*, reset: bool = False) -> None:
 
         # 4. Seed Honors Wall
         awards_count = _seed_honors(db, users_by_sid)
+        _seed_calendar(db)
 
         db.commit()
 

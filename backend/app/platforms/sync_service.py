@@ -57,12 +57,19 @@ def pick_primary_external(rows: list[ExternalRating], platform: str) -> External
     return candidates[0]
 
 
+PRIMARY_HANDLES = {
+    "codeforces": User.cf_handle,
+    "atcoder": User.atcoder_handle,
+    "nowcoder": User.nowcoder_handle,
+}
+
+
 class HandleConflict(Exception):
     pass
 
 
 def handle_taken(db: Session, user_id: int, platform: str, handle: str, record_id: int | None = None) -> bool:
-    col = User.cf_handle if platform == "codeforces" else User.atcoder_handle
+    col = PRIMARY_HANDLES[platform]
     other = ExternalRating.id != record_id if record_id is not None else ExternalRating.user_id != user_id
     external = select(ExternalRating.id).where(
         ExternalRating.platform == platform, other, func.lower(ExternalRating.handle) == handle.lower()
@@ -93,7 +100,10 @@ def _apply_result(record: ExternalRating, result: PlatformRatingResult) -> None:
         if result.history is not None:
             record.history_json = result.history
         if result.stats is not None:
-            record.stats_json = result.stats
+            if result.platform == "nowcoder" and result.stats.keys() == {"nickname"}:
+                record.stats_json = {**(record.stats_json or {}), **result.stats}
+            else:
+                record.stats_json = result.stats
 
 
 def _update_existing_external_rating(
@@ -117,10 +127,7 @@ def _update_existing_external_rating(
         if canonical != record.handle and not handle_taken(db, user_id, record.platform, canonical, record_id):
             record.handle = canonical
         if record.is_primary:
-            if record.platform == "codeforces":
-                user.cf_handle = record.handle
-            elif record.platform == "atcoder":
-                user.atcoder_handle = record.handle
+            setattr(user, PRIMARY_HANDLES[record.platform].key, record.handle)
     db.flush()
     return record
 
@@ -278,10 +285,7 @@ def sync_user_platform_handles(
         synced_rows.append(rec)
 
     primary_handle = synced_rows[0].handle if synced_rows else None
-    if platform == "codeforces":
-        user.cf_handle = primary_handle
-    elif platform == "atcoder":
-        user.atcoder_handle = primary_handle
+    setattr(user, PRIMARY_HANDLES[platform].key, primary_handle)
     db.flush()
     return (synced_rows, None)
 
@@ -312,7 +316,7 @@ def check_manual_sync_cooldown(db: Session, user_id: int) -> int:
 
 
 def aggregate_training_summary(external_ratings: list[ExternalRating]) -> TrainingSummaryOut:
-    """Combine Codeforces + AtCoder cached training stats across all bound accounts,
+    """Combine cached training stats across all bound accounts,
     deduplicating identical solved problems across multiple accounts on the same platform.
     """
     now_cn = datetime.now(CN_TZ)
@@ -326,8 +330,7 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
     dedup_daily_ac_problems: dict[str, set[tuple[str, str]]] = {}
 
     # Backwards-compatible fallback accumulators for legacy stats_json without solved_problems
-    legacy_cf_solved = 0
-    legacy_atcoder_solved = 0
+    solved_by_platform = dict.fromkeys(PRIMARY_HANDLES, 0)
     legacy_solved_7d = 0
     legacy_solved_30d = 0
     legacy_daily_ac: dict[str, int] = {}
@@ -346,7 +349,7 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
         return (-synced.timestamp() if synced else float("inf"), not row.is_primary, row.id or 0)
 
     for er in sorted(external_ratings, key=merge_order):
-        if er.platform not in ("codeforces", "atcoder"):
+        if er.platform not in PRIMARY_HANDLES:
             continue
         stats = er.stats_json
         if not isinstance(stats, dict):
@@ -424,10 +427,7 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
                     existing["tags"].update(prob_tags)
         else:
             solved = int(stats.get("total_solved") or 0)
-            if er.platform == "codeforces":
-                legacy_cf_solved += solved
-            elif er.platform == "atcoder":
-                legacy_atcoder_solved += solved
+            solved_by_platform[er.platform] += solved
 
             legacy_solved_7d += int(stats.get("solved_7d") or 0)
             legacy_solved_30d += int(stats.get("solved_30d") or 0)
@@ -443,18 +443,13 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
                 legacy_diffs[b] = legacy_diffs.get(b, 0) + int(cnt or 0)
 
     # Aggregate deduplicated problem metrics
-    cf_solved = legacy_cf_solved
-    atcoder_solved = legacy_atcoder_solved
     solved_7d = legacy_solved_7d
     solved_30d = legacy_solved_30d
     tags_merged: dict[str, int] = dict(legacy_tags)
     diffs_merged: dict[int, int] = dict(legacy_diffs)
 
     for (platform, _pkey), meta in dedup_problems.items():
-        if platform == "codeforces":
-            cf_solved += 1
-        elif platform == "atcoder":
-            atcoder_solved += 1
+        solved_by_platform[platform] += 1
 
         first_ac = meta["first_ac"]
         if first_ac >= cut_7d:
@@ -530,9 +525,10 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
     ]
 
     return TrainingSummaryOut(
-        total_solved=cf_solved + atcoder_solved,
-        cf_solved=cf_solved,
-        atcoder_solved=atcoder_solved,
+        total_solved=sum(solved_by_platform.values()),
+        cf_solved=solved_by_platform["codeforces"],
+        atcoder_solved=solved_by_platform["atcoder"],
+        nowcoder_solved=solved_by_platform["nowcoder"],
         solved_7d=solved_7d,
         solved_30d=solved_30d,
         total_submissions=total_submissions,
@@ -551,7 +547,7 @@ def refresh_accounts(
 ) -> dict[str, Any]:
     """Fetch outside transactions and isolate each account's write failure."""
     summary = {}
-    for platform in ("codeforces", "atcoder"):
+    for platform in PRIMARY_HANDLES:
         rows = [row for row in accounts if row[2] == platform]
         counts = summary[platform] = {"total": len(rows), "ok": 0, "failed": 0}
         if not rows:
@@ -589,7 +585,7 @@ def sync_all_bound_users(
     if only_active:
         filters.append(User.is_active.is_(True))
 
-    for platform, col in (("codeforces", User.cf_handle), ("atcoder", User.atcoder_handle)):
+    for platform, col in PRIMARY_HANDLES.items():
         bound = select(ExternalRating.id).where(
             ExternalRating.user_id == User.id, ExternalRating.platform == platform
         ).exists()

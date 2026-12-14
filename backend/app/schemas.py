@@ -32,8 +32,10 @@ class UserSummary(BaseModel):
     is_active: bool
     cf_handle: str | None
     atcoder_handle: str | None
+    nowcoder_handle: str | None = None
     cf_handles: list[str] = Field(default_factory=list)
     atcoder_handles: list[str] = Field(default_factory=list)
+    nowcoder_handles: list[str] = Field(default_factory=list)
     avatar_url: str | None = None
     created_at: datetime
 
@@ -122,6 +124,7 @@ class TrainingSummaryOut(BaseModel):
     total_solved: int = 0
     cf_solved: int = 0
     atcoder_solved: int = 0
+    nowcoder_solved: int = 0
     solved_7d: int = 0
     solved_30d: int = 0
     total_submissions: int = 0
@@ -137,8 +140,24 @@ class TrainingSummaryOut(BaseModel):
 class ExternalHandleLists(BaseModel):
     cf_handles: list[str] | None = None
     atcoder_handles: list[str] | None = None
+    nowcoder_handles: list[str] | None = None
+    nowcoder_handle: str | None = None
 
-    @field_validator("cf_handles", "atcoder_handles", mode="before")
+    @field_validator("nowcoder_handle", mode="before")
+    @classmethod
+    def clean_uid(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return str(value).strip() or None
+
+    @model_validator(mode="after")
+    def check_uids(self) -> ExternalHandleLists:
+        for uid in [self.nowcoder_handle, *(self.nowcoder_handles or [])]:
+            if uid and not re.fullmatch(r"\d{1,20}", uid):
+                raise ValueError("牛客账号需填写纯数字 UID")
+        return self
+
+    @field_validator("cf_handles", "atcoder_handles", "nowcoder_handles", mode="before")
     @classmethod
     def normalize_handle_list(cls, v: Any) -> list[str] | None:
         if v is None:
@@ -186,6 +205,11 @@ class BindHandlesRequest(ExternalHandleLists):
             return self.atcoder_handles
         return [self.atcoder_handle] if self.atcoder_handle else []
 
+    def resolved_nowcoder_handles(self) -> list[str]:
+        if self.nowcoder_handles is not None:
+            return self.nowcoder_handles
+        return [self.nowcoder_handle] if self.nowcoder_handle else []
+
 
 # --- Public Leaderboard & Profile ---
 class LeaderboardRow(BaseModel):
@@ -209,6 +233,11 @@ class LeaderboardRow(BaseModel):
     atcoder_rating: int | None = None
     atcoder_max_rating: int | None = None
     atcoder_rank_title: str | None = None
+    nowcoder_handle: str | None = None
+    nowcoder_handles: list[str] = Field(default_factory=list)
+    nowcoder_rating: int | None = None
+    nowcoder_max_rating: int | None = None
+    nowcoder_rank_title: str | None = None
 
 
 class LeaderboardResponse(BaseModel):
@@ -552,6 +581,7 @@ class AdminUpdateUserRequest(ExternalHandleLists):
     atcoder_handle: str | None = None
     clear_cf_handle: bool = False
     clear_atcoder_handle: bool = False
+    clear_nowcoder_handle: bool = False
 
 
 class AdminResetPasswordRequest(BaseModel):
@@ -741,3 +771,136 @@ class AdminSeasonBackfillResponse(BaseModel):
     updated_contests_count: int
     added_entries_count: int
     replay_queued: bool
+
+
+# --- Online contests and upcoming events ---
+class OnlineContestSummary(BaseModel):
+    id: int
+    platform: str
+    external_id: str
+    title: str
+    phase: Literal["BEFORE", "CODING", "FINISHED"]
+    start_time: datetime
+    duration_seconds: int
+    url: str
+    problems_count: int
+    participants_count: int
+    bound_members_count: int
+    standings_synced_at: datetime | None
+    is_hidden: bool = False
+
+
+class AdminOnlineContestUpdate(BaseModel):
+    is_hidden: bool
+
+
+class AdminOnlineContestVisibilityOut(BaseModel):
+    id: int
+    platform: str
+    external_id: str
+    is_hidden: bool
+
+
+class OnlineContestProblem(BaseModel):
+    index: str
+    problem_id: str
+    title: str
+    url: str
+    rating: int | None = None
+    points: float | None = None
+
+
+class OnlineContestDetail(OnlineContestSummary):
+    problems: list[OnlineContestProblem]
+
+
+class OnlineProblemCell(BaseModel):
+    status: Literal["ac", "upsolved", "wa", "none"]
+    time_seconds: int | None = None
+    wrong_count: int = 0
+    points: float | None = None
+    first_blood: bool = False
+
+
+class OnlineMember(BaseModel):
+    student_id: str
+    display_name: str
+    grade: str | None
+    avatar_url: str | None
+    handle_display: str | None
+
+
+class OnlineContestResultRow(OnlineMember):
+    team_rank: int | None
+    global_rank: int | None
+    is_active: bool
+    handle: str
+    solved_count: int
+    points: float | None
+    penalty_seconds: int
+    old_rating: int | None
+    new_rating: int | None
+    rating_delta: int | None
+    performance: int | None
+    problems: dict[str, OnlineProblemCell]
+
+
+class OnlineBoundMemberOut(OnlineMember):
+    handles: list[str]
+    primary_handle: str
+    current_rating: int | None
+    rank_title: str | None
+
+
+class OnlineContestDetailResponse(BaseModel):
+    contest: OnlineContestDetail
+    results: list[OnlineContestResultRow]
+    bound_members: list[OnlineBoundMemberOut]
+
+
+class UpcomingContestCard(BaseModel):
+    kind: Literal["offline", "online"]
+    id: int
+    platform: Literal["offline", "codeforces", "atcoder", "nowcoder"]
+    external_id: str | None = None
+    title: str
+    phase: Literal["BEFORE", "CODING"]
+    start_time: datetime
+    duration_seconds: int
+    location: str | None = None
+    url: str | None = None
+    note: str | None = None
+
+
+class OfflineContestFields(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    location: str | None = Field(None, max_length=256)
+    url: str | None = Field(None, max_length=512)
+    note: str | None = Field(None, max_length=512)
+
+
+class OfflineContestCreate(OfflineContestFields):
+    title: str = Field(min_length=1, max_length=256)
+    start_time: datetime
+    duration_minutes: int = Field(180, gt=0, le=2147483647)
+
+
+class OfflineContestUpdate(OfflineContestFields):
+    title: str | None = Field(None, min_length=1, max_length=256)
+    start_time: datetime | None = None
+    duration_minutes: int | None = Field(None, gt=0, le=2147483647)
+
+    @field_validator("title", "start_time", "duration_minutes")
+    @classmethod
+    def reject_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("必填字段不能为空")
+        return value
+
+
+class OfflineContestOut(OfflineContestCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime

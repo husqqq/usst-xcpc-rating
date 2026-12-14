@@ -1,0 +1,576 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  Calendar,
+  Clock,
+  ExternalLink,
+  Flame,
+  RefreshCw,
+  Users,
+} from 'lucide-react'
+import { api } from '../api/client'
+import { UserAvatar } from '../components/UserAvatar'
+import { useAuth } from '../context/AuthContext'
+import type { OnlineContestDetailResponse, OnlineProblemCell } from '../types'
+import {
+  formatDelta,
+  getCfRatingTier,
+  getExternalProfileUrl,
+} from '../utils/colors'
+import {
+  formatContestDateTime,
+  formatCountdown,
+  formatDuration,
+  PLATFORM_META,
+} from './OnlineContestsPage'
+
+function formatSolveTime(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || seconds < 0) return ''
+  const totalMins = Math.floor(seconds / 60)
+  const h = Math.floor(totalMins / 60)
+  const m = totalMins % 60
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}`
+  const s = Math.floor(seconds % 60)
+  return `${totalMins}:${String(s).padStart(2, '0')}`
+}
+
+function formatPenalty(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || seconds < 0) return '-'
+  const mins = Math.round(seconds / 60)
+  return `${mins} 分`
+}
+
+function ProblemMatrixCell({
+  cell,
+  problemUrl,
+}: {
+  cell?: OnlineProblemCell
+  problemUrl?: string | null
+}) {
+  if (!cell || cell.status === 'none') {
+    return (
+      <td className="border-l border-black/[0.04] px-2 py-2.5 text-center text-sm text-[#D2D2D7]">
+        -
+      </td>
+    )
+  }
+
+  const wrongText = cell.wrong_count && cell.wrong_count > 0 ? String(cell.wrong_count) : ''
+
+  if (cell.status === 'ac') {
+    const isFb = Boolean(cell.first_blood)
+    const timeStr = formatSolveTime(cell.time_seconds)
+    const inner = (
+      <div
+        className={`mx-auto flex min-w-[54px] flex-col items-center justify-center rounded-xl px-2 py-1.5 leading-tight ${
+          isFb
+            ? 'bg-emerald-500 text-white shadow-xs'
+            : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
+        }`}
+        title={
+          isFb
+            ? `队内一血 AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 罚时错误 ${wrongText} 次` : ''}`
+            : `赛中 AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 错误 ${wrongText} 次` : ''}`
+        }
+      >
+        <span className="inline-flex items-center gap-0.5 font-mono text-sm font-bold">
+          {isFb && <Flame className="h-3 w-3 shrink-0" />}
+          +{wrongText}
+        </span>
+        {timeStr && (
+          <span
+            className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+              isFb ? 'text-emerald-50' : 'text-emerald-600/90'
+            }`}
+          >
+            {timeStr}
+          </span>
+        )}
+      </div>
+    )
+    return (
+      <td className="border-l border-black/[0.04] px-1.5 py-2 text-center">
+        {problemUrl ? (
+          <a href={problemUrl} target="_blank" rel="noreferrer" className="block hover:opacity-85">
+            {inner}
+          </a>
+        ) : (
+          inner
+        )}
+      </td>
+    )
+  }
+
+  if (cell.status === 'upsolved') {
+    const inner = (
+      <div
+        className="mx-auto flex min-w-[54px] flex-col items-center justify-center rounded-xl bg-sky-50 px-2 py-1.5 leading-tight text-sky-700 ring-1 ring-sky-200/80"
+        title={`赛后补题通过${wrongText ? `（含 ${wrongText} 次未通过）` : ''}`}
+      >
+        <span className="font-mono text-sm font-bold">+{wrongText}</span>
+        <span className="mt-0.5 text-[10px] font-medium text-sky-600">补题</span>
+      </div>
+    )
+    return (
+      <td className="border-l border-black/[0.04] px-1.5 py-2 text-center">
+        {problemUrl ? (
+          <a href={problemUrl} target="_blank" rel="noreferrer" className="block hover:opacity-85">
+            {inner}
+          </a>
+        ) : (
+          inner
+        )}
+      </td>
+    )
+  }
+
+  // status === 'wa'
+  return (
+    <td className="border-l border-black/[0.04] px-1.5 py-2 text-center">
+      <div
+        className="mx-auto inline-flex min-w-[44px] items-center justify-center rounded-xl bg-rose-50 px-2 py-1.5 font-mono text-sm font-semibold text-rose-600 ring-1 ring-rose-200/70"
+        title={`赛中尝试 ${cell.wrong_count || 1} 次未通过`}
+      >
+        -{cell.wrong_count || 1}
+      </div>
+    </td>
+  )
+}
+
+export function OnlineContestDetailPage() {
+  const { platform = '', externalId = '' } = useParams<{ platform: string; externalId: string }>()
+  const { user } = useAuth()
+  const [data, setData] = useState<OnlineContestDetailResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!platform || !externalId) return
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    api
+      .getOnlineContestDetail(platform, externalId)
+      .then((res) => {
+        if (!cancelled) setData(res)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : '加载比赛详情失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [platform, externalId])
+
+  const handleRefresh = async () => {
+    if (!platform || !externalId) return
+    setRefreshing(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await api.refreshOnlineContest(platform, externalId)
+      setData(updated)
+      setNotice('已刷新本场最新赛况与过题数据！')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '刷新失败')
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="apple-card p-16 text-center text-base text-[#86868B]">
+        正在加载在线比赛详情与过题矩阵...
+      </div>
+    )
+  }
+
+  if (error && !data) {
+    return (
+      <div className="space-y-4">
+        <Link
+          to="/online-contests"
+          className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          返回在线比赛
+        </Link>
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-base text-rose-700">
+          {error}
+        </div>
+      </div>
+    )
+  }
+
+  if (!data) return null
+
+  const { contest, results } = data
+  const meta = PLATFORM_META[contest.platform] ?? {
+    name: contest.platform,
+    short: contest.platform,
+    pillCls: 'bg-slate-100 text-slate-700 ring-1 ring-black/10',
+    accentCls: 'from-slate-500 to-slate-700',
+  }
+  const isBefore = contest.phase === 'BEFORE'
+  const isCoding = contest.phase === 'CODING'
+  const hasPoints = results.some((r) => r.points !== null && r.points !== undefined)
+  const hasRatingChange = results.some(
+    (r) =>
+      (r.rating_delta !== null && r.rating_delta !== undefined) ||
+      (r.performance !== null && r.performance !== undefined)
+  )
+  const totalSolvedInContest = results.reduce((sum, r) => sum + r.solved_count, 0)
+  const avgSolved = results.length > 0 ? (totalSolvedInContest / results.length).toFixed(1) : '0.0'
+
+  return (
+    <div className="space-y-6">
+      <Link
+        to="/online-contests"
+        className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        返回在线比赛
+      </Link>
+
+      {/* Contest Header Card */}
+      <div className="apple-card flex flex-col justify-between gap-5 p-6 sm:flex-row sm:items-center sm:p-7">
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className={`inline-flex rounded-lg px-2.5 py-0.5 text-xs font-bold ${meta.pillCls}`}>
+              {meta.name}
+            </span>
+            {isCoding ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                比赛进行中
+              </span>
+            ) : isBefore ? (
+              <span className="inline-flex rounded-full bg-[#0071E3]/10 px-3 py-0.5 text-xs font-semibold text-[#0071E3]">
+                尚未开始 · {formatCountdown(contest.start_time, Date.now())}
+              </span>
+            ) : (
+              <span className="inline-flex rounded-full bg-black/[0.05] px-3 py-0.5 text-xs font-medium text-[#6E6E73]">
+                已结束
+              </span>
+            )}
+          </div>
+
+          <h1 className="text-2xl font-semibold tracking-tight text-[#1D1D1F] sm:text-3xl">
+            {contest.title}
+          </h1>
+
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-[#6E6E73] sm:text-base">
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Calendar className="h-4 w-4 text-[#86868B]" />
+              {formatContestDateTime(contest.start_time)}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="h-4 w-4 text-[#86868B]" />
+              时长 {formatDuration(contest.duration_seconds)}
+            </span>
+            {!isBefore && (
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="h-4 w-4 text-[#86868B]" />
+                队内参赛 {results.length} 人
+              </span>
+            )}
+            {contest.standings_synced_at && !isBefore && (
+              <span className="text-xs text-[#86868B]">
+                赛况更新于 {new Date(contest.standings_synced_at).toLocaleString('zh-CN')}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {user && !isBefore && (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="inline-flex h-11 items-center gap-2 rounded-full border border-black/10 bg-[#F5F5F7] px-5 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              {refreshing ? '刷新中...' : '刷新本场数据'}
+            </button>
+          )}
+          <a
+            href={contest.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-[#0077ED]"
+          >
+            直达官方赛场
+            <ExternalLink className="h-4 w-4" />
+          </a>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {isBefore ? (
+        <section className="apple-card flex flex-col items-center gap-4 p-10 text-center">
+          <div className="text-lg font-semibold text-[#1D1D1F]">比赛尚未开始</div>
+          <p className="max-w-xl text-base text-[#6E6E73]">
+            请点击下方按钮直达 {meta.name} 官方赛场报名与参赛，开赛或结束后将自动展示队内逐题赛况与相对排名。
+          </p>
+          <a
+            href={contest.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-base font-medium text-white shadow-xs transition-colors hover:bg-[#0077ED]"
+          >
+            前往 {meta.name} 官方赛场
+            <ExternalLink className="h-4 w-4" />
+          </a>
+        </section>
+      ) : (
+        /* Ongoing / Finished contest view: Full per-problem matrix & team relative rank */
+        <>
+          {/* Summary Metrics */}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="apple-card p-5">
+              <div className="text-sm font-medium text-[#6E6E73]">队内参赛人数</div>
+              <div className="mt-1.5 text-3xl font-bold tracking-tight text-[#1D1D1F] tabular-nums">
+                {results.length}
+                <span className="ml-1.5 text-base font-normal text-[#86868B]">人</span>
+              </div>
+            </div>
+            <div className="apple-card p-5">
+              <div className="text-sm font-medium text-[#6E6E73]">队内人均赛中过题</div>
+              <div className="mt-1.5 text-3xl font-bold tracking-tight text-[#0071E3] tabular-nums">
+                {avgSolved}
+                {contest.problems.length > 0 && (
+                  <span className="ml-1.5 text-base font-normal text-[#86868B]">
+                    / {contest.problems.length} 题
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="apple-card p-5">
+              <div className="text-sm font-medium text-[#6E6E73]">队内榜首</div>
+              <div className="mt-1.5 truncate text-2xl font-bold tracking-tight text-[#1D1D1F]">
+                {results[0] ? (
+                  <Link
+                    to={`/u/${encodeURIComponent(results[0].student_id)}`}
+                    className="hover:text-[#0071E3] hover:underline"
+                  >
+                    {results[0].display_name}
+                    <span className="ml-2 font-mono text-base font-semibold text-emerald-600">
+                      {results[0].solved_count} 题
+                    </span>
+                  </Link>
+                ) : (
+                  <span className="text-base font-normal text-[#86868B]">暂无记录</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Problem Matrix Table */}
+          <section className="apple-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] px-6 py-4">
+              <h2 className="text-xl font-semibold text-[#1D1D1F]">队内赛况与逐题明细</h2>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#6E6E73]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-3 w-3 rounded bg-emerald-500" />
+                  队内一血
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-3 w-3 rounded bg-emerald-100 ring-1 ring-emerald-300" />
+                  赛中 AC
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-3 w-3 rounded bg-sky-100 ring-1 ring-sky-300" />
+                  赛后补题
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-block h-3 w-3 rounded bg-rose-100 ring-1 ring-rose-300" />
+                  未通过
+                </span>
+              </div>
+            </div>
+
+            {results.length === 0 ? (
+              <div className="p-14 text-center text-base text-[#86868B]">
+                暂未在本场榜单中匹配到已绑定 {meta.name} 账号的队员成绩
+                {user ? '，可点击右上角「刷新本场数据」重新拉取' : ''}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-black/[0.06]">
+                  <thead className="bg-[#FAFAFC] text-xs font-semibold text-[#6E6E73]">
+                    <tr>
+                      <th className="w-16 px-3.5 py-3.5 text-center">队排</th>
+                      <th className="min-w-[180px] px-4 py-3.5 text-left">队员 / 账号</th>
+                      <th className="px-3 py-3.5 text-right whitespace-nowrap">全站排名</th>
+                      <th className="px-3 py-3.5 text-right whitespace-nowrap">
+                        {hasPoints ? '过题 / 得分' : '过题 / 罚时'}
+                      </th>
+                      {hasRatingChange && (
+                        <th className="px-3 py-3.5 text-right whitespace-nowrap">Rating / Perf</th>
+                      )}
+                      {contest.problems.map((p) => {
+                        const probTier = p.rating ? getCfRatingTier(p.rating) : null
+                        return (
+                          <th
+                            key={p.index}
+                            className="min-w-[70px] border-l border-black/[0.04] px-2 py-2.5 text-center"
+                          >
+                            <a
+                              href={p.url || contest.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={`${p.index}${p.title ? `. ${p.title}` : ''}${p.rating ? ` (*${p.rating})` : ''}`}
+                              className="group/prob inline-flex flex-col items-center gap-0.5 hover:text-[#0071E3]"
+                            >
+                              <span className="text-sm font-bold text-[#1D1D1F] group-hover/prob:text-[#0071E3]">
+                                {p.index}
+                              </span>
+                              {p.rating ? (
+                                <span
+                                  className="font-mono text-[10px] font-semibold"
+                                  style={{ color: probTier?.color }}
+                                >
+                                  *{p.rating}
+                                </span>
+                              ) : p.points ? (
+                                <span className="font-mono text-[10px] text-[#86868B]">
+                                  {p.points}pt
+                                </span>
+                              ) : null}
+                            </a>
+                          </th>
+                        )
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-black/[0.05] text-sm">
+                    {results.map((r) => {
+                      const deltaFmt = formatDelta(r.rating_delta ?? null)
+                      const rankBadge =
+                        r.team_rank === 1
+                          ? 'bg-amber-100 text-amber-800'
+                          : r.team_rank === 2
+                            ? 'bg-slate-200 text-slate-700'
+                            : r.team_rank === 3
+                              ? 'bg-orange-100 text-orange-800'
+                              : 'text-[#424245]'
+                      return (
+                        <tr
+                          key={`${r.student_id}-${r.handle}`}
+                          className="transition-colors hover:bg-[#F5F5F7]/70"
+                        >
+                          <td className="px-3.5 py-3 text-center font-mono tabular-nums">
+                            {r.team_rank != null ? (
+                              <span
+                                className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-full px-2 text-sm font-bold ${rankBadge}`}
+                              >
+                                {r.team_rank}
+                              </span>
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-2.5">
+                              <UserAvatar
+                                name={r.display_name}
+                                avatarUrl={r.avatar_url}
+                                rating={r.new_rating ?? undefined}
+                                isActive={r.is_active}
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <Link
+                                    to={`/u/${encodeURIComponent(r.student_id)}`}
+                                    className="truncate text-base font-semibold text-[#1D1D1F] hover:text-[#0071E3] hover:underline"
+                                  >
+                                    {r.display_name}
+                                  </Link>
+                                  {r.grade && (
+                                    <span className="shrink-0 text-xs text-[#86868B]">{r.grade}</span>
+                                  )}
+                                </div>
+                                <a
+                                  href={getExternalProfileUrl(contest.platform, r.handle)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex max-w-[160px] items-center gap-1 font-mono text-xs text-[#6E6E73] hover:text-[#0071E3]"
+                                >
+                                  <span className="truncate">{r.handle_display || r.handle}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                </a>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono text-sm text-[#424245] tabular-nums">
+                            {r.global_rank != null ? `#${r.global_rank}` : '-'}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            <div className="text-base font-bold text-[#1D1D1F]">
+                              {r.solved_count} 题
+                              {hasPoints && r.points != null && (
+                                <span className="ml-1 text-xs font-semibold text-[#0071E3]">
+                                  ({r.points})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-[#86868B]">
+                              {formatPenalty(r.penalty_seconds)}
+                            </div>
+                          </td>
+                          {hasRatingChange && (
+                            <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className={`text-sm ${deltaFmt.className}`}>
+                                {r.rating_delta != null ? deltaFmt.text : '-'}
+                                {r.new_rating != null && (
+                                  <span className="ml-1.5 text-xs font-normal text-[#6E6E73]">
+                                    → {r.new_rating}
+                                  </span>
+                                )}
+                              </div>
+                              {r.performance != null && (
+                                <div className="text-[11px] text-[#86868B]">
+                                  Perf {r.performance}
+                                </div>
+                              )}
+                            </td>
+                          )}
+                          {contest.problems.map((p) => (
+                            <ProblemMatrixCell
+                              key={p.index}
+                              cell={r.problems?.[p.index]}
+                              problemUrl={p.url || contest.url}
+                            />
+                          ))}
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}

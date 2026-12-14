@@ -4,9 +4,10 @@ import { Archive, ExternalLink, GraduationCap, RefreshCw, Search, X } from 'luci
 import { api } from '../api/client'
 import { RatingBadge } from '../components/RatingBadge'
 import { TopThreePodium } from '../components/TopThreePodium'
+import { UpcomingContestsWidget } from '../components/UpcomingContestsWidget'
 import { UserAvatar } from '../components/UserAvatar'
 import type { LeaderboardResponse, SeasonOut } from '../types'
-import { formatDelta, getCfRatingTier } from '../utils/colors'
+import { formatDelta, getCfRatingTier, getExternalProfileUrl } from '../utils/colors'
 
 function ExternalCell({
   platform,
@@ -16,25 +17,24 @@ function ExternalCell({
   maxRating,
   rankTitle,
 }: {
-  platform: 'codeforces' | 'atcoder'
-  handle: string | null
+  platform: 'codeforces' | 'atcoder' | 'nowcoder'
+  handle: string | null | undefined
   handles?: string[]
-  rating: number | null
+  rating: number | null | undefined
   maxRating?: number | null
   rankTitle?: string | null
 }) {
   if (!handle) {
     return <span className="text-[#C7C7CC]">-</span>
   }
-  const isCF = platform === 'codeforces'
+  const label = platform === 'codeforces' ? 'Codeforces' : platform === 'atcoder' ? 'AtCoder' : '牛客'
   const allHandles = handles && handles.length > 0 ? handles : [handle]
   const extraCount = Math.max(0, allHandles.length - 1)
-  const url = isCF
-    ? `https://codeforces.com/profile/${encodeURIComponent(handle)}`
-    : `https://atcoder.jp/users/${encodeURIComponent(handle)}`
+  const url = getExternalProfileUrl(platform, handle)
+  const normalizedRating = rating ?? null
   const tooltip = [
-    `${isCF ? 'Codeforces' : 'AtCoder'}: ${allHandles.join('、')}`,
-    rating !== null ? `当前 ${rating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
+    `${label}: ${allHandles.join('、')}`,
+    normalizedRating !== null ? `当前 ${normalizedRating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
     maxRating !== null && maxRating !== undefined ? `最高 ${maxRating}` : null,
   ]
     .filter(Boolean)
@@ -42,7 +42,7 @@ function ExternalCell({
 
   return (
     <div className="inline-flex flex-col items-end gap-1" title={tooltip}>
-      <RatingBadge rating={rating} platform={platform} />
+      <RatingBadge rating={normalizedRating} platform={platform} />
       <div className="inline-flex items-center gap-1">
         <a
           href={url}
@@ -161,14 +161,12 @@ export function LeaderboardPage() {
 
   return (
     <div className="space-y-7">
-      {/* Apple-style Hero Header & Controls */}
-      <div className="space-y-4">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <h1 className="text-3xl font-semibold tracking-tight text-[#1D1D1F] sm:text-4xl">
-              USST XCPC Rating 总榜
-            </h1>
-          </div>
+      {/* Apple-style Hero Header, Controls & Recent Contests Widget */}
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_370px] lg:items-start xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div className="min-w-0 space-y-4">
+          <h1 className="whitespace-nowrap text-2xl font-semibold tracking-tight text-[#1D1D1F] sm:text-3xl xl:text-4xl">
+            USST XCPC Rating 总榜
+          </h1>
 
           <div className="flex flex-wrap items-center gap-3">
             {seasons.length > 0 && (
@@ -192,7 +190,7 @@ export function LeaderboardPage() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索学号、姓名、CF / AtCoder"
+                placeholder="搜索学号、姓名、CF / ATC / 牛客"
                 className={`h-11 w-full rounded-2xl border border-black/[0.08] bg-white pl-10 text-base text-[#1D1D1F] placeholder:text-[#86868B] shadow-xs focus:border-[#0071E3] focus:outline-none sm:w-80 ${
                   search ? 'pr-9' : 'pr-4'
                 }`}
@@ -219,88 +217,91 @@ export function LeaderboardPage() {
               仅看已参赛
             </label>
           </div>
-        </div>
 
-        {/* Grade Segmented Filter Bar */}
-        {availableGrades.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="按年级筛选排行榜"
-              className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-black/[0.06] bg-white/90 p-1.5 shadow-xs"
-            >
-              <span className="inline-flex items-center gap-1.5 px-2.5 text-sm font-medium text-[#6E6E73]">
-                <GraduationCap className="h-4 w-4 text-[#86868B]" />
-                年级
-              </span>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={!selectedGrade}
-                onClick={() => handleSelectGrade('')}
-                className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium transition-all duration-150 ${
-                  !selectedGrade
-                    ? 'bg-[#1D1D1F] text-white shadow-xs'
-                    : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
-                }`}
+          {/* Grade Segmented Filter Bar */}
+          {availableGrades.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div
+                role="tablist"
+                aria-label="按年级筛选排行榜"
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-black/[0.06] bg-white/90 p-1.5 shadow-xs"
               >
-                <span>全部年级</span>
-                <span
-                  className={`rounded-full px-2 py-0.5 font-mono text-xs tabular-nums ${
-                    !selectedGrade ? 'bg-white/20 text-white' : 'bg-black/[0.06] text-[#6E6E73]'
-                  }`}
-                >
-                  {totalCount}
+                <span className="inline-flex items-center gap-1.5 px-2.5 text-sm font-medium text-[#6E6E73]">
+                  <GraduationCap className="h-4 w-4 text-[#86868B]" />
+                  年级
                 </span>
-              </button>
 
-              {availableGrades.map((g) => {
-                const active = selectedGrade === g
-                const count = gradeCounts[g] ?? 0
-                return (
-                  <button
-                    key={g}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => handleSelectGrade(active ? '' : g)}
-                    className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium transition-all duration-150 ${
-                      active
-                        ? 'bg-[#1D1D1F] text-white shadow-xs'
-                        : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
-                    }`}
-                  >
-                    <span>{g}</span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-xs tabular-nums ${
-                        active ? 'bg-white/20 text-white' : 'bg-black/[0.06] text-[#6E6E73]'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-
-            {selectedGrade && (
-              <div className="flex items-center gap-2 text-sm text-[#6E6E73]">
-                <span>
-                  当前仅看 <strong className="font-semibold text-[#1D1D1F]">{selectedGrade}</strong>（共{' '}
-                  {data?.rows.length ?? 0} 人，同时标注全队总榜名次）
-                </span>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={!selectedGrade}
                   onClick={() => handleSelectGrade('')}
-                  className="font-medium text-[#0071E3] hover:underline"
+                  className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium transition-all duration-150 ${
+                    !selectedGrade
+                      ? 'bg-[#1D1D1F] text-white shadow-xs'
+                      : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
+                  }`}
                 >
-                  查看全部
+                  <span>全部年级</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-xs tabular-nums ${
+                      !selectedGrade ? 'bg-white/20 text-white' : 'bg-black/[0.06] text-[#6E6E73]'
+                    }`}
+                  >
+                    {totalCount}
+                  </span>
                 </button>
+
+                {availableGrades.map((g) => {
+                  const active = selectedGrade === g
+                  const count = gradeCounts[g] ?? 0
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => handleSelectGrade(active ? '' : g)}
+                      className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-sm font-medium transition-all duration-150 ${
+                        active
+                          ? 'bg-[#1D1D1F] text-white shadow-xs'
+                          : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
+                      }`}
+                    >
+                      <span>{g}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-xs tabular-nums ${
+                          active ? 'bg-white/20 text-white' : 'bg-black/[0.06] text-[#6E6E73]'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
-            )}
-          </div>
-        )}
+
+              {selectedGrade && (
+                <div className="flex items-center gap-2 text-sm text-[#6E6E73]">
+                  <span>
+                    当前仅看 <strong className="font-semibold text-[#1D1D1F]">{selectedGrade}</strong>（共{' '}
+                    {data?.rows.length ?? 0} 人，同时标注全队总榜名次）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectGrade('')}
+                    className="font-medium text-[#0071E3] hover:underline"
+                  >
+                    查看全部
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Upcoming Contests (Max 3: Offline first + Online auto-fill) */}
+        <UpcomingContestsWidget />
       </div>
 
       {data?.is_frozen && !data.season.is_current && (
@@ -368,18 +369,19 @@ export function LeaderboardPage() {
                   <th className="px-5 py-4 text-right">场次</th>
                   <th className="px-5 py-4 text-right">Codeforces</th>
                   <th className="px-5 py-4 text-right">AtCoder</th>
+                  <th className="px-5 py-4 text-right">牛客</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.05] text-base">
                 {loading ? (
                   <tr>
-                    <td colSpan={10} className="px-6 py-16 text-center text-base text-[#86868B]">
+                    <td colSpan={11} className="px-6 py-16 text-center text-base text-[#86868B]">
                       正在加载排行榜...
                     </td>
                   </tr>
                 ) : !data || data.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-6 py-16 text-center text-base text-[#86868B]">
+                    <td colSpan={11} className="px-6 py-16 text-center text-base text-[#86868B]">
                       <div>
                         {hasActiveFilter
                           ? '当前筛选条件下暂无匹配的队员'
@@ -481,6 +483,16 @@ export function LeaderboardPage() {
                             rating={row.atcoder_rating}
                             maxRating={row.atcoder_max_rating}
                             rankTitle={row.atcoder_rank_title}
+                          />
+                        </td>
+                        <td className="px-5 py-4 text-right">
+                          <ExternalCell
+                            platform="nowcoder"
+                            handle={row.nowcoder_handle}
+                            handles={row.nowcoder_handles}
+                            rating={row.nowcoder_rating}
+                            maxRating={row.nowcoder_max_rating}
+                            rankTitle={row.nowcoder_rank_title}
                           />
                         </td>
                       </tr>

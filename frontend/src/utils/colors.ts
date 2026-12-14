@@ -71,6 +71,50 @@ export function getAtCoderRatingTier(rating: number | null): RatingTier {
   return { title: 'Red', color: '#FF0000', bgClass: 'bg-red-50', textClass: 'text-red-600' }
 }
 
+export function getNowCoderRatingTier(rating: number | null): RatingTier {
+  if (rating === null || rating <= 0) {
+    return { title: 'Unrated', color: '#64748b', bgClass: 'bg-slate-100', textClass: 'text-slate-600' }
+  }
+  if (rating < 1200) {
+    return { title: 'Gray', color: '#808080', bgClass: 'bg-neutral-100', textClass: 'text-neutral-600' }
+  }
+  if (rating < 1500) {
+    return { title: 'Green', color: '#16A34A', bgClass: 'bg-green-50', textClass: 'text-green-700' }
+  }
+  if (rating < 1800) {
+    return { title: 'Blue', color: '#2563EB', bgClass: 'bg-blue-50', textClass: 'text-blue-700' }
+  }
+  if (rating < 2200) {
+    return { title: 'Purple', color: '#9333EA', bgClass: 'bg-purple-50', textClass: 'text-purple-700' }
+  }
+  if (rating < 2600) {
+    return { title: 'Orange', color: '#EA580C', bgClass: 'bg-orange-50', textClass: 'text-orange-700' }
+  }
+  return { title: 'Red', color: '#DC2626', bgClass: 'bg-red-50', textClass: 'text-red-600' }
+}
+
+export function getExternalRatingTier(
+  platform: 'usst' | 'codeforces' | 'atcoder' | 'nowcoder' | string,
+  rating: number | null
+): RatingTier {
+  if (platform === 'atcoder') return getAtCoderRatingTier(rating)
+  if (platform === 'nowcoder') return getNowCoderRatingTier(rating)
+  return getCfRatingTier(rating)
+}
+
+export function getExternalProfileUrl(
+  platform: 'codeforces' | 'atcoder' | 'nowcoder' | string,
+  handle: string
+): string {
+  if (platform === 'codeforces') {
+    return `https://codeforces.com/profile/${encodeURIComponent(handle)}`
+  }
+  if (platform === 'atcoder') {
+    return `https://atcoder.jp/users/${encodeURIComponent(handle)}`
+  }
+  return `https://ac.nowcoder.com/acm/contest/profile/${encodeURIComponent(handle)}`
+}
+
 export function formatDelta(delta: number | null): { text: string; className: string } {
   if (delta === null) return { text: '-', className: 'text-slate-400' }
   if (delta > 0) return { text: `+${delta}`, className: 'text-emerald-600 font-semibold' }

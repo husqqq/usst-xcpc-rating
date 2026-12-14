@@ -20,12 +20,21 @@ from app.avatar_service import delete_user_avatar, read_validated_avatar, save_u
 from app.database import get_db
 from app.deps import require_admin
 from app.importers import ImportOptions, get_importer, normalize_canonical_standings
-from app.models import Contest, ContestEntry, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating, User
+from app.models import (
+    Contest, ContestEntry, ExternalContest, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating,
+    UpcomingOfflineContest, User,
+)
+from app.platforms.online_contests_service import sync_online_contest_list
 from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
 from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
 from app.season_snapshot_service import freeze_season_leaderboard
 from app.schemas import (
+    AdminOnlineContestUpdate,
+    AdminOnlineContestVisibilityOut,
+    OfflineContestCreate,
+    OfflineContestOut,
+    OfflineContestUpdate,
     MAX_EXTERNAL_HANDLES_PER_PLATFORM,
     AdminBatchCreateUsersRequest,
     AdminBatchCreateUsersResponse,
@@ -210,6 +219,7 @@ def admin_update_user(
         for platform, clear, handles, single, existing in (
             ("codeforces", payload.clear_cf_handle, payload.cf_handles, payload.cf_handle, user.cf_handles),
             ("atcoder", payload.clear_atcoder_handle, payload.atcoder_handles, payload.atcoder_handle, user.atcoder_handles),
+            ("nowcoder", payload.clear_nowcoder_handle, payload.nowcoder_handles, payload.nowcoder_handle, user.nowcoder_handles),
         ):
             if clear:
                 handles = []
@@ -1131,3 +1141,67 @@ def admin_sync_external(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return sync_all_bound_users(db, include_history=include_history, only_active=only_active)
+
+
+@router.post("/online-contests/sync")
+def admin_sync_online_contests(db: Session = Depends(get_db)) -> dict[str, int]:
+    return sync_online_contest_list(db)
+
+
+@router.patch("/online-contests/{contest_id}", response_model=AdminOnlineContestVisibilityOut)
+def admin_update_online_contest(
+    contest_id: int,
+    payload: AdminOnlineContestUpdate,
+    db: Session = Depends(get_db),
+) -> AdminOnlineContestVisibilityOut:
+    contest = db.get(ExternalContest, contest_id, with_for_update=True)
+    if contest is None:
+        raise HTTPException(status_code=404, detail="线上比赛不存在")
+    contest.is_hidden = payload.is_hidden
+    db.commit()
+    db.refresh(contest)
+    return AdminOnlineContestVisibilityOut(
+        id=contest.id,
+        platform=contest.platform,
+        external_id=contest.external_id,
+        is_hidden=contest.is_hidden,
+    )
+
+
+@router.get("/offline-contests", response_model=list[OfflineContestOut])
+def admin_offline_contests(db: Session = Depends(get_db)):
+    return db.scalars(select(UpcomingOfflineContest).order_by(
+        UpcomingOfflineContest.start_time, UpcomingOfflineContest.id
+    )).all()
+
+
+@router.post("/offline-contests", status_code=201, response_model=OfflineContestOut)
+def admin_create_offline_contest(payload: OfflineContestCreate, db: Session = Depends(get_db)):
+    contest = UpcomingOfflineContest(**payload.model_dump())
+    db.add(contest)
+    db.commit()
+    db.refresh(contest)
+    return contest
+
+
+def _offline_contest(db: Session, contest_id: int) -> UpcomingOfflineContest:
+    contest = db.get(UpcomingOfflineContest, contest_id, with_for_update=True)
+    if contest is None:
+        raise HTTPException(status_code=404, detail="线下比赛不存在")
+    return contest
+
+
+@router.patch("/offline-contests/{contest_id}", response_model=OfflineContestOut)
+def admin_update_offline_contest(contest_id: int, payload: OfflineContestUpdate, db: Session = Depends(get_db)):
+    contest = _offline_contest(db, contest_id)
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(contest, key, value)
+    db.commit()
+    db.refresh(contest)
+    return contest
+
+
+@router.delete("/offline-contests/{contest_id}", status_code=204)
+def admin_delete_offline_contest(contest_id: int, db: Session = Depends(get_db)) -> None:
+    db.delete(_offline_contest(db, contest_id))
+    db.commit()

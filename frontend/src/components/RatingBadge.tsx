@@ -1,8 +1,8 @@
-import { getAtCoderRatingTier, getCfRatingTier } from '../utils/colors'
+import { getExternalRatingTier } from '../utils/colors'
 
 interface RatingBadgeProps {
   rating: number | null
-  platform?: 'usst' | 'codeforces' | 'atcoder'
+  platform?: 'usst' | 'codeforces' | 'atcoder' | 'nowcoder'
   showTitle?: boolean
   size?: 'md' | 'lg'
 }
@@ -13,7 +13,7 @@ export function RatingBadge({
   showTitle = false,
   size = 'md',
 }: RatingBadgeProps) {
-  const tier = platform === 'atcoder' ? getAtCoderRatingTier(rating) : getCfRatingTier(rating)
+  const tier = getExternalRatingTier(platform, rating)
   const sizeCls = size === 'lg' ? 'px-3.5 py-1 text-lg' : 'px-3 py-1 text-base'
 
   return (

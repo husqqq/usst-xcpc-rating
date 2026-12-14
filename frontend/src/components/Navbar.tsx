@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Award, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
+import { Award, Globe, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { UserAvatar } from './UserAvatar'
 
@@ -8,12 +8,17 @@ export function Navbar() {
   const location = useLocation()
   const navigate = useNavigate()
 
-  const navLinkClass = (path: string) =>
-    `flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap transition-all duration-200 max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
-      location.pathname === path
+  const navLinkClass = (path: string) => {
+    const active =
+      path === '/'
+        ? location.pathname === '/'
+        : location.pathname === path || location.pathname.startsWith(`${path}/`)
+    return `flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap transition-all duration-200 max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
+      active
         ? 'bg-[#1D1D1F] text-white shadow-xs'
         : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
     }`
+  }
 
   const handleLogout = () => {
     logout()
@@ -39,6 +44,10 @@ export function Navbar() {
             <Link to="/contests" className={navLinkClass('/contests')}>
               <Trophy className="h-4 w-4" />
               比赛列表
+            </Link>
+            <Link to="/online-contests" className={navLinkClass('/online-contests')}>
+              <Globe className="h-4 w-4" />
+              在线比赛
             </Link>
             <Link to="/honors" className={navLinkClass('/honors')}>
               <Medal className="h-4 w-4" />

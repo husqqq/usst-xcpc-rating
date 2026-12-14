@@ -1,4 +1,4 @@
-"""Authenticated member profile endpoints (multi-account Codeforces & AtCoder bind & refresh)."""
+"""Authenticated member profile endpoints (multi-account external OJ bind & refresh)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from app.platforms.sync_service import (
 )
 from app.schemas import BindHandlesRequest, ExternalRatingOut, UserSummary
 
+PLATFORM_LABELS = {"codeforces": "Codeforces", "atcoder": "AtCoder", "nowcoder": "牛客"}
+
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
 
@@ -33,7 +35,7 @@ def _check_handle_conflicts(
 ) -> None:
     if not handles:
         return
-    label = "Codeforces" if platform == "codeforces" else "AtCoder"
+    label = PLATFORM_LABELS[platform]
     for h in handles:
         if handle_taken(db, current_user_id, platform, h):
             raise HTTPException(
@@ -52,6 +54,7 @@ def bind_external_handles(
     requested = {
         "codeforces": payload.resolved_cf_handles(),
         "atcoder": payload.resolved_atcoder_handles(),
+        "nowcoder": payload.resolved_nowcoder_handles(),
     }
     for platform, handles in requested.items():
         _check_handle_conflicts(db, user_id, platform, handles)
@@ -62,7 +65,7 @@ def bind_external_handles(
         for platform, handles in requested.items():
             resolved[platform], missing = resolve_handles(platform, handles)
             if missing is not None:
-                label = "Codeforces" if platform == "codeforces" else "AtCoder"
+                label = PLATFORM_LABELS[platform]
                 raise HTTPException(status_code=400, detail=f"{label} 账号 '{missing}' 不存在，请检查拼写")
 
     rows = []

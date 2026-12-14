@@ -342,3 +342,54 @@ def test_difficulty_merge_uses_recency_then_primary_then_id():
     for ordered in (rows, rows[::-1]):
         summary = aggregate_training_summary(ordered)
         assert [(d.bucket, d.count) for d in summary.difficulties] == [(2000, 1)]
+
+
+def test_nowcoder_uid_history_and_paginated_practice():
+    from app.platforms import get_platform_adapter
+    from app.platforms.nowcoder import nowcoder_rank_from_rating
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/profile/456"):
+            return httpx.Response(200, text='<a class="coder-name rate-score5" data-title="A">A&amp;B</a>')
+        if path.endswith("/rating-history"):
+            assert request.url.params["uid"] == "456"
+            return httpx.Response(200, json={"data": [
+                dict(contestId=i, contestName=f"Round {i}", rank=3, rating=1800 - i,
+                     changeValue=-1, time=(1700000000 + i) * 1000) for i in reversed(range(102))
+            ]})
+        if path.endswith("/practice-coding"):
+            page = int(request.url.params.get("page", 1))
+            assert page <= 3
+            return httpx.Response(200, text=f"""
+                <div>123</div><span>题已通过</span><div>321</div><span>次提交</span>
+                <tr><td>答案正确</td><td>2026-10-0{page} 12:34:56</td></tr>
+                <tr><td>答案错误</td><td>2026-10-0{page} 12:33:26</td></tr>
+                <a data-page="{page + 1}">下一页</a>
+            """)
+        if path.endswith("/profile/999"):
+            return httpx.Response(404)
+        if path.endswith("/profile/998"):
+            return httpx.Response(200, text="missing")
+        raise AssertionError(request.url)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter = get_platform_adapter("nowcoder", client=client, min_interval_seconds=0)
+        for bad in ["abc", "-9", "9" * 21, ""]:
+            result = adapter.fetch_one(bad)
+            assert (result.status, result.error) == ("not_found", "牛客账号需填写纯数字 UID")
+        for uid in ["999", "998"]:
+            assert adapter.fetch_one(uid).status == "not_found"
+        result = adapter.fetch_one(" 456 ")
+        assert (result.handle, result.current_rating, result.max_rating, result.rank_title) == ("456", 1699, 1800, "Blue")
+        assert len(result.history) == 100
+        assert result.history[0] == dict(contest_id=2, contest_name="Round 2", old_rating=1799,
+                                         new_rating=1798, rank=3, time=1700000002, delta=-1)
+        assert result.stats["nickname"] == "A&B"
+        assert (result.stats["total_solved"], result.stats["total_submissions"]) == (123, 321)
+        assert result.stats["daily_ac"] == {f"2026-10-0{i}": 1 for i in range(1, 4)}
+        assert result.stats["daily_sub"]["2026-10-03"] == 2
+        assert adapter.fetch_one("456", include_history=False).stats == {"nickname": "A&B"}
+    assert [nowcoder_rank_from_rating(i) for i in (None, 0, 1, 1200, 1500, 1800, 2200, 2600)] == [
+        "Unrated", "Unrated", "Gray", "Green", "Blue", "Purple", "Orange", "Red"
+    ]

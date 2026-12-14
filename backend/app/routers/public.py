@@ -1,16 +1,26 @@
-"""Public read-only endpoints for leaderboard, contests, seasons, and member profiles."""
+"""Public endpoints for leaderboard, contests, seasons, and member profiles."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app import honors_service
 from app.database import get_db
+from app.deps import get_current_user, get_optional_current_user
+from app.platforms.online_contests_service import (
+    StandingsUnavailable, phase_at, phase_expression, sync_online_contest_standings,
+)
 from app.models import (
+    ExternalContest,
+    ExternalContestResult,
+    ExternalRating,
+    UpcomingOfflineContest,
+    utcnow,
     Contest,
     ContestEntry,
     SeasonLeaderboardSnapshot,
@@ -26,6 +36,12 @@ from app.platforms.sync_service import (
 )
 from app.season_snapshot_service import leaderboard_items
 from app.schemas import (
+    OnlineBoundMemberOut,
+    OnlineContestDetail,
+    OnlineContestDetailResponse,
+    OnlineContestResultRow,
+    OnlineContestSummary,
+    UpcomingContestCard,
     ContestDetailResponse,
     ContestStandingRow,
     ContestSummary,
@@ -127,6 +143,8 @@ def get_leaderboard(
             or search_kw in item["display_name"].lower()
             or any(search_kw in h.lower() for h in item["cf_handles"])
             or any(search_kw in h.lower() for h in item["atcoder_handles"])
+            or search_kw in (item["nowcoder_handle"] or "")
+            or any(search_kw in h for h in item["nowcoder_handles"])
         ]
     else:
         final_items = scoped_items
@@ -374,3 +392,159 @@ def get_honors(
         available_years=sorted({o.year for o in options}, reverse=True),
         contests=contests,
     )
+
+
+def _summary(contest, now, participants, bound):
+    return OnlineContestSummary(
+        id=contest.id, platform=contest.platform, external_id=contest.external_id, title=contest.title,
+        phase=phase_at(contest.start_time, contest.duration_seconds, now), start_time=contest.start_time,
+        duration_seconds=contest.duration_seconds, url=contest.url, problems_count=len(contest.problems_json),
+        participants_count=participants, bound_members_count=bound, standings_synced_at=contest.standings_synced_at,
+        is_hidden=contest.is_hidden,
+    )
+
+
+@router.get("/online-contests")
+def online_contests(
+    platform: str | None = None,
+    phase: str | None = None,
+    include_hidden: bool = False,
+    limit: int = Query(60, ge=1, le=500),
+    current_user: User | None = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+) -> list[OnlineContestSummary]:
+    now = utcnow()
+    current = phase_expression(now)
+    participants = select(func.count()).where(ExternalContestResult.contest_id == ExternalContest.id).scalar_subquery()
+    stmt = select(ExternalContest, participants)
+    show_hidden = include_hidden and current_user is not None and current_user.role == "admin"
+    if not show_hidden:
+        stmt = stmt.where(ExternalContest.is_hidden.is_(False))
+    if platform:
+        stmt = stmt.where(ExternalContest.platform == platform)
+    if phase:
+        stmt = stmt.where(current == phase.upper())
+    stmt = stmt.order_by(
+        case((current == "CODING", 0), (current == "BEFORE", 1), else_=2),
+        case((current == "BEFORE", ExternalContest.start_time)),
+        ExternalContest.start_time.desc(), ExternalContest.id,
+    ).limit(limit)
+    bound = dict(db.execute(
+        select(ExternalRating.platform, func.count(ExternalRating.user_id.distinct()))
+        .join(User).where(User.role == "member", User.is_active.is_(True)).group_by(ExternalRating.platform)
+    ).all())
+    return [_summary(c, now, count, bound.get(c.platform, 0)) for c, count in db.execute(stmt)]
+
+
+def _find_online_contest(db, platform, external_id, *, lock=False):
+    stmt = select(ExternalContest).where(
+        ExternalContest.platform == platform, ExternalContest.external_id == external_id,
+    )
+    contest = db.scalar(stmt.with_for_update() if lock else stmt)
+    if contest is None:
+        raise HTTPException(status_code=404, detail="线上比赛不存在")
+    return contest
+
+
+def _member_fields(user):
+    return dict(student_id=user.student_id, display_name=user.display_name, grade=user.grade, avatar_url=user.avatar_url)
+
+
+def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetailResponse:
+    er = ExternalRating
+    accounts = db.execute(
+        select(User, er.handle, er.current_rating, er.rank_title, er.stats_json["nickname"].astext)
+        .join(er).where(User.is_active.is_(True), User.role == "member", er.platform == contest.platform)
+        .order_by(User.id, er.is_primary.desc(), er.current_rating.desc().nulls_last(), er.id)
+    )
+    members = {}
+    for user, handle, rating, title, nickname in accounts:
+        if user.id not in members:
+            members[user.id] = OnlineBoundMemberOut(
+                **_member_fields(user), handles=[], primary_handle=handle, current_rating=rating,
+                rank_title=title, handle_display=nickname,
+            )
+        members[user.id].handles.append(handle)
+    bound = sorted(members.values(), key=lambda m: (m.current_rating is None, -(m.current_rating or 0), m.student_id))
+
+    result = ExternalContestResult
+    results = [
+        OnlineContestResultRow(
+            **_member_fields(user), team_rank=r.team_rank, global_rank=r.global_rank, is_active=user.is_active,
+            handle=r.handle, handle_display=r.handle_display, solved_count=r.solved_count, points=r.points,
+            penalty_seconds=r.penalty_seconds, old_rating=r.old_rating, new_rating=r.new_rating,
+            rating_delta=r.rating_delta, performance=r.performance, problems=r.problems_json,
+        )
+        for r, user in db.execute(
+            select(result, User).join(User).where(result.contest_id == contest.id)
+            .order_by(result.team_rank, result.global_rank, User.student_id)
+        )
+    ]
+    summary = _summary(contest, utcnow(), len(results), len(bound))
+    return OnlineContestDetailResponse(
+        contest=OnlineContestDetail(**summary.model_dump(), problems=contest.problems_json),
+        results=results, bound_members=bound,
+    )
+
+
+@router.get("/online-contests/{platform}/{external_id}")
+def online_contest_detail(
+    platform: str, external_id: str, db: Session = Depends(get_db),
+) -> OnlineContestDetailResponse:
+    return _online_detail(db, _find_online_contest(db, platform, external_id))
+
+
+@router.post("/online-contests/{platform}/{external_id}/refresh")
+def refresh_online_standings(
+    platform: str, external_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+) -> OnlineContestDetailResponse:
+    # Serialize the cooldown check and replacement across all workers for this contest.
+    contest = _find_online_contest(db, platform, external_id, lock=True)
+    if current_user.role != "admin" and contest.standings_synced_at:
+        if utcnow() - contest.standings_synced_at < timedelta(seconds=60):
+            raise HTTPException(status_code=429, detail="每场比赛每分钟只能刷新一次")
+    try:
+        sync_online_contest_standings(db, contest)
+    except StandingsUnavailable as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.refresh(contest)
+    response = _online_detail(db, contest)
+    db.commit()
+    return response
+
+
+@router.get("/upcoming-contests")
+def upcoming_contests(db: Session = Depends(get_db)) -> list[UpcomingContestCard]:
+    now = utcnow()
+    offline = UpcomingOfflineContest
+    events = db.scalars(
+        select(offline).where(offline.start_time + offline.duration_minutes * timedelta(minutes=1) > now)
+        .order_by(offline.start_time, offline.id).limit(3)
+    )
+    cards = [
+        UpcomingContestCard(
+            kind="offline", id=c.id, platform="offline", title=c.title, start_time=c.start_time,
+            duration_seconds=c.duration_minutes * 60, location=c.location, url=c.url, note=c.note,
+            phase=phase_at(c.start_time, c.duration_minutes * 60, now),
+        )
+        for c in events
+    ]
+    if len(cards) < 3:
+        online = ExternalContest
+        remaining = db.scalars(
+            select(online).where(
+                online.is_hidden.is_(False),
+                online.phase.in_(("BEFORE", "CODING")),
+                online.start_time + online.duration_seconds * timedelta(seconds=1) > now,
+            ).order_by(online.start_time, online.id).limit(3 - len(cards))
+        )
+        cards.extend(
+            UpcomingContestCard(
+                kind="online", id=c.id, platform=c.platform, external_id=c.external_id, title=c.title,
+                start_time=c.start_time, duration_seconds=c.duration_seconds, url=c.url,
+                phase=phase_at(c.start_time, c.duration_seconds, now),
+            )
+            for c in remaining
+        )
+    return cards

@@ -198,28 +198,28 @@ export function TrainingOverviewModule({
         <h2 className="text-2xl font-semibold tracking-tight text-[#1D1D1F]">训练总览</h2>
         <p className="mt-1 text-base text-[#6E6E73]">
           {hasMultipleAccounts
-            ? '汇总全部关联的 Codeforces 与 AtCoder 账号刷题记录（相同过题已自动去重）'
-            : '汇总 Codeforces 与 AtCoder 刷题记录'}
+            ? '汇总全部关联的 Codeforces、AtCoder 与牛客账号刷题记录（相同过题已自动去重）'
+            : '汇总 Codeforces、AtCoder 与牛客刷题记录'}
         </p>
       </div>
 
       {!hasAnyData ? (
         <div className="apple-card p-10 text-center text-base text-[#6E6E73]">
           {hasExternalHandles
-            ? '暂未同步到 Codeforces / AtCoder 刷题记录，可在「设置」中点击「立即刷新」拉取。'
-            : '绑定 Codeforces 或 AtCoder 账号后，这里将自动展示训练总览、刷题热力图与算法标签分布。'}
+            ? '暂未同步到 Codeforces / AtCoder / 牛客刷题记录，可在「设置」中点击「立即刷新」拉取。'
+            : '绑定 Codeforces、AtCoder 或牛客账号后，这里将自动展示训练总览、刷题热力图与算法标签分布。'}
         </div>
       ) : (
         <>
           {/* 1. Overview Metrics Strip (3 clean cards) */}
           <div className="grid gap-5 sm:grid-cols-3">
             <div className="apple-card p-6">
-              <div className="text-sm font-medium text-[#6E6E73]">累计过题（CF + AtCoder）</div>
+              <div className="text-sm font-medium text-[#6E6E73]">累计过题（CF + ATC + 牛客）</div>
               <div className="mt-2 text-4xl font-bold tracking-tight text-[#1D1D1F] tabular-nums">
                 {summary.total_solved}
               </div>
               <div className="mt-2 text-sm text-[#6E6E73] tabular-nums">
-                CF {summary.cf_solved} · AtCoder {summary.atcoder_solved}
+                CF {summary.cf_solved} · AtCoder {summary.atcoder_solved} · 牛客 {summary.nowcoder_solved ?? 0}
               </div>
             </div>
 

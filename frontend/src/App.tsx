@@ -7,6 +7,8 @@ import { ContestsPage } from './pages/ContestsPage'
 import { HonorsPage } from './pages/HonorsPage'
 import { LeaderboardPage } from './pages/LeaderboardPage'
 import { LoginPage } from './pages/LoginPage'
+import { OnlineContestDetailPage } from './pages/OnlineContestDetailPage'
+import { OnlineContestsPage } from './pages/OnlineContestsPage'
 import { ProfilePage } from './pages/ProfilePage'
 import { SettingsPage } from './pages/SettingsPage'
 
@@ -23,6 +25,8 @@ export function App() {
               <Route path="/" element={<LeaderboardPage />} />
               <Route path="/contests" element={<ContestsPage />} />
               <Route path="/contests/:slug" element={<ContestDetailPage />} />
+              <Route path="/online-contests" element={<OnlineContestsPage />} />
+              <Route path="/online-contests/:platform/:externalId" element={<OnlineContestDetailPage />} />
               <Route path="/honors" element={<HonorsPage />} />
               <Route path="/u/:studentId" element={<ProfilePage />} />
               <Route path="/login" element={<LoginPage />} />

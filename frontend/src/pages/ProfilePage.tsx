@@ -96,6 +96,7 @@ export function ProfilePage() {
 
   const cfAccounts = profile.external_ratings.filter((e) => e.platform === 'codeforces')
   const acAccounts = profile.external_ratings.filter((e) => e.platform === 'atcoder')
+  const ncAccounts = profile.external_ratings.filter((e) => e.platform === 'nowcoder')
   const cfHandles = profile.user.cf_handles?.length
     ? profile.user.cf_handles
     : profile.user.cf_handle
@@ -106,7 +107,12 @@ export function ProfilePage() {
     : profile.user.atcoder_handle
       ? [profile.user.atcoder_handle]
       : acAccounts.map((e) => e.handle)
-  const hasMultipleAccounts = cfHandles.length > 1 || acHandles.length > 1
+  const ncHandles = profile.user.nowcoder_handles?.length
+    ? profile.user.nowcoder_handles
+    : profile.user.nowcoder_handle
+      ? [profile.user.nowcoder_handle]
+      : ncAccounts.map((e) => e.handle)
+  const hasMultipleAccounts = cfHandles.length > 1 || acHandles.length > 1 || ncHandles.length > 1
 
   return (
     <div className="space-y-8">
@@ -216,8 +222,8 @@ export function ProfilePage() {
         )}
       </div>
 
-      {/* Three Rating Cards */}
-      <div className="grid gap-5 md:grid-cols-3">
+      {/* Four Rating Cards (spacious 2x2 grid on desktop/tablet so handles & rank titles never squish) */}
+      <div className="grid gap-5 md:grid-cols-2">
         <div className="apple-card p-6 transition-all duration-200 hover:-translate-y-0.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold text-[#6E6E73]">校内 Rating</span>
@@ -263,12 +269,13 @@ export function ProfilePage() {
 
         <ExternalRatingCard platform="codeforces" handles={cfHandles} accounts={cfAccounts} />
         <ExternalRatingCard platform="atcoder" handles={acHandles} accounts={acAccounts} />
+        <ExternalRatingCard platform="nowcoder" handles={ncHandles} accounts={ncAccounts} />
       </div>
 
-      {/* CF + AtCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
+      {/* CF + AtCoder + NowCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
       <TrainingOverviewModule
         summary={profile.training_summary}
-        hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0}
+        hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0}
         hasMultipleAccounts={hasMultipleAccounts}
       />
 
