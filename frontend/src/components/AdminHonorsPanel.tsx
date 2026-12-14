@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   Crown,
@@ -28,12 +29,12 @@ import {
   HONOR_PODIUM_OPTIONS,
   LANQIAO_DIVISIONS,
 } from '../utils/honors'
-import { HonorImportGuide } from './HonorImportGuide'
 
 interface AdminHonorsPanelProps {
   users: AdminMember[]
   onFlash: (msg: string) => void
   onError: (msg: string) => void
+  onOpenDocs?: () => void
 }
 
 type PresetKey =
@@ -90,7 +91,7 @@ function parseStrictInt(raw: string, label: string, min: number): number {
   return n
 }
 
-export function AdminHonorsPanel({ users, onFlash, onError }: AdminHonorsPanelProps) {
+export function AdminHonorsPanel({ users, onFlash, onError, onOpenDocs }: AdminHonorsPanelProps) {
   const [mode, setMode] = useState<'manual' | 'csv'>('manual')
   const [busy, setBusy] = useState(false)
   const [honorsData, setHonorsData] = useState<HonorsResponse | null>(null)
@@ -490,7 +491,18 @@ export function AdminHonorsPanel({ users, onFlash, onError }: AdminHonorsPanelPr
             </p>
           </div>
 
-          <div className="inline-flex rounded-full bg-black/[0.06] p-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenDocs && (
+              <button
+                type="button"
+                onClick={onOpenDocs}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/[0.08] px-3.5 py-1.5 text-sm font-medium text-[#0071E3] hover:bg-[#0071E3]/15"
+              >
+                <BookOpen className="h-4 w-4" />
+                查看荣誉导入文档
+              </button>
+            )}
+            <div className="inline-flex rounded-full bg-black/[0.06] p-1">
             <button
               type="button"
               onClick={() => setMode('manual')}
@@ -511,6 +523,7 @@ export function AdminHonorsPanel({ users, onFlash, onError }: AdminHonorsPanelPr
               <FileSpreadsheet className="h-4 w-4" />
               CSV 批量导入
             </button>
+            </div>
           </div>
         </div>
 
@@ -1317,9 +1330,6 @@ export function AdminHonorsPanel({ users, onFlash, onError }: AdminHonorsPanelPr
           </div>
         )}
       </div>
-
-      {/* Import Guide (Human + AI Prompt) */}
-      <HonorImportGuide />
     </div>
   )
 }

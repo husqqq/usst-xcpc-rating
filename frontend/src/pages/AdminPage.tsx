@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import {
+  BookOpen,
   CheckCircle2,
   Plus,
   RefreshCw,
@@ -8,10 +9,10 @@ import {
   Upload,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { ImportHelpGuide, type ImportFormatType } from '../components/ImportHelpGuide'
+import type { ImportFormatType } from '../components/ImportHelpGuide'
 import { AdminContestList } from '../components/AdminContestList'
+import { AdminDocsPanel, type AdminDocSection } from '../components/AdminDocsPanel'
 import { AdminHonorsPanel } from '../components/AdminHonorsPanel'
-import { MemberImportGuide } from '../components/MemberImportGuide'
 import { MemberDirectory } from '../components/MemberDirectory'
 import { useAuth } from '../context/AuthContext'
 import { prepareAvatarFile } from '../utils/avatar'
@@ -23,7 +24,7 @@ import type {
   SeasonOut,
 } from '../types'
 
-type AdminTab = 'contests' | 'users' | 'seasons' | 'honors'
+type AdminTab = 'contests' | 'users' | 'seasons' | 'honors' | 'docs'
 const studentIdPattern = /^[0-9]{10}$/
 
 function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null) {
@@ -35,6 +36,7 @@ function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null)
 export function AdminPage() {
   const { user, loading } = useAuth()
   const [tab, setTab] = useState<AdminTab>('contests')
+  const [docSection, setDocSection] = useState<AdminDocSection>('contests')
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -128,6 +130,11 @@ export function AdminPage() {
   const showError = useCallback((msg: string) => {
     setNotice(null)
     setError(msg)
+  }, [])
+
+  const openDocs = useCallback((section: AdminDocSection) => {
+    setDocSection(section)
+    setTab('docs')
   }, [])
 
   const existingIds = new Set(users.map((u) => u.student_id))
@@ -475,12 +482,13 @@ export function AdminPage() {
       )}
 
       {/* Apple Segmented Control */}
-      <div className="flex rounded-full bg-black/[0.06] p-1 sm:inline-flex">
+      <div className="flex flex-wrap rounded-full bg-black/[0.06] p-1 sm:inline-flex">
         {[
-          { id: 'contests', short: '比赛管理', label: '比赛导入与管理' },
-          { id: 'users', short: '队员账号', label: `队员账号 (${users.length})` },
-          { id: 'seasons', short: '赛季管理', label: `赛季与重置 (${seasons.length})` },
-          { id: 'honors', short: '荣誉管理', label: '荣誉管理' },
+          { id: 'contests', short: '比赛', label: '比赛导入与管理' },
+          { id: 'users', short: '队员', label: `队员账号 (${users.length})` },
+          { id: 'seasons', short: '赛季', label: `赛季与重置 (${seasons.length})` },
+          { id: 'honors', short: '荣誉', label: '荣誉管理' },
+          { id: 'docs', short: '文档', label: '文档' },
         ].map((t) => (
           <button
             key={t.id}
@@ -501,7 +509,17 @@ export function AdminPage() {
       {tab === 'contests' && (
         <div className="space-y-6">
           <form onSubmit={handlePreviewContest} className="apple-card space-y-5 p-7">
-            <h2 className="text-xl font-semibold text-[#1D1D1F]">导入新比赛（自动转标准格式 + 全量回放）</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold text-[#1D1D1F]">导入新比赛（自动转标准格式 + 全量回放）</h2>
+              <button
+                type="button"
+                onClick={() => openDocs('contests')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/[0.08] px-3.5 py-1.5 text-sm font-medium text-[#0071E3] hover:bg-[#0071E3]/15"
+              >
+                <BookOpen className="h-4 w-4" />
+                查看比赛导入文档
+              </button>
+            </div>
 
             <div className="grid gap-4 sm:grid-cols-3">
               <div>
@@ -625,12 +643,6 @@ export function AdminPage() {
               解析并预览匹配结果
             </button>
           </form>
-
-          <ImportHelpGuide
-            activeFormat={importFormat}
-            onSelectFormat={handleFormatChange}
-            users={users}
-          />
 
           {preview && (() => {
             const userBySid = new Map(users.map((u) => [u.student_id, u]))
@@ -956,7 +968,17 @@ export function AdminPage() {
             </form>
 
             <div className="apple-card space-y-4 p-6">
-              <h2 className="text-xl font-semibold text-[#1D1D1F]">批量生成队员账号</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xl font-semibold text-[#1D1D1F]">批量生成队员账号</h2>
+                <button
+                  type="button"
+                  onClick={() => openDocs('members')}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/[0.08] px-3 py-1 text-xs font-medium text-[#0071E3] hover:bg-[#0071E3]/15"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  查看建号文档
+                </button>
+              </div>
               <p className="text-sm text-[#6E6E73]">每行依次填写 10 位学号、姓名、年级，可从 Excel 直接粘贴。</p>
               <textarea
                 rows={4}
@@ -998,8 +1020,6 @@ export function AdminPage() {
               </pre>
             </div>
           )}
-
-          <MemberImportGuide />
 
           <MemberDirectory
             users={users}
@@ -1156,7 +1176,23 @@ export function AdminPage() {
 
       {/* TAB 4: HONORS */}
       {tab === 'honors' && (
-        <AdminHonorsPanel users={users} onFlash={flash} onError={showError} />
+        <AdminHonorsPanel
+          users={users}
+          onFlash={flash}
+          onError={showError}
+          onOpenDocs={() => openDocs('honors')}
+        />
+      )}
+
+      {/* TAB 5: DOCS */}
+      {tab === 'docs' && (
+        <AdminDocsPanel
+          section={docSection}
+          onSelectSection={setDocSection}
+          activeImportFormat={importFormat}
+          onSelectImportFormat={handleFormatChange}
+          users={users}
+        />
       )}
     </div>
   )

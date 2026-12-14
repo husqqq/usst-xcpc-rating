@@ -59,7 +59,13 @@ async function copyText(text: string) {
   }
 }
 
-export function CopyPromptButton({ text }: { text: string }) {
+export function CopyPromptButton({
+  text,
+  label = '一键复制 AI 提示词',
+}: {
+  text: string
+  label?: string
+}) {
   const [result, setResult] = useState<boolean | null>(null)
   useEffect(() => {
     if (result === null) return
@@ -76,7 +82,7 @@ export function CopyPromptButton({ text }: { text: string }) {
       aria-live="polite"
     >
       {result ? <Check size={16} /> : <Copy size={16} />}
-      {result === null ? '一键复制 AI 提示词' : result ? '已复制到剪贴板' : '复制失败，请手动选择下方文字'}
+      {result === null ? label : result ? '已复制到剪贴板' : '复制失败，请手动选择下方文字'}
     </button>
   )
 }
