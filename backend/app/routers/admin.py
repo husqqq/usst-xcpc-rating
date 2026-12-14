@@ -16,7 +16,7 @@ from app.importers import ImportOptions, get_importer, normalize_canonical_stand
 from app.models import Contest, ContestEntry, ExternalRating, Season, User
 from app.platforms.sync_service import sync_all_bound_users, sync_user_platform_handles
 from app.rating import list_rating_algorithms
-from app.rating.replay import recalculate_season
+from app.rating.replay_worker import replay_manager
 from app.schemas import (
     AdminBatchCreateUsersRequest,
     AdminBatchCreateUsersResponse,
@@ -34,6 +34,7 @@ from app.schemas import (
     PreviewStandingRow,
     SeasonCreateRequest,
     SeasonOut,
+    SeasonReplayStatusOut,
     UserSummary,
     valid_student_id,
 )
@@ -261,6 +262,9 @@ def admin_create_or_reset_season(
         initial_rating=season.initial_rating,
         algorithm=season.algorithm,
         algorithm_config=season.algorithm_config or {},
+        replay_status=season.replay_status,
+        replay_error=season.replay_error,
+        replay_updated_at=season.replay_updated_at,
         created_at=season.created_at,
         contests_count=0,
     )
@@ -283,19 +287,61 @@ def admin_activate_season(season_id: int, db: Session = Depends(get_db)) -> Seas
         initial_rating=season.initial_rating,
         algorithm=season.algorithm,
         algorithm_config=season.algorithm_config or {},
+        replay_status=season.replay_status,
+        replay_error=season.replay_error,
+        replay_updated_at=season.replay_updated_at,
         created_at=season.created_at,
         contests_count=int(cnt),
     )
 
 
-@router.post("/seasons/{season_id}/recalculate")
-def admin_recalculate_season(season_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+def _mark_seasons_queued(db: Session, season_ids: set[int] | list[int]) -> None:
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(Season)
+        .where(Season.id.in_(list(season_ids)))
+        .values(replay_status="queued", replay_error=None, replay_updated_at=now)
+    )
+
+
+@router.post(
+    "/seasons/{season_id}/recalculate",
+    response_model=SeasonReplayStatusOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def admin_recalculate_season(season_id: int, db: Session = Depends(get_db)) -> SeasonReplayStatusOut:
     season = db.get(Season, season_id)
     if season is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="赛季不存在")
-    count = recalculate_season(db, season_id)
+    now = datetime.now(timezone.utc)
+    season.replay_status = "queued"
+    season.replay_error = None
+    season.replay_updated_at = now
     db.commit()
-    return {"season_id": season_id, "recalculated_records": count}
+    replay_manager.enqueue(season_id)
+    return SeasonReplayStatusOut(
+        season_id=season_id,
+        status="queued",
+        last_recalculated_records=replay_manager.get_last_records(season_id),
+        last_error=None,
+        updated_at=now,
+    )
+
+
+@router.get("/seasons/{season_id}/replay-status", response_model=SeasonReplayStatusOut)
+def admin_get_season_replay_status(
+    season_id: int, db: Session = Depends(get_db)
+) -> SeasonReplayStatusOut:
+    season = db.get(Season, season_id)
+    if season is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="赛季不存在")
+    return SeasonReplayStatusOut(
+        season_id=season_id,
+        status=season.replay_status,
+        last_recalculated_records=replay_manager.get_last_records(season_id),
+        last_error=season.replay_error,
+        updated_at=season.replay_updated_at,
+    )
 
 
 # ============================================================
@@ -494,12 +540,12 @@ def admin_import_contest(
         for item in normalized
     ]
     db.add_all(entries)
-    db.flush()
-
-    # Non-incremental full-season replay inside the same transaction!
-    recalculate_season(db, season.id)
+    _mark_seasons_queued(db, {season.id})
     db.commit()
     db.refresh(contest)
+
+    # Trigger non-blocking background full-season replay after commit.
+    replay_manager.enqueue(season.id)
 
     return ContestSummary(
         id=contest.id,
@@ -526,24 +572,30 @@ def admin_update_contest(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="比赛不存在")
 
     affected_seasons = {contest.season_id}
+    needs_replay = False
 
     if payload.title is not None:
         contest.title = payload.title.strip()
     if payload.contest_time is not None:
         ct = payload.contest_time
         contest.contest_time = ct if ct.tzinfo is not None else ct.replace(tzinfo=timezone.utc)
+        needs_replay = True
     if payload.weight is not None:
         contest.weight = payload.weight
+        needs_replay = True
     if payload.is_rated is not None:
         contest.is_rated = payload.is_rated
+        needs_replay = True
     if payload.season_id is not None and payload.season_id != contest.season_id:
         target = db.get(Season, payload.season_id)
         if target is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标赛季不存在")
         contest.season_id = target.id
         affected_seasons.add(target.id)
+        needs_replay = True
 
     if payload.standings is not None:
+        needs_replay = True
         scoring_mode = str((contest.extra or {}).get("scoring_mode") or "icpc")
         try:
             normalized = normalize_canonical_standings(
@@ -575,12 +627,12 @@ def admin_update_contest(
                 for item in normalized
             ]
         )
-    # Sessions have autoflush disabled. Replay must see edits even without new standings.
-    db.flush()
-    for sid in sorted(affected_seasons):
-        recalculate_season(db, sid)
 
+    if needs_replay:
+        _mark_seasons_queued(db, affected_seasons)
     db.commit()
+    if needs_replay:
+        replay_manager.enqueue_many(affected_seasons)
     db.refresh(contest)
     cnt = db.execute(
         select(func.count(ContestEntry.id)).where(ContestEntry.contest_id == contest.id)
@@ -606,9 +658,9 @@ def admin_delete_contest(contest_id: int, db: Session = Depends(get_db)) -> None
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="比赛不存在")
     season_id = contest.season_id
     db.delete(contest)
-    db.flush()
-    recalculate_season(db, season_id)
+    _mark_seasons_queued(db, {season_id})
     db.commit()
+    replay_manager.enqueue(season_id)
 
 
 # ============================================================

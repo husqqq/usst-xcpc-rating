@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ExternalLink, GraduationCap, Search, X } from 'lucide-react'
+import { ExternalLink, GraduationCap, RefreshCw, Search, X } from 'lucide-react'
 import { api } from '../api/client'
 import { RatingBadge } from '../components/RatingBadge'
 import { TopThreePodium } from '../components/TopThreePodium'
@@ -127,6 +127,30 @@ export function LeaderboardPage() {
       cancelled = true
     }
   }, [selectedSeasonId, selectedGrade, search, onlyPlayed, seasons.length])
+
+  const isReplaying =
+    data?.season.replay_status === 'queued' || data?.season.replay_status === 'running'
+
+  useEffect(() => {
+    if (!isReplaying) return
+    const timer = window.setInterval(() => {
+      api
+        .getLeaderboard({
+          season_id: selectedSeasonId,
+          grade: selectedGrade || undefined,
+          search: search.trim() || undefined,
+          only_played: onlyPlayed,
+        })
+        .then((res) => {
+          setData(res)
+          if (res.available_grades) setAvailableGrades(res.available_grades)
+          if (res.grade_counts) setGradeCounts(res.grade_counts)
+          if (typeof res.total_count === 'number') setTotalCount(res.total_count)
+        })
+        .catch(() => {})
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [isReplaying, selectedSeasonId, selectedGrade, search, onlyPlayed])
 
   const isSearching = search.trim().length > 0
   const hasActiveFilter = Boolean(selectedGrade || isSearching || onlyPlayed)
@@ -274,6 +298,16 @@ export function LeaderboardPage() {
           </div>
         )}
       </div>
+
+      {isReplaying && (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-2xl border border-[#0071E3]/20 bg-[#0071E3]/[0.06] px-5 py-3 text-sm font-medium text-[#0051A8]"
+        >
+          <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+          <span>当前赛季 Rating 正在后台重算中，完成后将自动刷新榜单…</span>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-base text-rose-700">

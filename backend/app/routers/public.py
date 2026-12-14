@@ -64,6 +64,9 @@ def _to_season_out(db: Session, season: Season) -> SeasonOut:
         initial_rating=season.initial_rating,
         algorithm=season.algorithm,
         algorithm_config=season.algorithm_config or {},
+        replay_status=season.replay_status,
+        replay_error=season.replay_error,
+        replay_updated_at=season.replay_updated_at,
         created_at=season.created_at,
         contests_count=int(cnt),
     )
@@ -83,6 +86,9 @@ def list_seasons(db: Session = Depends(get_db)) -> list[SeasonOut]:
             initial_rating=s.initial_rating,
             algorithm=s.algorithm,
             algorithm_config=s.algorithm_config or {},
+            replay_status=s.replay_status,
+            replay_error=s.replay_error,
+            replay_updated_at=s.replay_updated_at,
             created_at=s.created_at,
             contests_count=int(counts.get(s.id, 0)),
         )

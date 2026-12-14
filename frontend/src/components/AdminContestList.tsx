@@ -8,9 +8,10 @@ interface Props {
   seasons: SeasonOut[]
   busy: boolean
   onDelete: (contest: ContestSummary) => void
+  onReplayQueued?: () => void
 }
 
-export function AdminContestList({ seasons, busy, onDelete }: Props) {
+export function AdminContestList({ seasons, busy, onDelete, onReplayQueued }: Props) {
   const [seasonId, setSeasonId] = useState<number>()
   const season = seasons.find((s) => s.id === seasonId) ?? seasons.find((s) => s.is_current)
   const [contests, setContests] = useState<ContestSummary[]>([])
@@ -57,7 +58,8 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
     try {
       const updated = await api.adminUpdateContestWeight(editing.id, weight)
       setContests((list) => list.map((c) => c.id === updated.id ? updated : c))
-      setNotice(`「${updated.title}」权重已从 ${editing.weight} 改为 ${updated.weight}，所属赛季 Rating 已重算。`)
+      setNotice(`「${updated.title}」权重已从 ${editing.weight} 改为 ${updated.weight}，所属赛季 Rating 已提交后台重算。`)
+      onReplayQueued?.()
       dialog.current?.close()
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : '保存失败，请重试')
@@ -153,8 +155,8 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
             </div>
             <p className="text-base leading-relaxed text-[#6E6E73]">
               {editing.is_rated
-                ? '保存后将重算该赛季的 Rating，本场及后续比赛的分数可能变化。原始成绩和名次保持不变。'
-                : '本场不计分。保存后会重算该赛季，本场仍不参与 Rating 计算。'}
+                ? '保存后将提交后台任务重算该赛季的 Rating，接口会立即返回，不阻塞操作；原始成绩和名次保持不变。'
+                : '本场不计分。保存后会提交后台任务刷新该赛季，本场仍不参与 Rating 计算。'}
             </p>
             {saveError && <p role="alert" className="text-base text-rose-700">{saveError}</p>}
             <div className="flex justify-end gap-3">
@@ -164,7 +166,7 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
                 className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 font-medium text-white disabled:opacity-50"
               >
                 <RefreshCw size={16} className={saving ? 'animate-spin' : ''} />
-                {saving ? '正在重算…' : '保存并重算'}
+                {saving ? '正在保存…' : '保存并后台重算'}
               </button>
             </div>
           </form>

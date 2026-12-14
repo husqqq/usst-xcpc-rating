@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import {
   CheckCircle2,
@@ -74,11 +74,40 @@ export function AdminPage() {
     }
   }
 
+  const loadSeasons = async () => {
+    try {
+      const s = await api.listSeasons()
+      setSeasons(s)
+    } catch {
+      // keep previous season list on transient poll failure
+    }
+  }
+
+  const replayingSeasons = seasons.filter(
+    (s) => s.replay_status === 'queued' || s.replay_status === 'running'
+  )
+  const failedReplaySeasons = seasons.filter((s) => s.replay_status === 'failed')
+  const hasActiveReplay = replayingSeasons.length > 0
+  const wasReplayingRef = useRef(false)
+
   useEffect(() => {
     if (user?.role === 'admin') {
       void loadAll()
     }
   }, [user])
+
+  useEffect(() => {
+    if (user?.role !== 'admin') return
+    if (wasReplayingRef.current && !hasActiveReplay && failedReplaySeasons.length === 0) {
+      setNotice('后台全量回放已完成，总榜与个人曲线已更新。')
+    }
+    wasReplayingRef.current = hasActiveReplay
+    if (!hasActiveReplay) return
+    const timer = window.setInterval(() => {
+      void loadSeasons()
+    }, 1500)
+    return () => window.clearInterval(timer)
+  }, [user, hasActiveReplay, failedReplaySeasons.length])
 
   if (loading) return <div className="p-16 text-center text-base text-[#86868B]">加载中...</div>
   if (!user || user.role !== 'admin') return <Navigate to="/login" replace />
@@ -272,7 +301,7 @@ export function AdminPage() {
       setGroupsFile(null)
       setContestSlug('')
       setContestTitle('')
-      flash(`比赛「${created.title}」导入成功，已完成当前赛季全量 Elo-MMR 回放重算！`)
+      flash(`比赛「${created.title}」已入库，Rating 正在后台全量回放重算（可继续其他操作）`)
       await loadAll()
     } catch (e) {
       setError(e instanceof Error ? e.message : '导入失败')
@@ -287,7 +316,7 @@ export function AdminPage() {
     setError(null)
     try {
       await api.adminDeleteContest(c.id)
-      flash(`已删除比赛「${c.title}」，当前赛季已重新回放结算`)
+      flash(`已删除比赛「${c.title}」，所属赛季 Rating 已提交后台重算`)
       await loadAll()
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除失败')
@@ -342,6 +371,43 @@ export function AdminPage() {
         </button>
       </div>
 
+      {hasActiveReplay && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#0071E3]/25 bg-[#0071E3]/[0.07] px-5 py-3.5 text-base text-[#0051A8]"
+        >
+          <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+          <span>
+            正在后台全量回放 Rating：
+            <strong className="font-semibold">
+              {replayingSeasons.map((s) => s.name).join('、')}
+            </strong>
+            （不阻塞操作，完成后自动刷新状态）
+          </span>
+        </div>
+      )}
+      {failedReplaySeasons.map((s) => (
+        <div
+          key={s.id}
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-base text-rose-700"
+        >
+          <span>
+            赛季「{s.name}」后台重算失败{s.replay_error ? `：${s.replay_error}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              await api.adminRecalculateSeason(s.id)
+              flash(`已重新提交赛季「${s.name}」后台全量回放任务`)
+              await loadSeasons()
+            }}
+            className="rounded-full bg-rose-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-rose-700"
+          >
+            重试重算
+          </button>
+        </div>
+      ))}
       {notice && (
         <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-base text-emerald-800">
           {notice}
@@ -584,7 +650,12 @@ export function AdminPage() {
             </div>
           )}
 
-          <AdminContestList seasons={seasons} busy={busy} onDelete={handleDeleteContest} />
+          <AdminContestList
+            seasons={seasons}
+            busy={busy}
+            onDelete={handleDeleteContest}
+            onReplayQueued={() => void loadSeasons()}
+          />
         </div>
       )}
 
@@ -753,15 +824,28 @@ export function AdminPage() {
                     </td>
                     <td className="px-5 py-4 text-right font-mono">{s.contests_count}</td>
                     <td className="px-5 py-4">
-                      {s.is_current ? (
-                        <span className="rounded-full bg-[#0071E3]/10 px-3 py-1 text-sm font-semibold text-[#0071E3]">
-                          当前赛季
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-black/[0.05] px-3 py-1 text-sm text-[#6E6E73]">
-                          已归档
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {s.is_current ? (
+                          <span className="rounded-full bg-[#0071E3]/10 px-3 py-1 text-sm font-semibold text-[#0071E3]">
+                            当前赛季
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-black/[0.05] px-3 py-1 text-sm text-[#6E6E73]">
+                            已归档
+                          </span>
+                        )}
+                        {(s.replay_status === 'queued' || s.replay_status === 'running') && (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-[#0071E3]">
+                            <RefreshCw className="h-3 w-3 animate-spin" />
+                            {s.replay_status === 'running' ? '后台重算中' : '排队重算中'}
+                          </span>
+                        )}
+                        {s.replay_status === 'failed' && (
+                          <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-medium text-rose-700">
+                            重算失败
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-5 py-4 text-right space-x-2">
                       {!s.is_current && (
@@ -777,13 +861,17 @@ export function AdminPage() {
                         </button>
                       )}
                       <button
+                        disabled={s.replay_status === 'queued' || s.replay_status === 'running'}
                         onClick={async () => {
-                          const r = await api.adminRecalculateSeason(s.id)
-                          flash(`赛季「${s.name}」全量回放完成，重写 ${r.recalculated_records} 条历史记录`)
+                          await api.adminRecalculateSeason(s.id)
+                          flash(`已提交赛季「${s.name}」后台全量回放任务，重算中…`)
+                          await loadSeasons()
                         }}
-                        className="rounded-full px-3.5 py-1.5 text-sm font-medium text-[#424245] hover:bg-black/[0.05]"
+                        className="rounded-full px-3.5 py-1.5 text-sm font-medium text-[#424245] hover:bg-black/[0.05] disabled:opacity-50"
                       >
-                        强制全量重算
+                        {s.replay_status === 'queued' || s.replay_status === 'running'
+                          ? '重算中…'
+                          : '强制全量重算'}
                       </button>
                     </td>
                   </tr>

@@ -6,6 +6,11 @@ import json
 from fastapi.testclient import TestClient
 
 from app.platforms.base import PlatformRatingResult
+from app.rating.replay_worker import replay_manager
+
+
+def _wait_replay() -> None:
+    assert replay_manager.wait_until_idle(timeout=10.0), "Background replay timed out"
 
 
 def _login(client: TestClient, username: str, password: str) -> dict[str, str]:
@@ -107,6 +112,7 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
         },
     )
     assert imp2.status_code == 201, imp2.text
+    _wait_replay()
 
     # Verify leaderboard has all 4 active members
     lb = client.get("/api/leaderboard").json()
@@ -129,6 +135,7 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     # 5. Non-incremental Event Replay: delete Contest #1 -> Contest #2 MUST recalculate from 1400!
     del_resp = client.delete(f"/api/admin/contests/{c1_id}", headers=admin_hdrs)
     assert del_resp.status_code == 204
+    _wait_replay()
     prof1 = client.get("/api/users/2026010001").json()
     assert len(prof1["history"]) == 1
     assert prof1["history"][0]["contest_slug"] == "2026-10-25-r2"
@@ -230,6 +237,7 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     assert ioi_prev.json()["canonical"]["scoring_mode"] == "ioi"
     ioi_imp = client.post("/api/admin/contests", headers=admin_hdrs, json=ioi_prev.json()["canonical"])
     assert ioi_imp.status_code == 201, ioi_imp.text
+    _wait_replay()
 
     ioi_detail = client.get("/api/contests/2027-03-01-ioi").json()
     assert ioi_detail["contest"]["scoring_mode"] == "ioi"
@@ -259,6 +267,7 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     assert aw_prev.json()["canonical"]["scoring_mode"] == "award"
     aw_imp = client.post("/api/admin/contests", headers=admin_hdrs, json=aw_prev.json()["canonical"])
     assert aw_imp.status_code == 201, aw_imp.text
+    _wait_replay()
 
     aw_detail = client.get("/api/contests/2027-03-15-award").json()
     assert aw_detail["contest"]["scoring_mode"] == "award"
@@ -357,6 +366,7 @@ def test_deletion_checks_all_seasons_and_unrated_entries(client: TestClient) -> 
     assert client.post("/api/admin/contests", headers=admin, json=unrated).status_code == 201
     assert client.patch(f"{path}/{sids[3]}", headers=admin, json={"is_active": False}).status_code == 200
     assert client.post("/api/admin/seasons/reset", headers=admin, json={"name": "次年"}).status_code == 201
+    _wait_replay()
     before = client.get("/api/contests/rated").json()
     members = client.get(path, headers=admin).json()
     assert [m["participation_count"] for m in members] == [2, 1, 1, 1, 0]
@@ -426,6 +436,7 @@ def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
 
     first = add_round(1, [6, 4, 2])
     add_round(2, [3, 5, 2])
+    _wait_replay()
     profile = f"/api/users/{ids[0]}?season_id={first['season_id']}"
     endpoint = f"/api/admin/contests/{first['id']}"
     original = client.get(profile).json()["history"]
@@ -437,11 +448,13 @@ def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
 
     assert client.post("/api/admin/seasons/reset", headers=admin, json={"name": "新赛季"}).status_code == 201
     add_round(3, [1, 3, 4])
+    _wait_replay()
     current = client.get("/api/leaderboard").json()
 
     update = client.patch(endpoint, headers=admin, json={"weight": 0.25})
     assert update.status_code == 200
     assert update.json() == {**first, "weight": 0.25}
+    _wait_replay()
     changed = client.get(profile).json()
     history = {row["contest_slug"]: row for row in changed["history"]}
     assert len(history) == 2
@@ -457,6 +470,7 @@ def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
 
     # Reverting the weight must yield exactly the original rating history.
     assert client.patch(endpoint, headers=admin, json={"weight": first["weight"]}).status_code == 200
+    _wait_replay()
     assert client.get(profile).json()["history"] == original
 
 
@@ -490,6 +504,7 @@ def test_update_member_grade_does_not_affect_rating(client: TestClient) -> None:
         },
     )
     assert contest.status_code == 201
+    _wait_replay()
 
     before_lb = client.get("/api/leaderboard").json()["rows"]
     before_profile = client.get(f"/api/users/{sids[0]}").json()
@@ -557,6 +572,7 @@ def test_leaderboard_grade_filter_overall_rank_and_external_metadata(
         },
     )
     assert contest.status_code == 201
+    _wait_replay()
 
     class FakeAdapter:
         def __init__(self, platform: str):
@@ -816,3 +832,117 @@ def test_multi_account_binding_dedup_search_and_primary_switching(
     assert lb_after["rows"][0]["cf_handle"] == "alice_alt"
     assert lb_after["rows"][0]["cf_rating"] == 1520
     assert lb_after["rows"][0]["cf_handles"] == ["alice_alt", "alice_main"]
+
+
+def test_async_background_replay_nonblocking_coalescing_and_failure_recovery(
+    client: TestClient, monkeypatch
+) -> None:
+    import threading
+    import time
+    from app.rating import replay as replay_mod
+
+    admin = _login(client, "admin", "test-admin-secret")
+    sids = ["2026010021", "2026010022", "2026010023"]
+    assert (
+        client.post(
+            "/api/admin/users/batch",
+            headers=admin,
+            json={"users": [{"student_id": sid, "display_name": sid} for sid in sids]},
+        ).status_code
+        == 201
+    )
+
+    real_recalc = replay_mod.recalculate_season
+    calls = 0
+    started = threading.Event()
+    gate = threading.Event()
+    should_fail = False
+
+    def controlled_recalc(db, season_id: int) -> int:
+        nonlocal calls
+        calls += 1
+        started.set()
+        gate.wait(timeout=5.0)
+        if should_fail:
+            raise RuntimeError("simulated replay failure")
+        return real_recalc(db, season_id)
+
+    monkeypatch.setattr(replay_mod, "recalculate_season", controlled_recalc)
+
+    # 1. Import returns immediately even while background replay is blocked on `gate`.
+    t0 = time.monotonic()
+    imp = client.post(
+        "/api/admin/contests",
+        headers=admin,
+        json={
+            "contest_id": "async-r1",
+            "title": "异步测试赛 #1",
+            "contest_time": "2026-10-10T14:00:00+08:00",
+            "standings": [
+                {"student_id": sids[0], "solved": 5, "penalty": 100},
+                {"student_id": sids[1], "solved": 3, "penalty": 120},
+                {"student_id": sids[2], "solved": 1, "penalty": 80},
+            ],
+        },
+    )
+    elapsed_import = time.monotonic() - t0
+    assert imp.status_code == 201, imp.text
+    assert elapsed_import < 1.0
+    contest_id = imp.json()["id"]
+    season_id = imp.json()["season_id"]
+
+    # Wait until the worker actually starts replay #1 (still held on `gate`).
+    assert started.wait(timeout=5.0)
+    st = client.get(f"/api/admin/seasons/{season_id}/replay-status", headers=admin).json()
+    assert st["status"] in ("queued", "running")
+
+    # 2. Rapid burst of 4 weight edits while replay #1 is running must return immediately
+    #    AND coalesce into a single follow-up replay with the final weight (2.0).
+    t1 = time.monotonic()
+    for w in (0.5, 0.8, 1.5, 2.0):
+        resp = client.patch(f"/api/admin/contests/{contest_id}", headers=admin, json={"weight": w})
+        assert resp.status_code == 200
+        assert resp.json()["weight"] == w
+    assert (time.monotonic() - t1) < 1.0
+
+    # Release the gate and let the worker finish coalesced replay.
+    gate.set()
+    _wait_replay()
+
+    # 1 initial replay + 1 coalesced replay (NOT 1 + 4 = 5!).
+    assert calls == 2
+    st_done = client.get(f"/api/admin/seasons/{season_id}/replay-status", headers=admin).json()
+    assert st_done["status"] == "idle"
+    assert st_done["last_recalculated_records"] == 3
+    assert st_done["last_error"] is None
+
+    # 3. Title-only edit must NOT trigger any unnecessary replay.
+    calls_before_title = calls
+    title_resp = client.patch(
+        f"/api/admin/contests/{contest_id}",
+        headers=admin,
+        json={"title": "异步测试赛 #1（改名）"},
+    )
+    assert title_resp.status_code == 200
+    _wait_replay()
+    assert calls == calls_before_title
+
+    # 4. Forced recalculate returns 202 immediately; failures record `failed` + error and can recover.
+    should_fail = True
+    rec_fail = client.post(f"/api/admin/seasons/{season_id}/recalculate", headers=admin)
+    assert rec_fail.status_code == 202
+    assert rec_fail.json()["status"] == "queued"
+    _wait_replay()
+
+    st_failed = client.get(f"/api/admin/seasons/{season_id}/replay-status", headers=admin).json()
+    assert st_failed["status"] == "failed"
+    assert "simulated replay failure" in (st_failed["last_error"] or "")
+
+    # Retry succeeds and clears failure status.
+    should_fail = False
+    rec_ok = client.post(f"/api/admin/seasons/{season_id}/recalculate", headers=admin)
+    assert rec_ok.status_code == 202
+    _wait_replay()
+    st_recovered = client.get(f"/api/admin/seasons/{season_id}/replay-status", headers=admin).json()
+    assert st_recovered["status"] == "idle"
+    assert st_recovered["last_error"] is None

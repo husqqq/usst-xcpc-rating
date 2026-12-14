@@ -24,6 +24,8 @@ export interface SkippedMember {
   reason: string
 }
 
+export type ReplayStatus = 'idle' | 'queued' | 'running' | 'failed'
+
 export interface SeasonOut {
   id: number
   name: string
@@ -31,8 +33,19 @@ export interface SeasonOut {
   initial_rating: number
   algorithm: string
   algorithm_config: Record<string, unknown>
+  replay_status?: ReplayStatus
+  replay_error?: string | null
+  replay_updated_at?: string | null
   created_at: string
   contests_count: number
+}
+
+export interface SeasonReplayStatusOut {
+  season_id: number
+  status: ReplayStatus
+  last_recalculated_records: number | null
+  last_error: string | null
+  updated_at: string | null
 }
 
 export interface ExternalRatingOut {

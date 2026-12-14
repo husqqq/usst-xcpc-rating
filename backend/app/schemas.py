@@ -53,8 +53,19 @@ class SeasonOut(BaseModel):
     initial_rating: int
     algorithm: str
     algorithm_config: dict[str, Any]
+    replay_status: str = "idle"
+    replay_error: str | None = None
+    replay_updated_at: datetime | None = None
     created_at: datetime
     contests_count: int = 0
+
+
+class SeasonReplayStatusOut(BaseModel):
+    season_id: int
+    status: str  # idle | queued | running | failed
+    last_recalculated_records: int | None = None
+    last_error: str | None = None
+    updated_at: datetime | None = None
 
 
 class SeasonCreateRequest(BaseModel):

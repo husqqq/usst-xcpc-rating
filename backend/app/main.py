@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Season, User
 from app.platforms.sync_service import sync_all_bound_users
+from app.rating.replay_worker import replay_manager
 from app.routers import admin, auth, profile, public
 from app.security import hash_password
 
@@ -77,6 +78,8 @@ async def _periodic_external_sync() -> None:
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     bootstrap_initial_data()
+    replay_manager.start()
+    replay_manager.recover_pending()
     task: asyncio.Task[None] | None = None
     if settings.sync_enabled:
         task = asyncio.create_task(_periodic_external_sync())
@@ -89,6 +92,7 @@ async def lifespan(_app: FastAPI):
                 await task
             except asyncio.CancelledError:
                 pass
+        replay_manager.stop(timeout=10.0)
 
 
 def create_app() -> FastAPI:

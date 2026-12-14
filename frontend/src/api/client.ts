@@ -7,6 +7,7 @@ import type {
   ExternalRatingOut,
   LeaderboardResponse,
   SeasonOut,
+  SeasonReplayStatusOut,
   SkippedMember,
   UserProfileResponse,
   UserSummary,
@@ -164,10 +165,12 @@ export const api = {
   adminActivateSeason: (seasonId: number) =>
     request<SeasonOut>(`/api/admin/seasons/${seasonId}/activate`, { method: 'POST' }),
   adminRecalculateSeason: (seasonId: number) =>
-    request<{ season_id: number; recalculated_records: number }>(
+    request<SeasonReplayStatusOut>(
       `/api/admin/seasons/${seasonId}/recalculate`,
       { method: 'POST' }
     ),
+  adminGetReplayStatus: (seasonId: number) =>
+    request<SeasonReplayStatusOut>(`/api/admin/seasons/${seasonId}/replay-status`),
   adminPreviewContest: (formData: FormData) =>
     request<ContestImportPreviewResponse>('/api/admin/contests/preview', {
       method: 'POST',

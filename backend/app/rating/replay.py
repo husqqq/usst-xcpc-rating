@@ -6,21 +6,27 @@ rewriting rating_history and season_ratings atomically inside the caller's DB tr
 
 from __future__ import annotations
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Contest, RatingHistory, Season, SeasonRating
 from app.rating import ContestReplayInput, ContestStandingInput, get_rating_algorithm
 
+# Dedicated PostgreSQL advisory lock namespace for per-season replay serialization.
+_REPLAY_ADVISORY_LOCK_NS = 78291
+
 
 def recalculate_season(db: Session, season_id: int) -> int:
     """Recompute all RatingHistory and SeasonRating rows for a season from scratch.
 
+    Computes Elo-MMR without holding a row lock on `seasons` (so concurrent admin
+    contest edits never block), then serializes the brief atomic write via a
+    transaction-scoped PostgreSQL advisory lock.
+
     Returns the number of rating_history rows generated.
     Note: Caller controls transaction commit/rollback (flush is performed here).
     """
-    # Serialize replays of one season while allowing foreign-key references to it.
-    season = db.scalar(select(Season).where(Season.id == season_id).with_for_update(key_share=True))
+    season = db.get(Season, season_id)
     if season is None:
         raise ValueError(f"Season {season_id} not found")
 
@@ -59,6 +65,9 @@ def recalculate_season(db: Session, season_id: int) -> int:
         config=season.algorithm_config or {},
     )
     changes = algorithm.replay_season(replay_inputs)
+
+    # Serialize only the fast atomic write phase without locking the Season row for writers.
+    db.execute(select(func.pg_advisory_xact_lock(_REPLAY_ADVISORY_LOCK_NS, season_id)))
 
     # Clear derived tables for this season before writing fresh replay results
     db.execute(delete(RatingHistory).where(RatingHistory.season_id == season_id))
