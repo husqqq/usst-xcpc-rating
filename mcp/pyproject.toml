@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "usst-xcpc-rating-mcp"
+version = "0.1.0"
+description = "Admin MCP Server for USST XCPC Rating System (Members, Contests, Roster Backfill, Seasons, Honors, CF/AtCoder Sync)"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.6.0",
+    "httpx>=0.28.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+usst-rating-mcp = "usst_rating_mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["usst_rating_mcp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
