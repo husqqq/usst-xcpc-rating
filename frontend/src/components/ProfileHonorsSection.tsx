@@ -80,7 +80,7 @@ export function ProfileHonorsSection({ honors, currentStudentId }: ProfileHonors
           to="/honors"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0071E3] hover:underline"
         >
-          查看全队荣誉墙
+          查看集训队荣誉墙
           <ArrowRight className="h-4 w-4" />
         </Link>
       </div>
