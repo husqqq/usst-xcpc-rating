@@ -50,8 +50,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     dj.add_argument("--use-explicit-rank", action="store_true", default=False)
     dj.add_argument("--output", "-o", required=True, help="Output .contest.json path")
 
-    # Excel / CSV subcommand
-    ex = sub.add_parser("excel", help="Convert Excel (.xlsx) or CSV (.csv)")
+    # Excel / CSV subcommand (ICPC)
+    ex = sub.add_parser("excel", help="Convert ICPC Excel (.xlsx) or CSV (.csv)")
     ex.add_argument("--input", "-i", required=True, help="Path to .xlsx or .csv file")
     ex.add_argument("--contest-id", required=True, help="Unique contest slug (e.g. 2026-10-18-r1)")
     ex.add_argument("--title", required=True, help="Contest display title")
@@ -59,6 +59,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ex.add_argument("--weight", type=float, default=1.0, help="Contest weight (default: 1.0)")
     ex.add_argument("--use-explicit-rank", action="store_true", default=False)
     ex.add_argument("--output", "-o", required=True, help="Output .contest.json path")
+
+    # IOI subcommand
+    ioi_p = sub.add_parser("ioi", help="Convert IOI score-based Excel (.xlsx) or CSV (.csv)")
+    ioi_p.add_argument("--input", "-i", required=True, help="Path to .xlsx or .csv file")
+    ioi_p.add_argument("--contest-id", required=True, help="Unique contest slug")
+    ioi_p.add_argument("--title", required=True, help="Contest display title")
+    ioi_p.add_argument("--time", required=True, help="ISO-8601 contest datetime")
+    ioi_p.add_argument("--weight", type=float, default=1.0, help="Contest weight (default: 1.0)")
+    ioi_p.add_argument("--use-explicit-rank", action="store_true", default=False)
+    ioi_p.add_argument("--output", "-o", required=True, help="Output .contest.json path")
+
+    # Award subcommand
+    aw_p = sub.add_parser("award", help="Convert Award-tier Excel (.xlsx) or CSV (.csv)")
+    aw_p.add_argument("--input", "-i", required=True, help="Path to .xlsx or .csv file")
+    aw_p.add_argument("--contest-id", required=True, help="Unique contest slug")
+    aw_p.add_argument("--title", required=True, help="Contest display title")
+    aw_p.add_argument("--time", required=True, help="ISO-8601 contest datetime")
+    aw_p.add_argument("--weight", type=float, default=0.8, help="Contest weight (default: 0.8 for award tiers)")
+    aw_p.add_argument("--output", "-o", required=True, help="Output .contest.json path")
 
     return parser.parse_args(argv)
 
@@ -91,9 +110,9 @@ def main(argv: list[str] | None = None) -> int:
             title=args.title,
             contest_time=contest_time,
             weight=args.weight,
-            use_explicit_rank=args.use_explicit_rank,
+            use_explicit_rank=getattr(args, "use_explicit_rank", False),
         )
-        importer = get_importer("excel")
+        importer = get_importer(args.format)
 
     payload = importer.parse(src_path.read_bytes(), src_path.name, options)
     out_path = Path(args.output)

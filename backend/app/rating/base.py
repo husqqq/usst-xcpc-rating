@@ -19,6 +19,7 @@ class ContestReplayInput:
     timestamp_seconds: int
     weight: float
     standings: list[ContestStandingInput]
+    scoring_mode: str = "icpc"
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,7 @@ class PlatformRatingResult:
     max_rating: int | None = None
     rank_title: str | None = None
     history: list[dict[str, Any]] | None = None
+    stats: dict[str, Any] | None = None
     error: str | None = None
     canonical_handle: str | None = None
 

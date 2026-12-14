@@ -28,10 +28,10 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
         headers=admin_hdrs,
         json={
             "users": [
-                {"student_id": "202601001", "display_name": "张三", "grade": "2026级", "password": "pass123"},
-                {"student_id": "202601002", "display_name": "李四", "grade": "2026级", "password": "pass123"},
-                {"student_id": "202601003", "display_name": "王五", "grade": "2026级", "password": "pass123"},
-                {"student_id": "202601004", "display_name": "赵六", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2026010001", "display_name": "张三", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2026010002", "display_name": "李四", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2026010003", "display_name": "王五", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2026010004", "display_name": "赵六", "grade": "2026级", "password": "pass123"},
             ]
         },
     )
@@ -42,12 +42,12 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     dup = client.post(
         "/api/admin/users",
         headers=admin_hdrs,
-        json={"student_id": "202601001", "display_name": "重复学号"},
+        json={"student_id": "2026010001", "display_name": "重复学号"},
     )
     assert dup.status_code == 409
 
     # Regular member cannot access admin endpoints
-    member_hdrs = _login(client, "202601001", "pass123")
+    member_hdrs = _login(client, "2026010001", "pass123")
     assert client.get("/api/admin/users", headers=member_hdrs).status_code == 403
 
     # 3. Preview & import Contest #1 via DOMjudge JSON upload
@@ -60,10 +60,10 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
         ]
     }
     dj_teams = [
-        {"id": "1", "icpc_id": "202601001", "display_name": "张三"},
-        {"id": "2", "icpc_id": "202601002", "display_name": "李四"},
-        {"id": "3", "icpc_id": "202601003", "display_name": "王五"},
-        {"id": "4", "icpc_id": "202601004", "display_name": "赵六"},
+        {"id": "1", "icpc_id": "2026010001", "display_name": "张三"},
+        {"id": "2", "icpc_id": "2026010002", "display_name": "李四"},
+        {"id": "3", "icpc_id": "2026010003", "display_name": "王五"},
+        {"id": "4", "icpc_id": "2026010004", "display_name": "赵六"},
     ]
     prev_resp = client.post(
         "/api/admin/contests/preview",
@@ -87,7 +87,7 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     assert imp1.status_code == 201, imp1.text
     c1_id = imp1.json()["id"]
 
-    # Import Contest #2 where 202601004 wins and 202601001 places 4th
+    # Import Contest #2 where 2026010004 wins and 2026010001 places 4th
     imp2 = client.post(
         "/api/admin/contests",
         headers=admin_hdrs,
@@ -99,10 +99,10 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
             "source": "canonical_json",
             "weight": 1.0,
             "standings": [
-                {"student_id": "202601004", "solved": 7, "penalty": 280},
-                {"student_id": "202601003", "solved": 5, "penalty": 300},
-                {"student_id": "202601002", "solved": 4, "penalty": 290},
-                {"student_id": "202601001", "solved": 2, "penalty": 150},
+                {"student_id": "2026010004", "solved": 7, "penalty": 280},
+                {"student_id": "2026010003", "solved": 5, "penalty": 300},
+                {"student_id": "2026010002", "solved": 4, "penalty": 290},
+                {"student_id": "2026010001", "solved": 2, "penalty": 150},
             ],
         },
     )
@@ -112,24 +112,24 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     lb = client.get("/api/leaderboard").json()
     assert len(lb["rows"]) == 4
 
-    # 4. Mark 202601004 as INACTIVE -> hidden from public leaderboard, still viewable on profile & contest detail
+    # 4. Mark 2026010004 as INACTIVE -> hidden from public leaderboard, still viewable on profile & contest detail
     deact = client.patch(
-        "/api/admin/users/202601004", headers=admin_hdrs, json={"is_active": False}
+        "/api/admin/users/2026010004", headers=admin_hdrs, json={"is_active": False}
     )
     assert deact.status_code == 200
     lb_after_inactive = client.get("/api/leaderboard").json()
     lb_sids = [r["student_id"] for r in lb_after_inactive["rows"]]
-    assert "202601004" not in lb_sids
+    assert "2026010004" not in lb_sids
     assert len(lb_sids) == 3
 
-    prof4 = client.get("/api/users/202601004").json()
+    prof4 = client.get("/api/users/2026010004").json()
     assert prof4["user"]["is_active"] is False
     assert len(prof4["history"]) == 2
 
     # 5. Non-incremental Event Replay: delete Contest #1 -> Contest #2 MUST recalculate from 1400!
     del_resp = client.delete(f"/api/admin/contests/{c1_id}", headers=admin_hdrs)
     assert del_resp.status_code == 204
-    prof1 = client.get("/api/users/202601001").json()
+    prof1 = client.get("/api/users/2026010001").json()
     assert len(prof1["history"]) == 1
     assert prof1["history"][0]["contest_slug"] == "2026-10-25-r2"
     assert prof1["history"][0]["old_rating"] == 1400  # replayed cleanly from scratch!
@@ -194,16 +194,267 @@ def test_full_lifecycle_admin_only_replay_inactive_season_reset_and_external_han
     assert bind_resp.status_code == 200, bind_resp.text
 
     # Public profile shows synced CF & AtCoder ratings
-    p1_ext = client.get("/api/users/202601001").json()
+    p1_ext = client.get("/api/users/2026010001").json()
     ext_map = {e["platform"]: e for e in p1_ext["external_ratings"]}
     assert ext_map["codeforces"]["current_rating"] == 1720
     assert ext_map["atcoder"]["current_rating"] == 1280
 
     # Another member cannot steal the same CF handle
-    member2_hdrs = _login(client, "202601002", "pass123")
+    member2_hdrs = _login(client, "2026010002", "pass123")
     conflict_resp = client.put(
         "/api/profile/handles",
         headers=member2_hdrs,
         json={"cf_handle": "ZHANGSAN_CF", "verify_online": False},
     )
     assert conflict_resp.status_code == 409
+
+    # 8. Preview & import an IOI contest AND an Award-tier contest in the new season
+    ioi_csv = (
+        "学号,姓名,总分,耗时\n"
+        "2026010001,张三,400,180\n"
+        "2026010002,李四,320,160\n"
+        "2026010003,王五,320,160\n"
+    )
+    ioi_prev = client.post(
+        "/api/admin/contests/preview",
+        headers=admin_hdrs,
+        data={
+            "format": "ioi",
+            "contest_id": "2027-03-01-ioi",
+            "title": "春季 IOI 模拟赛",
+            "contest_time": "2027-03-01T14:00:00+08:00",
+        },
+        files={"file": ("ioi.csv", ioi_csv.encode("utf-8"), "text/csv")},
+    )
+    assert ioi_prev.status_code == 200, ioi_prev.text
+    assert ioi_prev.json()["canonical"]["scoring_mode"] == "ioi"
+    ioi_imp = client.post("/api/admin/contests", headers=admin_hdrs, json=ioi_prev.json()["canonical"])
+    assert ioi_imp.status_code == 201, ioi_imp.text
+
+    ioi_detail = client.get("/api/contests/2027-03-01-ioi").json()
+    assert ioi_detail["contest"]["scoring_mode"] == "ioi"
+    by_sid_ioi = {r["student_id"]: r for r in ioi_detail["standings"]}
+    assert by_sid_ioi["2026010001"]["score"] == 400.0
+    assert by_sid_ioi["2026010002"]["delta"] == by_sid_ioi["2026010003"]["delta"]
+
+    award_csv = (
+        "学号,姓名,奖项\n"
+        "2026010003,王五,金奖\n"
+        "2026010002,李四,银奖\n"
+        "2026010001,张三,铜奖\n"
+    )
+    aw_prev = client.post(
+        "/api/admin/contests/preview",
+        headers=admin_hdrs,
+        data={
+            "format": "award",
+            "contest_id": "2027-03-15-award",
+            "title": "春季省赛（按奖项）",
+            "contest_time": "2027-03-15T14:00:00+08:00",
+            "weight": "0.8",
+        },
+        files={"file": ("awards.csv", award_csv.encode("utf-8"), "text/csv")},
+    )
+    assert aw_prev.status_code == 200, aw_prev.text
+    assert aw_prev.json()["canonical"]["scoring_mode"] == "award"
+    aw_imp = client.post("/api/admin/contests", headers=admin_hdrs, json=aw_prev.json()["canonical"])
+    assert aw_imp.status_code == 201, aw_imp.text
+
+    aw_detail = client.get("/api/contests/2027-03-15-award").json()
+    assert aw_detail["contest"]["scoring_mode"] == "award"
+    by_sid_aw = {r["student_id"]: r for r in aw_detail["standings"]}
+    assert by_sid_aw["2026010003"]["award"] == "金奖"
+    assert by_sid_aw["2026010003"]["delta"] > 0
+    assert by_sid_aw["2026010001"]["delta"] < 0
+
+
+
+def test_member_ids_and_partial_batch_creation(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    path = "/api/admin/users"
+    invalid = ["", "         ", "202601001", "20260100011", "202601000A", "１２３４５６７８９０", "01234 6789"]
+    for sid in invalid:
+        response = client.post(path, headers=admin, json={"student_id": sid, "display_name": "测试"})
+        assert response.status_code == 422
+        assert "10 位数字" in response.json()["detail"]
+
+    first = {"student_id": " 0123456789 ", "display_name": "原姓名", "password": "pass123"}
+    created = client.post(path, headers=admin, json=first)
+    assert created.status_code == 201
+    assert created.json()["user"]["student_id"] == "0123456789"
+
+    batch = client.post(
+        f"{path}/batch",
+        headers=admin,
+        json={"users": [
+            {"student_id": "0123456789", "display_name": "不能覆盖"},
+            {"student_id": "012345678", "display_name": "短学号"},
+            {"student_id": "012345678A", "display_name": "包含字母"},
+            {"student_id": "2026010001", "display_name": "   "},
+            {"student_id": "2026010001", "display_name": "新队员"},
+            {"student_id": " 2026010001 ", "display_name": "同批重复"},
+            {"student_id": "", "display_name": "空学号"},
+        ]},
+    )
+    assert batch.status_code == 201, batch.text
+    assert [m["user"]["student_id"] for m in batch.json()["created"]] == ["2026010001"]
+    assert [m["row"] for m in batch.json()["skipped"]] == [1, 2, 3, 4, 6, 7]
+    assert "本批次" in batch.json()["skipped"][4]["reason"]
+    members = client.get(path, headers=admin).json()
+    assert [m["display_name"] for m in members] == ["原姓名", "新队员"]
+    _login(client, "0123456789", "pass123")
+
+
+def test_delete_only_unused_members_and_protect_reused_ids(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    path = "/api/admin/users"
+    sid = "0000000001"
+    member = {"student_id": sid, "display_name": "误建队员", "password": "pass123"}
+    original = client.post(path, headers=admin, json=member).json()["user"]
+    account = f"{path}/{sid}"
+    member_auth = _login(client, sid, "pass123")
+    assert client.delete(account).status_code == 401
+    assert client.delete(account, headers=member_auth).status_code == 403
+    assert client.delete(f"{path}/admin", headers=admin).status_code == 404
+    assert client.get(path, headers=admin).json()[0]["participation_count"] == 0
+
+    delete_url = f"{account}?expected_user_id={original['id']}"
+    assert client.delete(delete_url, headers=admin).status_code == 204
+    assert client.get(f"/api/users/{sid}").status_code == 404
+    assert client.get(path, headers=admin).json() == []
+    assert client.delete(account, headers=admin).status_code == 404
+    assert client.post(path, headers=admin, json={**member, "display_name": "更正后"}).status_code == 201
+    assert client.delete(delete_url, headers=admin).status_code == 409
+    assert client.get(f"/api/users/{sid}").json()["user"]["display_name"] == "更正后"
+    assert client.get("/api/auth/me", headers=member_auth).status_code == 401
+
+
+def test_deletion_checks_all_seasons_and_unrated_entries(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    path = "/api/admin/users"
+    sids = ["2026010001", "2026010002", "2026010003", "2026010004", "2026010005"]
+    response = client.post(
+        f"{path}/batch", headers=admin,
+        json={"users": [{"student_id": sid, "display_name": sid} for sid in sids]},
+    )
+    assert response.status_code == 201
+    contest = {
+        "contest_id": "rated",
+        "title": "校赛",
+        "contest_time": "2026-10-25T14:00:00+08:00",
+        "standings": [
+            {"student_id": sids[0], "solved": 5},
+            {"student_id": sids[1], "solved": 2},
+            {"student_id": sids[2], "solved": 1, "is_rated": False},
+        ],
+    }
+    assert client.post("/api/admin/contests", headers=admin, json=contest).status_code == 201
+    assert client.delete(f"{path}/{sids[0]}", headers=admin).status_code == 409
+    unrated = {
+        **contest, "contest_id": "unrated", "is_rated": False,
+        "standings": [{"student_id": sids[0]}, {"student_id": sids[3]}],
+    }
+    assert client.post("/api/admin/contests", headers=admin, json=unrated).status_code == 201
+    assert client.patch(f"{path}/{sids[3]}", headers=admin, json={"is_active": False}).status_code == 200
+    assert client.post("/api/admin/seasons/reset", headers=admin, json={"name": "次年"}).status_code == 201
+    before = client.get("/api/contests/rated").json()
+    members = client.get(path, headers=admin).json()
+    assert [m["participation_count"] for m in members] == [2, 1, 1, 1, 0]
+    for sid in sids[:4]:
+        rejected = client.delete(f"{path}/{sid}", headers=admin)
+        assert rejected.status_code == 409
+        assert "参赛记录" in rejected.json()["detail"]
+    assert client.delete(f"{path}/{sids[4]}", headers=admin).status_code == 204
+    assert client.get("/api/contests/rated").json() == before
+    assert len(client.get(path, headers=admin).json()) == 4
+
+
+def test_preview_flags_malformed_ids_but_keeps_existing_legacy_members(client: TestClient) -> None:
+    from app.database import SessionLocal
+    from app.models import User
+    from app.security import hash_password
+
+    admin = _login(client, "admin", "test-admin-secret")
+    with SessionLocal() as db:
+        db.add(User(
+            username="202601001", student_id="202601001", display_name="历史队员",
+            password_hash=hash_password("pass123"), role="member",
+        ))
+        db.commit()
+
+    _login(client, "202601001", "pass123")
+    csv = "学号,姓名,过题数\n202601001,历史队员,4\n202601002,待核对,2\n"
+    response = client.post(
+        "/api/admin/contests/preview",
+        headers=admin,
+        data={"format": "excel", "contest_id": "format-check", "title": "预检"},
+        files={"file": ("test.csv", csv.encode(), "text/csv")},
+    )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["unmatched_student_ids"] == ["202601002"]
+    assert any("10 位数字" in message for message in preview["warnings"])
+    assert client.post("/api/admin/contests", headers=admin, json=preview["canonical"]).status_code == 400
+
+
+def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    ids = ["2026010001", "2026010002", "2026010003"]
+    batch = client.post(
+        "/api/admin/users/batch",
+        headers=admin,
+        json={"users": [{"student_id": sid, "display_name": sid, "password": "pass123"} for sid in ids]},
+    )
+    assert batch.status_code == 201
+    member = _login(client, ids[0], "pass123")
+
+    def add_round(day: int, solved: list[int]) -> dict:
+        result = client.post(
+            "/api/admin/contests",
+            headers=admin,
+            json={
+                "contest_id": f"round-{day}",
+                "title": f"第 {day} 场",
+                "contest_time": f"2026-10-{day:02d}T14:00:00+08:00",
+                "standings": [
+                    {"student_id": sid, "solved": count} for sid, count in zip(ids, solved)
+                ],
+            },
+        )
+        assert result.status_code == 201, result.text
+        return result.json()
+
+    first = add_round(1, [6, 4, 2])
+    add_round(2, [3, 5, 2])
+    profile = f"/api/users/{ids[0]}?season_id={first['season_id']}"
+    endpoint = f"/api/admin/contests/{first['id']}"
+    original = client.get(profile).json()["history"]
+    standings = client.get("/api/contests/round-1").json()["standings"]
+    assert client.patch(endpoint, headers=member, json={"weight": 2}).status_code == 403
+    for invalid in [0, 0.09, 5.1]:
+        assert client.patch(endpoint, headers=admin, json={"weight": invalid}).status_code == 422
+    assert client.get(profile).json()["history"] == original
+
+    assert client.post("/api/admin/seasons/reset", headers=admin, json={"name": "新赛季"}).status_code == 201
+    add_round(3, [1, 3, 4])
+    current = client.get("/api/leaderboard").json()
+
+    update = client.patch(endpoint, headers=admin, json={"weight": 0.25})
+    assert update.status_code == 200
+    assert update.json() == {**first, "weight": 0.25}
+    changed = client.get(profile).json()
+    history = {row["contest_slug"]: row for row in changed["history"]}
+    assert len(history) == 2
+    assert history["round-1"]["delta"] != standings[0]["delta"]
+    assert history["round-2"]["old_rating"] == history["round-1"]["new_rating"]
+    assert changed["current_rating"] == history["round-2"]["new_rating"]
+    detail = client.get("/api/contests/round-1").json()
+    assert detail["contest"]["weight"] == 0.25
+    for before, after in zip(standings, detail["standings"], strict=True):
+        for key in ["student_id", "rank", "solved", "penalty"]:
+            assert before[key] == after[key]
+    assert client.get("/api/leaderboard").json() == current
+
+    # Reverting the weight must yield exactly the original rating history.
+    assert client.patch(endpoint, headers=admin, json={"weight": first["weight"]}).status_code == 200
+    assert client.get(profile).json()["history"] == original

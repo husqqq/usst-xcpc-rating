@@ -16,6 +16,7 @@ from app.models import (
     SeasonRating,
     User,
 )
+from app.platforms.sync_service import aggregate_training_summary
 from app.schemas import (
     ContestDetailResponse,
     ContestStandingRow,
@@ -204,6 +205,7 @@ def list_contests(
             title=c.title,
             contest_time=c.contest_time,
             source_type=c.source_type,
+            scoring_mode=str((c.extra or {}).get("scoring_mode") or "icpc"),
             weight=c.weight,
             is_rated=c.is_rated,
             participants_count=int(entry_counts.get(c.id, 0)),
@@ -238,6 +240,7 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
     for entry in ordered_entries:
         u = entry.user
         h = hist_by_uid.get(entry.user_id)
+        extra = entry.extra or {}
         standings.append(
             ContestStandingRow(
                 rank=entry.rank,
@@ -247,6 +250,8 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
                 is_active=u.is_active,
                 solved=entry.solved,
                 penalty=entry.penalty,
+                score=extra.get("score"),
+                award=extra.get("award"),
                 is_rated=entry.is_rated,
                 old_rating=h.old_rating if h else None,
                 new_rating=h.new_rating if h else None,
@@ -262,6 +267,7 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
         title=contest.title,
         contest_time=contest.contest_time,
         source_type=contest.source_type,
+        scoring_mode=str((contest.extra or {}).get("scoring_mode") or "icpc"),
         weight=contest.weight,
         is_rated=contest.is_rated,
         participants_count=len(standings),
@@ -328,4 +334,5 @@ def get_user_profile(
         contests_count=sr.contests_count if sr else 0,
         history=history,
         external_ratings=ext_list,
+        training_summary=aggregate_training_summary(user.external_ratings),
     )

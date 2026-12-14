@@ -15,9 +15,9 @@ export function App() {
   return (
     <AuthProvider>
       <BrowserRouter basename={ROUTER_BASENAME}>
-        <div className="min-h-screen bg-slate-50">
+        <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F]">
           <Navbar />
-          <main className="mx-auto max-w-6xl px-4 py-6">
+          <main className="mx-auto max-w-7xl px-5 py-8 sm:px-8 sm:py-10">
             <Routes>
               <Route path="/" element={<LeaderboardPage />} />
               <Route path="/contests" element={<ContestsPage />} />

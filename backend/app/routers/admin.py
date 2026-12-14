@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -21,8 +22,10 @@ from app.schemas import (
     AdminBatchCreateUsersResponse,
     AdminCreatedUserOut,
     AdminCreateUserRequest,
+    AdminMemberOut,
     AdminResetPasswordRequest,
     AdminResetPasswordResponse,
+    AdminSkippedUser,
     AdminUpdateContestRequest,
     AdminUpdateUserRequest,
     CanonicalContestPayload,
@@ -32,6 +35,7 @@ from app.schemas import (
     SeasonCreateRequest,
     SeasonOut,
     UserSummary,
+    valid_student_id,
 )
 from app.security import generate_initial_password, hash_password
 
@@ -43,16 +47,47 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 # ============================================================
 
 
-@router.get("/users", response_model=list[UserSummary])
+@router.get("/users", response_model=list[AdminMemberOut])
 def admin_list_users(
     include_inactive: bool = Query(default=True),
     db: Session = Depends(get_db),
-) -> list[UserSummary]:
-    stmt = select(User).where(User.role == "member").order_by(User.student_id.asc())
+) -> list[AdminMemberOut]:
+    # A contest entry counts even if no rating change was produced.
+    stmt = (
+        select(User, func.count(ContestEntry.id))
+        .outerjoin(ContestEntry, ContestEntry.user_id == User.id)
+        .where(User.role == "member")
+        .group_by(User.id)
+        .order_by(User.student_id)
+    )
     if not include_inactive:
         stmt = stmt.where(User.is_active.is_(True))
-    users = db.execute(stmt).scalars().all()
-    return [UserSummary.model_validate(u) for u in users]
+    return [
+        AdminMemberOut(**UserSummary.model_validate(user).model_dump(), participation_count=count)
+        for user, count in db.execute(stmt)
+    ]
+
+
+def _insert_member(db: Session, item: AdminCreateUserRequest) -> AdminCreatedUserOut | None:
+    raw_pwd = item.password or generate_initial_password()
+    # A concurrent submission of the same ID must never overwrite the original account.
+    user = db.scalar(
+        insert(User)
+        .values(
+            username=item.student_id,
+            student_id=item.student_id,
+            display_name=item.display_name,
+            grade=item.grade.strip() if item.grade else None,
+            password_hash=hash_password(raw_pwd),
+            role="member",
+            is_active=item.is_active,
+        )
+        .on_conflict_do_nothing()
+        .returning(User)
+    )
+    if user is None:
+        return None
+    return AdminCreatedUserOut(user=UserSummary.model_validate(user), initial_password=raw_pwd)
 
 
 @router.post("/users", response_model=AdminCreatedUserOut, status_code=status.HTTP_201_CREATED)
@@ -60,30 +95,13 @@ def admin_create_user(
     payload: AdminCreateUserRequest,
     db: Session = Depends(get_db),
 ) -> AdminCreatedUserOut:
-    sid = payload.student_id.strip()
-    if sid.lower() == "admin":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能使用保留字 admin 作为学号")
-
-    exists = db.execute(
-        select(User.id).where((User.student_id == sid) | (User.username == sid))
-    ).scalar_one_or_none()
-    if exists is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"学号 {sid} 已存在")
-
-    raw_pwd = payload.password or generate_initial_password()
-    user = User(
-        username=sid,
-        student_id=sid,
-        display_name=payload.display_name.strip(),
-        grade=payload.grade.strip() if payload.grade else None,
-        password_hash=hash_password(raw_pwd),
-        role="member",
-        is_active=payload.is_active,
-    )
-    db.add(user)
+    if error := payload.creation_error():
+        raise HTTPException(status_code=422, detail=error)
+    created = _insert_member(db, payload)
+    if created is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"学号 {payload.student_id} 已存在")
     db.commit()
-    db.refresh(user)
-    return AdminCreatedUserOut(user=UserSummary.model_validate(user), initial_password=raw_pwd)
+    return created
 
 
 @router.post(
@@ -95,45 +113,51 @@ def admin_batch_create_users(
     payload: AdminBatchCreateUsersRequest,
     db: Session = Depends(get_db),
 ) -> AdminBatchCreateUsersResponse:
-    existing_sids = set(
-        db.execute(select(User.student_id).where(User.student_id.is_not(None))).scalars().all()
-    )
-    existing_usernames = set(db.execute(select(User.username)).scalars().all())
+    sids = [item.student_id for item in payload.users]
+    existing = set(db.scalars(select(User.username).where(User.username.in_(sids))))
+    seen: set[str] = set()
+    created: list[AdminCreatedUserOut] = []
+    skipped: list[AdminSkippedUser] = []
 
-    created_pairs: list[tuple[User, str]] = []
-    skipped: list[dict[str, str]] = []
-
-    for item in payload.users:
-        sid = item.student_id.strip()
-        if not sid or sid.lower() == "admin":
-            skipped.append({"student_id": sid, "reason": "无效学号或保留字"})
+    for row, item in enumerate(payload.users, start=1):
+        sid = item.student_id
+        reason = item.creation_error()
+        if not reason and sid in seen:
+            reason = "本批次学号重复"
+        if not reason and sid in existing:
+            reason = "学号已存在"
+        member = None if reason else _insert_member(db, item)
+        if member is None:
+            skipped.append(AdminSkippedUser(row=row, student_id=sid, reason=reason or "学号已存在"))
             continue
-        if sid in existing_sids or sid in existing_usernames:
-            skipped.append({"student_id": sid, "reason": "学号已存在"})
-            continue
-
-        raw_pwd = item.password or generate_initial_password()
-        u = User(
-            username=sid,
-            student_id=sid,
-            display_name=item.display_name.strip(),
-            grade=item.grade.strip() if item.grade else None,
-            password_hash=hash_password(raw_pwd),
-            role="member",
-            is_active=item.is_active,
-        )
-        db.add(u)
-        existing_sids.add(sid)
-        existing_usernames.add(sid)
-        created_pairs.append((u, raw_pwd))
+        seen.add(sid)
+        created.append(member)
 
     db.commit()
-    created_out: list[AdminCreatedUserOut] = []
-    for u, pwd in created_pairs:
-        db.refresh(u)
-        created_out.append(AdminCreatedUserOut(user=UserSummary.model_validate(u), initial_password=pwd))
+    return AdminBatchCreateUsersResponse(created=created, skipped=skipped)
 
-    return AdminBatchCreateUsersResponse(created=created_out, skipped=skipped)
+
+@router.delete("/users/{student_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_delete_user(
+    student_id: str,
+    expected_user_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> None:
+    # Lock before checking all seasons. The RESTRICT foreign key also guards concurrent inserts.
+    user = db.scalar(
+        select(User).where(User.student_id == student_id, User.role == "member").with_for_update()
+    )
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
+    if expected_user_id is not None and user.id != expected_user_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该学号已重新建号，请刷新后核对")
+    if db.scalar(select(ContestEntry.id).where(ContestEntry.user_id == user.id).limit(1)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"学号 {student_id} 已有参赛记录，不能删除。如已退队，请设为不活跃。",
+        )
+    db.delete(user)
+    db.commit()
 
 
 @router.patch("/users/{student_id}", response_model=UserSummary)
@@ -358,12 +382,17 @@ async def admin_preview_contest_import(
                 rank=item.rank or 1,
                 solved=item.solved,
                 penalty=item.penalty,
+                score=item.score,
+                award=item.award,
                 is_rated=item.is_rated,
             )
         )
 
-    if unmatched:
-        warnings.append(f"有 {len(unmatched)} 个学号尚未在系统中建号，提交前请先建号或剔除")
+    invalid = [sid for sid in unmatched if not valid_student_id(sid)]
+    if invalid:
+        warnings.append(f"有 {len(invalid)} 个未匹配的学号不符合 10 位数字格式，请核对原表及前导零")
+    if len(unmatched) > len(invalid):
+        warnings.append(f"有 {len(unmatched) - len(invalid)} 个学号尚未建号，请先建号或修正原表")
 
     rated_cnt = sum(1 for item in canonical.standings if item.is_rated)
     if rated_cnt < 2:
@@ -389,6 +418,23 @@ def _resolve_target_season(db: Session, season_id: int | None) -> Season:
     return s
 
 
+def _resolve_contest_users(db: Session, sids: list[str]) -> dict[str, User]:
+    # Keep a concurrent account deletion from invalidating the match before entries are saved.
+    users = db.scalars(
+        select(User)
+        .where(User.student_id.in_(sids), User.role == "member")
+        .with_for_update(read=True, key_share=True)
+    )
+    user_by_sid = {u.student_id: u for u in users if u.student_id}
+    missing = [sid for sid in sids if sid not in user_by_sid]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"以下学号未在系统中建号，禁止导入: {', '.join(missing[:20])}",
+        )
+    return user_by_sid
+
+
 @router.post("/contests", response_model=ContestSummary, status_code=status.HTTP_201_CREATED)
 def admin_import_contest(
     payload: CanonicalContestPayload,
@@ -404,23 +450,15 @@ def admin_import_contest(
         )
 
     try:
-        normalized = normalize_canonical_standings(payload.standings, use_explicit_rank=False)
+        normalized = normalize_canonical_standings(
+            payload.standings,
+            use_explicit_rank=(payload.scoring_mode == "award"),
+            scoring_mode=payload.scoring_mode,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    sids = [s.student_id for s in normalized]
-    users = (
-        db.execute(select(User).where(User.student_id.in_(sids), User.role == "member"))
-        .scalars()
-        .all()
-    )
-    user_by_sid = {u.student_id: u for u in users if u.student_id}
-    missing = [sid for sid in sids if sid not in user_by_sid]
-    if missing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"以下学号未在系统中建号，禁止导入: {', '.join(missing[:20])}",
-        )
+    user_by_sid = _resolve_contest_users(db, [s.student_id for s in normalized])
 
     contest_time = payload.contest_time
     if contest_time.tzinfo is None:
@@ -435,6 +473,7 @@ def admin_import_contest(
         weight=payload.weight,
         is_rated=payload.is_rated,
         raw_import_json=payload.model_dump(mode="json"),
+        extra={"scoring_mode": payload.scoring_mode},
     )
     db.add(contest)
     db.flush()
@@ -447,6 +486,11 @@ def admin_import_contest(
             solved=item.solved,
             penalty=item.penalty,
             is_rated=item.is_rated,
+            extra={
+                k: v
+                for k, v in (("score", item.score), ("award", item.award))
+                if v is not None
+            },
         )
         for item in normalized
     ]
@@ -465,6 +509,7 @@ def admin_import_contest(
         title=contest.title,
         contest_time=contest.contest_time,
         source_type=contest.source_type,
+        scoring_mode=payload.scoring_mode,
         weight=contest.weight,
         is_rated=contest.is_rated,
         participants_count=len(entries),
@@ -500,23 +545,16 @@ def admin_update_contest(
         affected_seasons.add(target.id)
 
     if payload.standings is not None:
+        scoring_mode = str((contest.extra or {}).get("scoring_mode") or "icpc")
         try:
-            normalized = normalize_canonical_standings(payload.standings, use_explicit_rank=False)
+            normalized = normalize_canonical_standings(
+                payload.standings,
+                use_explicit_rank=(scoring_mode == "award"),
+                scoring_mode=scoring_mode,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        sids = [s.student_id for s in normalized]
-        users = (
-            db.execute(select(User).where(User.student_id.in_(sids), User.role == "member"))
-            .scalars()
-            .all()
-        )
-        user_by_sid = {u.student_id: u for u in users if u.student_id}
-        missing = [sid for sid in sids if sid not in user_by_sid]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"以下学号未建号: {', '.join(missing[:20])}",
-            )
+        user_by_sid = _resolve_contest_users(db, [s.student_id for s in normalized])
 
         db.execute(delete(ContestEntry).where(ContestEntry.contest_id == contest.id))
         db.flush()
@@ -529,13 +567,18 @@ def admin_update_contest(
                     solved=item.solved,
                     penalty=item.penalty,
                     is_rated=item.is_rated,
+                    extra={
+                        k: v
+                        for k, v in (("score", item.score), ("award", item.award))
+                        if v is not None
+                    },
                 )
                 for item in normalized
             ]
         )
-        db.flush()
-
-    for sid in affected_seasons:
+    # Sessions have autoflush disabled. Replay must see edits even without new standings.
+    db.flush()
+    for sid in sorted(affected_seasons):
         recalculate_season(db, sid)
 
     db.commit()
@@ -550,6 +593,7 @@ def admin_update_contest(
         title=contest.title,
         contest_time=contest.contest_time,
         source_type=contest.source_type,
+        scoring_mode=str((contest.extra or {}).get("scoring_mode") or "icpc"),
         weight=contest.weight,
         is_rated=contest.is_rated,
         participants_count=int(cnt),
@@ -575,7 +619,7 @@ def admin_delete_contest(contest_id: int, db: Session = Depends(get_db)) -> None
 
 @router.post("/sync-external")
 def admin_sync_external(
-    include_history: bool = Query(default=False),
+    include_history: bool = Query(default=True),
     only_active: bool = Query(default=True),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:

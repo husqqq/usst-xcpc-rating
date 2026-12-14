@@ -88,8 +88,15 @@ def sanitize_slug(raw: str) -> str:
 def normalize_canonical_standings(
     items: list[CanonicalStandingItem],
     use_explicit_rank: bool = False,
+    scoring_mode: str = "icpc",
 ) -> list[CanonicalStandingItem]:
-    """Validate unique student_id and normalize competition tie ranks (1, 2, 2, 4)."""
+    """Validate unique student_id and normalize competition tie ranks (1, 2, 2, 4).
+
+    Supports three scoring modes:
+    - icpc:  sort by (solved DESC, penalty ASC)
+    - ioi:   sort by (score DESC, penalty ASC)
+    - award: preserve explicit award-tier rank (or fallback to award tier mapping)
+    """
     seen: set[str] = set()
     cleaned: list[CanonicalStandingItem] = []
 
@@ -107,30 +114,88 @@ def normalize_canonical_standings(
                 rank=item.rank,
                 solved=max(0, int(item.solved)),
                 penalty=max(0, int(item.penalty)),
+                score=float(item.score) if item.score is not None else None,
+                award=item.award.strip() if item.award else None,
                 is_rated=bool(item.is_rated),
             )
         )
 
-    if use_explicit_rank and all(item.rank is not None for item in cleaned):
-        cleaned.sort(key=lambda x: (x.rank or 10**9, -x.solved, x.penalty, x.student_id))
-        return cleaned
+    if (use_explicit_rank or scoring_mode == "award") and all(
+        item.rank is not None for item in cleaned if item.is_rated
+    ):
+        rated = [x for x in cleaned if x.is_rated]
+        unrated = [x for x in cleaned if not x.is_rated]
+        rated.sort(key=lambda x: (x.rank or 10**9, -(x.score or 0.0), -x.solved, x.penalty, x.student_id))
+        # Normalize competition tie ranks (1, 1, 3, 3, 3, 6...) from relative order of explicit ranks
+        prev_r: int | None = None
+        curr_rank = 0
+        norm_rated: list[CanonicalStandingItem] = []
+        for idx, item in enumerate(rated, start=1):
+            if item.rank != prev_r:
+                curr_rank = idx
+                prev_r = item.rank
+            norm_rated.append(item.model_copy(update={"rank": curr_rank}))
 
-    # Compute tie-aware ranks on rated participants; keep unrated rows sorted after/by score
+        unrated.sort(key=lambda x: (x.rank or 10**9, x.student_id))
+        next_rank = len(norm_rated) + 1
+        norm_unrated = [
+            item.model_copy(update={"rank": item.rank if item.rank is not None else next_rank + i})
+            for i, item in enumerate(unrated)
+        ]
+        return norm_rated + norm_unrated
+
     rated = [x for x in cleaned if x.is_rated]
     unrated = [x for x in cleaned if not x.is_rated]
 
+    if scoring_mode == "ioi":
+        rated.sort(
+            key=lambda x: (
+                -(x.score if x.score is not None else float(x.solved)),
+                x.penalty,
+                x.student_id,
+            )
+        )
+        prev_key_ioi: tuple[float, int] | None = None
+        curr_rank = 0
+        normalized_rated: list[CanonicalStandingItem] = []
+        for idx, item in enumerate(rated, start=1):
+            sc = item.score if item.score is not None else float(item.solved)
+            key_ioi = (round(sc, 6), item.penalty)
+            if key_ioi != prev_key_ioi:
+                curr_rank = idx
+                prev_key_ioi = key_ioi
+            normalized_rated.append(item.model_copy(update={"rank": curr_rank, "score": sc}))
+
+        unrated.sort(
+            key=lambda x: (
+                -(x.score if x.score is not None else float(x.solved)),
+                x.penalty,
+                x.student_id,
+            )
+        )
+        next_rank = len(normalized_rated) + 1
+        normalized_unrated = [
+            item.model_copy(
+                update={
+                    "rank": item.rank if item.rank is not None else next_rank + i,
+                    "score": item.score if item.score is not None else float(item.solved),
+                }
+            )
+            for i, item in enumerate(unrated)
+        ]
+        return normalized_rated + normalized_unrated
+
+    # Default ICPC mode: (solved DESC, penalty ASC)
     rated.sort(key=lambda x: (-x.solved, x.penalty, x.student_id))
     prev_key: tuple[int, int] | None = None
     curr_rank = 0
-    normalized_rated: list[CanonicalStandingItem] = []
+    normalized_rated = []
     for idx, item in enumerate(rated, start=1):
         key = (item.solved, item.penalty)
         if key != prev_key:
             curr_rank = idx
             prev_key = key
-        normalized_rated.append(
-            item.model_copy(update={"rank": curr_rank})
-        )
+        normalized_rated.append(item.model_copy(update={"rank": curr_rank}))
 
     unrated.sort(key=lambda x: (-x.solved, x.penalty, x.student_id))
     next_rank = len(normalized_rated) + 1

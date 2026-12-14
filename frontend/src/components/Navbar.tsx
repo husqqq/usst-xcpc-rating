@@ -8,10 +8,10 @@ export function Navbar() {
   const navigate = useNavigate()
 
   const navLinkClass = (path: string) =>
-    `flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+    `flex items-center gap-1.5 rounded-full px-2 py-2 text-[15px] font-medium whitespace-nowrap transition-all duration-200 max-[380px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
       location.pathname === path
-        ? 'bg-indigo-50 text-indigo-700'
-        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+        ? 'bg-[#1D1D1F] text-white shadow-xs'
+        : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
     }`
 
   const handleLogout = () => {
@@ -20,17 +20,17 @@ export function Navbar() {
   }
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
-        <div className="flex items-center gap-6">
-          <Link to="/" className="flex items-center gap-2 font-bold text-slate-900">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <Trophy className="h-4 w-4" />
+    <header className="apple-glass-nav sticky top-0 z-30 border-b border-black/[0.06]">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-2 sm:px-8 lg:h-16 lg:py-0">
+        <div className="contents lg:flex lg:items-center lg:gap-8">
+          <Link to="/" className="flex items-center gap-2.5 text-[#1D1D1F] transition-opacity hover:opacity-80">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#0071E3] to-[#2997FF] text-white shadow-sm">
+              <Trophy className="h-5 w-5" />
             </div>
-            <span className="tracking-tight">USST XCPC Rating</span>
+            <span className="text-lg font-semibold tracking-tight">USST XCPC</span>
           </Link>
 
-          <nav className="flex items-center gap-1">
+          <nav className="order-last flex w-full items-center justify-center gap-1.5 lg:order-none lg:w-auto">
             <Link to="/" className={navLinkClass('/')}>
               <Award className="h-4 w-4" />
               Rating 总榜
@@ -48,35 +48,36 @@ export function Navbar() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {user ? (
             <>
               {user.student_id && (
                 <Link
                   to={`/u/${encodeURIComponent(user.student_id)}`}
-                  className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                  className="hidden items-center gap-2 rounded-full bg-black/[0.04] px-3.5 py-1.5 text-[15px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
                 >
-                  <UserIcon className="h-4 w-4 text-slate-400" />
+                  <UserIcon className="h-4 w-4 text-[#6E6E73]" />
                   <span>{user.display_name}</span>
-                  <span className="text-xs text-slate-400">({user.student_id})</span>
+                  <span className="font-mono text-sm text-[#6E6E73]">{user.student_id}</span>
                 </Link>
               )}
               {user.role === 'admin' && (
-                <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                <span className="rounded-full bg-[#0071E3]/10 px-3 py-1 text-sm font-semibold text-[#0071E3] max-[360px]:hidden">
                   Admin
                 </span>
               )}
               <Link
                 to="/settings"
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
-                title="个人设置"
+                aria-label="设置"
+                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[15px] font-medium text-[#424245] transition-colors hover:bg-black/[0.05] hover:text-[#1D1D1F]"
               >
                 <Settings className="h-4 w-4" />
                 <span className="hidden sm:inline">设置</span>
               </Link>
               <button
                 onClick={handleLogout}
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-rose-50 hover:text-rose-600"
+                aria-label="退出"
+                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[15px] font-medium text-[#424245] transition-colors hover:bg-rose-50 hover:text-rose-600"
               >
                 <LogOut className="h-4 w-4" />
                 <span className="hidden sm:inline">退出</span>
@@ -85,7 +86,7 @@ export function Navbar() {
           ) : (
             <Link
               to="/login"
-              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-xs hover:bg-indigo-700"
+              className="flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2 text-[15px] font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
             >
               <LogIn className="h-4 w-4" />
               登录

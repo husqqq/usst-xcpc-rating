@@ -181,6 +181,7 @@ class ExternalRating(Base):
     max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)
     history_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    stats_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     sync_status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

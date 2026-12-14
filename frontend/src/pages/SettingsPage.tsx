@@ -25,7 +25,7 @@ export function SettingsPage() {
     }
   }, [user])
 
-  if (loading) return <div className="p-12 text-center text-sm text-slate-400">加载中...</div>
+  if (loading) return <div className="p-16 text-center text-base text-[#86868B]">加载中...</div>
   if (!user) return <Navigate to="/login" replace />
 
   const handleSaveHandles = async (e: React.FormEvent) => {
@@ -77,63 +77,65 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <h1 className="text-2xl font-bold text-slate-900">个人设置</h1>
+    <div className="mx-auto max-w-2xl space-y-8">
+      <h1 className="text-3xl font-semibold tracking-tight text-[#1D1D1F] sm:text-4xl">个人设置</h1>
 
       {user.role === 'member' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-          <div className="mb-4 flex items-center justify-between">
+        <div className="apple-card p-7">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">绑定外部竞赛账号</h2>
-              <p className="text-xs text-slate-500">绑定后会在个人主页展示你的 Codeforces / AtCoder Rating</p>
+              <h2 className="text-xl font-semibold text-[#1D1D1F]">绑定外部竞赛账号</h2>
+              <p className="mt-1 text-[15px] text-[#6E6E73]">
+                绑定后会在个人主页展示你的 Codeforces / AtCoder Rating
+              </p>
             </div>
             <button
               type="button"
               onClick={handleRefresh}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex h-10 items-center gap-2 rounded-full border border-black/10 bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              立即刷新 Rating
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              立即刷新
             </button>
           </div>
 
           {handleMsg && (
-            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+            <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[15px] text-emerald-700">
               {handleMsg}
             </div>
           )}
           {handleErr && (
-            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
               {handleErr}
             </div>
           )}
 
-          <form onSubmit={handleSaveHandles} className="space-y-4">
+          <form onSubmit={handleSaveHandles} className="space-y-5">
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Codeforces Handle</label>
+              <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">Codeforces Handle</label>
               <input
                 type="text"
                 value={cfHandle}
                 onChange={(e) => setCfHandle(e.target.value)}
                 placeholder="留空则解绑"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">AtCoder Handle</label>
+              <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">AtCoder Handle</label>
               <input
                 type="text"
                 value={atcoderHandle}
                 onChange={(e) => setAtcoderHandle(e.target.value)}
                 placeholder="留空则解绑"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
               />
             </div>
             <button
               type="submit"
               disabled={savingHandles}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-[15px] font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
               {savingHandles ? '校验并同步中...' : '保存并同步'}
@@ -142,43 +144,43 @@ export function SettingsPage() {
         </div>
       )}
 
-      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-        <h2 className="mb-4 text-base font-semibold text-slate-900">修改登录密码</h2>
+      <div className="apple-card p-7">
+        <h2 className="mb-5 text-xl font-semibold text-[#1D1D1F]">修改登录密码</h2>
         {pwdMsg && (
-          <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+          <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[15px] text-emerald-700">
             {pwdMsg}
           </div>
         )}
         {pwdErr && (
-          <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+          <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
             {pwdErr}
           </div>
         )}
-        <form onSubmit={handleChangePwd} className="space-y-4">
+        <form onSubmit={handleChangePwd} className="space-y-5">
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">当前密码</label>
+            <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">当前密码</label>
             <input
               type="password"
               required
               value={oldPwd}
               onChange={(e) => setOldPwd(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
             />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">新密码（至少 6 位）</label>
+            <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">新密码（至少 6 位）</label>
             <input
               type="password"
               required
               minLength={6}
               value={newPwd}
               onChange={(e) => setNewPwd(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
             />
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-white hover:bg-slate-900"
+            className="h-11 rounded-full bg-[#1D1D1F] px-6 text-[15px] font-medium text-white hover:bg-black"
           >
             更新密码
           </button>

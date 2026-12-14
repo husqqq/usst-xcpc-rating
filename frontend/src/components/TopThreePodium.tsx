@@ -1,0 +1,219 @@
+import { Link } from 'react-router-dom'
+import { ChevronRight } from 'lucide-react'
+import type { LeaderboardRow } from '../types'
+import { formatDelta, getCfRatingTier } from '../utils/colors'
+
+interface TopThreePodiumProps {
+  topThree: LeaderboardRow[]
+  seasonId: number
+}
+
+function MedalEmblem({ place }: { place: 1 | 2 | 3 }) {
+  const palette = {
+    1: {
+      outerFrom: '#FDE047',
+      outerTo: '#D97706',
+      innerFrom: '#FEF08A',
+      innerTo: '#F59E0B',
+      ring: 'ring-amber-200/80',
+      shadow: 'shadow-[0_10px_28px_rgba(245,158,11,0.32)]',
+      ribbonLeft: '#EF4444',
+      ribbonRight: '#DC2626',
+    },
+    2: {
+      outerFrom: '#E2E8F0',
+      outerTo: '#64748B',
+      innerFrom: '#F8FAFC',
+      innerTo: '#94A3B8',
+      ring: 'ring-slate-200/90',
+      shadow: 'shadow-[0_10px_24px_rgba(100,116,139,0.24)]',
+      ribbonLeft: '#3B82F6',
+      ribbonRight: '#2563EB',
+    },
+    3: {
+      outerFrom: '#FDBA74',
+      outerTo: '#9A3412',
+      innerFrom: '#FED7AA',
+      innerTo: '#C2410C',
+      ring: 'ring-orange-200/80',
+      shadow: 'shadow-[0_10px_24px_rgba(194,65,12,0.24)]',
+      ribbonLeft: '#0EA5E9',
+      ribbonRight: '#0284C7',
+    },
+  }[place]
+
+  const size = place === 1 ? 'h-20 w-20' : 'h-16 w-16'
+
+  return (
+    <div
+      className={`relative flex ${size} items-center justify-center rounded-full ring-4 ${palette.ring} ${palette.shadow}`}
+    >
+      <svg viewBox="0 0 80 80" className="h-full w-full" aria-label={`Rank ${place} Medal`}>
+        <defs>
+          <linearGradient id={`medal-outer-${place}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={palette.outerFrom} />
+            <stop offset="100%" stopColor={palette.outerTo} />
+          </linearGradient>
+          <linearGradient id={`medal-inner-${place}`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={palette.innerFrom} />
+            <stop offset="100%" stopColor={palette.innerTo} />
+          </linearGradient>
+        </defs>
+        <circle cx="40" cy="40" r="39" fill={`url(#medal-outer-${place})`} />
+        <circle cx="40" cy="40" r="31" fill={`url(#medal-inner-${place})`} />
+        <circle cx="40" cy="40" r="31" fill="none" stroke="rgba(255,255,255,0.55)" strokeWidth="1.5" />
+        <text
+          x="40"
+          y="50"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontSize="30"
+          fontWeight="700"
+          style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif' }}
+        >
+          {place}
+        </text>
+      </svg>
+    </div>
+  )
+}
+
+function PodiumCard({
+  row,
+  place,
+  seasonId,
+}: {
+  row: LeaderboardRow
+  place: 1 | 2 | 3
+  seasonId: number
+}) {
+  const tier = getCfRatingTier(row.current_rating)
+  const deltaFmt = formatDelta(row.last_delta)
+
+  const styleByPlace = {
+    1: {
+      wrapper: 'md:order-2 md:-mt-2',
+      card: 'border-amber-300/80 bg-gradient-to-b from-amber-50/55 via-white to-white shadow-[0_12px_40px_rgba(245,158,11,0.12)] pt-14 pb-7',
+      rankLabel: '第 1 名 · Champion',
+      rankLabelColor: 'text-amber-700 bg-amber-100/80',
+      pedestalBar: 'from-amber-400 via-yellow-400 to-amber-500',
+      nameSize: 'text-2xl sm:text-[28px]',
+      ratingSize: 'text-5xl sm:text-[54px]',
+    },
+    2: {
+      wrapper: 'md:order-1 md:mt-10',
+      card: 'border-slate-200/90 bg-gradient-to-b from-slate-50/70 via-white to-white shadow-[0_8px_30px_rgba(15,23,42,0.06)] pt-12 pb-6',
+      rankLabel: '第 2 名 · Runner-Up',
+      rankLabelColor: 'text-slate-600 bg-slate-100',
+      pedestalBar: 'from-slate-300 via-slate-400 to-slate-300',
+      nameSize: 'text-2xl',
+      ratingSize: 'text-4xl sm:text-[46px]',
+    },
+    3: {
+      wrapper: 'md:order-3 md:mt-14',
+      card: 'border-orange-200/80 bg-gradient-to-b from-orange-50/50 via-white to-white shadow-[0_8px_30px_rgba(194,65,12,0.06)] pt-12 pb-6',
+      rankLabel: '第 3 名 · Third Place',
+      rankLabelColor: 'text-orange-800 bg-orange-100/80',
+      pedestalBar: 'from-orange-300 via-amber-500 to-orange-400',
+      nameSize: 'text-2xl',
+      ratingSize: 'text-4xl sm:text-[46px]',
+    },
+  }[place]
+
+  return (
+    <div className={`relative flex flex-col ${styleByPlace.wrapper}`}>
+      <div
+        className={`relative flex flex-1 flex-col items-center rounded-[28px] border px-6 text-center transition-all duration-300 hover:-translate-y-1 ${styleByPlace.card}`}
+      >
+        {/* Floating Medal Emblem */}
+        <div className="absolute -top-9 left-1/2 -translate-x-1/2">
+          <MedalEmblem place={place} />
+        </div>
+
+        <span
+          className={`mt-2 inline-flex rounded-full px-3.5 py-1 text-xs font-semibold tracking-wide ${styleByPlace.rankLabelColor}`}
+        >
+          {styleByPlace.rankLabel}
+        </span>
+
+        <Link
+          to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
+          className={`mt-3 font-semibold tracking-tight transition-opacity hover:opacity-75 ${styleByPlace.nameSize}`}
+          style={{ color: tier.color }}
+        >
+          {row.display_name}
+        </Link>
+
+        <div className="mt-1 flex items-center gap-2 text-[15px] text-[#6E6E73]">
+          <span className="font-mono">{row.student_id}</span>
+          {row.grade && (
+            <>
+              <span className="text-black/20">·</span>
+              <span>{row.grade}</span>
+            </>
+          )}
+        </div>
+
+        {/* Big Rating Number */}
+        <div className="mt-5 flex items-baseline justify-center gap-2.5">
+          <span
+            className={`font-bold tracking-tight tabular-nums ${styleByPlace.ratingSize}`}
+            style={{ color: tier.color }}
+          >
+            {row.current_rating}
+          </span>
+          {row.last_delta !== null && (
+            <span className={`font-mono text-lg ${deltaFmt.className}`}>{deltaFmt.text}</span>
+          )}
+        </div>
+
+        <div className="mt-1.5 text-[15px] font-medium" style={{ color: tier.color }}>
+          {tier.title}
+        </div>
+
+        {/* Stats row */}
+        <div className="mt-5 grid w-full grid-cols-2 gap-2 rounded-2xl bg-[#F5F5F7]/90 px-4 py-3 text-sm">
+          <div>
+            <div className="text-[#6E6E73]">最高 Rating</div>
+            <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+              {row.max_rating}
+            </div>
+          </div>
+          <div className="border-l border-black/[0.06]">
+            <div className="text-[#6E6E73]">参赛场次</div>
+            <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+              {row.contests_count} 场
+            </div>
+          </div>
+        </div>
+
+        <Link
+          to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
+          className="mt-5 inline-flex items-center gap-1 rounded-full bg-[#0071E3] px-5 py-2.5 text-[15px] font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
+        >
+          查看主页
+          <ChevronRight className="h-4 w-4" />
+        </Link>
+
+        {/* Bottom pedestal metallic bar */}
+        <div
+          className={`absolute right-8 bottom-0 left-8 h-1.5 rounded-t-full bg-gradient-to-r ${styleByPlace.pedestalBar}`}
+        />
+      </div>
+    </div>
+  )
+}
+
+export function TopThreePodium({ topThree, seasonId }: TopThreePodiumProps) {
+  if (topThree.length === 0) return null
+
+  return (
+    <section aria-label="前三领奖台" className="pt-10 pb-2">
+      <div className="grid grid-cols-1 gap-12 md:grid-cols-3 md:items-end md:gap-6">
+        {topThree[0] && <PodiumCard row={topThree[0]} place={1} seasonId={seasonId} />}
+        {topThree[1] && <PodiumCard row={topThree[1]} place={2} seasonId={seasonId} />}
+        {topThree[2] && <PodiumCard row={topThree[2]} place={3} seasonId={seasonId} />}
+      </div>
+    </section>
+  )
+}

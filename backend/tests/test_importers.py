@@ -115,3 +115,51 @@ def test_csv_importer_rejects_duplicate_student_id() -> None:
     )
     with pytest.raises(ValueError, match="Duplicate student_id"):
         get_importer("csv").parse(csv_bytes, "dup.csv", opts)
+
+
+def test_ioi_importer_ranks_by_score_and_handles_decimals_and_ties() -> None:
+    csv_bytes = (
+        "\ufeff学号,姓名,总分,耗时\n"
+        "202601001,张三,400,190\n"
+        "202601002,李四,350.5,0\n"
+        "202601003,王五,350.5,0\n"
+        "202601004,赵六,210,120\n"
+    ).encode("utf-8")
+    opts = ImportOptions(
+        contest_id="2026-11-01-ioi",
+        title="天梯赛模拟 IOI",
+        contest_time=datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc),
+    )
+    payload = get_importer("ioi").parse(csv_bytes, "ioi.csv", opts)
+    assert payload.scoring_mode == "ioi"
+    by_sid = {s.student_id: s for s in payload.standings}
+    assert by_sid["202601001"].rank == 1 and by_sid["202601001"].score == 400.0
+    assert by_sid["202601002"].rank == 2 and by_sid["202601002"].score == 350.5
+    assert by_sid["202601003"].rank == 2  # tied identical score
+    assert by_sid["202601004"].rank == 4
+
+
+def test_award_importer_orders_national_provincial_and_gold_silver_bronze_tiers() -> None:
+    csv_bytes = (
+        "\ufeff学号,姓名,奖项\n"
+        "202601001,张三,国一\n"
+        "202601002,李四,省一\n"
+        "202601003,王五,省一\n"
+        "202601004,赵六,省二\n"
+        "202601005,孙七,未获奖\n"
+    ).encode("utf-8")
+    opts = ImportOptions(
+        contest_id="2026-11-10-lanqiao",
+        title="蓝桥杯国省赛",
+        contest_time=datetime(2026, 11, 10, 6, 0, tzinfo=timezone.utc),
+        weight=0.8,
+    )
+    payload = get_importer("award").parse(csv_bytes, "awards.csv", opts)
+    assert payload.scoring_mode == "award"
+    by_sid = {s.student_id: s for s in payload.standings}
+    # 国一(1) < 省一(2, 2) < 省二(4) < 未获奖(5)
+    assert by_sid["202601001"].rank == 1 and by_sid["202601001"].award == "国一"
+    assert by_sid["202601002"].rank == 2 and by_sid["202601003"].rank == 2
+    assert by_sid["202601004"].rank == 4
+    assert by_sid["202601005"].rank == 5
+

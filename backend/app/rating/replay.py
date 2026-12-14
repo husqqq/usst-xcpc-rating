@@ -19,7 +19,8 @@ def recalculate_season(db: Session, season_id: int) -> int:
     Returns the number of rating_history rows generated.
     Note: Caller controls transaction commit/rollback (flush is performed here).
     """
-    season = db.get(Season, season_id)
+    # Serialize replays of one season while allowing foreign-key references to it.
+    season = db.scalar(select(Season).where(Season.id == season_id).with_for_update(key_share=True))
     if season is None:
         raise ValueError(f"Season {season_id} not found")
 
@@ -44,6 +45,7 @@ def recalculate_season(db: Session, season_id: int) -> int:
                 contest_id=contest.id,
                 timestamp_seconds=int(contest.contest_time.timestamp()),
                 weight=contest.weight,
+                scoring_mode=str((contest.extra or {}).get("scoring_mode") or "icpc"),
                 standings=[
                     ContestStandingInput(user_id=e.user_id, rank=e.rank)
                     for e in rated_entries

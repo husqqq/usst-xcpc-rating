@@ -30,49 +30,52 @@ export function LoginPage() {
   }
 
   return (
-    <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <div className="mb-6 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-          <Lock className="h-5 w-5" />
+    <div className="apple-card mx-auto mt-10 max-w-lg p-8 sm:p-10">
+      <div className="mb-8 text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0071E3]/10 text-[#0071E3]">
+          <Lock className="h-7 w-7" />
         </div>
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">登录 USST XCPC Rating</h1>
-          <p className="text-xs text-slate-500">本系统不开放自助注册，请使用管理员下发的学号与密码登录</p>
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-[#1D1D1F] sm:text-3xl">
+          登录 USST XCPC Rating
+        </h1>
+        <p className="mt-2 text-[15px] text-[#6E6E73]">
+          本系统不开放自助注册，请使用管理员下发的学号与密码登录
+        </p>
       </div>
 
       {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
+        <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
           {error}
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-5">
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700">学号 / 管理员账号</label>
+          <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">学号</label>
           <input
             type="text"
             required
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="例如：202601001 或 admin"
-            className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            placeholder="请输入学号"
+            className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base text-[#1D1D1F] focus:border-[#0071E3] focus:bg-white focus:outline-none"
           />
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700">密码</label>
+          <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">密码</label>
           <input
             type="password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            placeholder="请输入密码"
+            className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base text-[#1D1D1F] focus:border-[#0071E3] focus:bg-white focus:outline-none"
           />
         </div>
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+          className="h-12 w-full rounded-full bg-[#0071E3] text-base font-semibold text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.99] disabled:opacity-50"
         >
           {submitting ? '登录中...' : '登录'}
         </button>

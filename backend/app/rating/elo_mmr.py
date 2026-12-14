@@ -274,6 +274,20 @@ class EloMMRAlgorithm(RatingAlgorithm):
                 tanh_terms.append(TanhTerm.from_rating(player.approx_posterior.with_noise(sig_perf)))
                 contest_players.append(player)
 
+            # Award-tier contests use Ordered-Threshold (Censored-Tier) Elo-MMR so large
+            # award buckets (e.g. 10 players all getting 省一) NEVER penalize the top players!
+            if contest.scoring_mode == "award":
+                all_changes.extend(
+                    self._update_award_censored_round(
+                        contest=contest,
+                        ordered=ordered,
+                        contest_players=contest_players,
+                        old_displayed=old_displayed,
+                        sig_perf=sig_perf,
+                    )
+                )
+                continue
+
             tie_mul = 1.0 if self.split_ties else 2.0
 
             # Compute performance rating mu_perf for every contestant in parallel semantics
@@ -329,3 +343,138 @@ class EloMMRAlgorithm(RatingAlgorithm):
                 )
 
         return all_changes
+
+    def _update_award_censored_round(
+        self,
+        contest: ContestReplayInput,
+        ordered: list[Any],
+        contest_players: list[EloMMRPlayer],
+        old_displayed: list[int],
+        sig_perf: float,
+    ) -> list[RatingChangeOutput]:
+        """Ordered-Threshold (Censored-Tier) Elo-MMR for award-only contests.
+
+        Within-tier order is unobserved (censored), NOT a draw:
+        - Top tier (e.g. 省一): one-sided lower bound P(perf > tau_0) -> delta >= 0 always.
+        - Middle tier (e.g. 省二): interval observation P(tau_lo < perf < tau_hi).
+        - Bottom tier (e.g. 未获奖): one-sided upper bound P(perf < tau_{K-2}) -> delta <= 0 always.
+        """
+        unique_ranks = sorted({item.rank for item in ordered})
+        num_tiers = len(unique_ranks)
+        if num_tiers < 2:
+            return []
+
+        rank_to_tier = {r: idx for idx, r in enumerate(unique_ranks)}
+        tier_counts = [0] * num_tiers
+        for item in ordered:
+            tier_counts[rank_to_tier[item.rank]] += 1
+
+        # Precompute total pre-contest performance scale per participant
+        player_tot_params: list[tuple[float, float]] = []
+        for p in contest_players:
+            tot_sig = math.hypot(p.approx_posterior.sig, sig_perf)
+            player_tot_params.append((p.approx_posterior.mu, TANH_MULTIPLIER / tot_sig))
+
+        # Solve K-1 strictly decreasing tier cutoffs tau_0 > tau_1 > ... > tau_{K-2}
+        thresholds: list[float] = []
+        cum_above = 0
+        for k in range(num_tiers - 1):
+            cum_above += tier_counts[k]
+            target_above = float(cum_above)
+
+            def cutoff_fn(tau: float, _target: float = target_above) -> tuple[float, float]:
+                s = 0.0
+                sp = 0.0
+                for mu_j, w_j in player_tot_params:
+                    z = 0.5 * w_j * (mu_j - tau)
+                    if z > 300.0:
+                        t = 1.0
+                    elif z < -300.0:
+                        t = -1.0
+                    else:
+                        t = math.tanh(z)
+                    s += 0.5 + 0.5 * t
+                    sp -= 0.25 * w_j * (1.0 - t * t)
+                return (s - _target, sp)
+
+            thresholds.append(solve_newton((-6000.0, 9000.0), cutoff_fn))
+
+        w_perf = TANH_MULTIPLIER / sig_perf
+        round_changes: list[RatingChangeOutput] = []
+
+        for pos, item in enumerate(ordered):
+            player = contest_players[pos]
+            tier = rank_to_tier[item.rank]
+
+            mu_prior = player.approx_posterior.mu
+            sig_prior = player.approx_posterior.sig
+            w_prior = sig_prior ** (-2)
+
+            tau_hi = thresholds[tier - 1] if tier > 0 else None
+            tau_lo = thresholds[tier] if tier < num_tiers - 1 else None
+
+            def map_grad_hess(
+                x: float,
+                _mu: float = mu_prior,
+                _wp: float = w_prior,
+                _tlo: float | None = tau_lo,
+                _thi: float | None = tau_hi,
+            ) -> tuple[float, float]:
+                # Exact gradient & Hessian of log-posterior (strictly concave)
+                g = -(x - _mu) * _wp
+                h = -_wp
+
+                if _tlo is not None:
+                    z_lo = 0.5 * w_perf * (x - _tlo)
+                    t_lo = 1.0 if z_lo > 300.0 else (-1.0 if z_lo < -300.0 else math.tanh(z_lo))
+                    g += 0.5 * w_perf * (1.0 - t_lo)
+                    h -= 0.25 * w_perf * w_perf * (1.0 - t_lo * t_lo)
+
+                if _thi is not None:
+                    z_hi = 0.5 * w_perf * (x - _thi)
+                    t_hi = 1.0 if z_hi > 300.0 else (-1.0 if z_hi < -300.0 else math.tanh(z_hi))
+                    g -= 0.5 * w_perf * (1.0 + t_hi)
+                    h -= 0.25 * w_perf * w_perf * (1.0 - t_hi * t_hi)
+
+                return (g, h)
+
+            x_map = solve_newton((-6000.0, 9000.0), map_grad_hess)
+            _, h_map = map_grad_hess(x_map)
+            new_sig = (-h_map) ** (-0.5) if h_map < 0.0 else sig_prior
+            new_sig = max(self.sig_limit * 0.5, min(sig_prior, new_sig))
+
+            # Update player posterior via Laplace Gaussian collapse (preserves continuity for future rounds)
+            new_rating_obj = GaussianRating(mu=x_map, sig=new_sig)
+            player.approx_posterior = new_rating_obj
+            player.normal_factor = GaussianRating(mu=x_map, sig=new_sig)
+            player.logistic_factors.clear()
+            player.times_played += 1
+
+            # Intuitive display performance rating for the tier
+            if tau_lo is not None and tau_hi is not None:
+                perf_display = round(0.5 * (tau_lo + tau_hi))
+            elif tau_lo is not None:
+                # Top tier: cleared tau_lo
+                perf_display = max(round(x_map), round(tau_lo + 0.5 * sig_perf))
+            else:
+                # Bottom tier: below tau_hi
+                assert tau_hi is not None
+                perf_display = min(round(x_map), round(tau_hi - 0.5 * sig_perf))
+
+            old_r = old_displayed[pos]
+            new_r = round(x_map)
+            round_changes.append(
+                RatingChangeOutput(
+                    contest_id=contest.contest_id,
+                    user_id=item.user_id,
+                    rank=item.rank,
+                    old_rating=old_r,
+                    new_rating=new_r,
+                    delta=new_r - old_r,
+                    perf_rating=perf_display,
+                    mu_after=x_map,
+                    sig_after=new_sig,
+                )
+            )
+
+        return round_changes

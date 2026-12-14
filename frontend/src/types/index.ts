@@ -11,6 +11,17 @@ export interface UserSummary {
   created_at: string
 }
 
+export interface AdminMember extends UserSummary {
+  student_id: string
+  participation_count: number
+}
+
+export interface SkippedMember {
+  row: number
+  student_id: string
+  reason: string
+}
+
 export interface SeasonOut {
   id: number
   name: string
@@ -29,9 +40,44 @@ export interface ExternalRatingOut {
   max_rating: number | null
   rank_title: string | null
   history_json: Record<string, unknown>[] | null
+  stats_json?: Record<string, unknown> | null
   sync_status: string
   last_error: string | null
   synced_at: string | null
+}
+
+export interface HeatmapCellOut {
+  date: string
+  ac: number
+  submissions: number
+  max_diff?: number | null
+}
+
+export interface TagStatOut {
+  tag: string
+  count: number
+}
+
+export interface DifficultyStatOut {
+  bucket: number
+  label: string
+  count: number
+}
+
+export interface TrainingSummaryOut {
+  total_solved: number
+  cf_solved: number
+  atcoder_solved: number
+  solved_7d: number
+  solved_30d: number
+  total_submissions: number
+  ac_submissions: number
+  active_days_365: number
+  current_streak: number
+  max_streak: number
+  heatmap: HeatmapCellOut[]
+  tags: TagStatOut[]
+  difficulties: DifficultyStatOut[]
 }
 
 export interface LeaderboardRow {
@@ -61,6 +107,7 @@ export interface ContestSummary {
   title: string
   contest_time: string
   source_type: string
+  scoring_mode?: 'icpc' | 'ioi' | 'award' | string
   weight: number
   is_rated: boolean
   participants_count: number
@@ -74,6 +121,8 @@ export interface ContestStandingRow {
   is_active: boolean
   solved: number
   penalty: number
+  score?: number | null
+  award?: string | null
   is_rated: boolean
   old_rating: number | null
   new_rating: number | null
@@ -107,6 +156,7 @@ export interface UserProfileResponse {
   contests_count: number
   history: ProfileRatingPoint[]
   external_ratings: ExternalRatingOut[]
+  training_summary: TrainingSummaryOut
 }
 
 export interface CanonicalStandingItem {
@@ -115,6 +165,8 @@ export interface CanonicalStandingItem {
   rank: number | null
   solved: number
   penalty: number
+  score?: number | null
+  award?: string | null
   is_rated: boolean
 }
 
@@ -124,6 +176,7 @@ export interface CanonicalContestPayload {
   title: string
   contest_time: string
   source: string
+  scoring_mode?: 'icpc' | 'ioi' | 'award' | string
   weight: number
   is_rated: boolean
   season_id: number | null
@@ -139,6 +192,8 @@ export interface PreviewStandingRow {
   rank: number
   solved: number
   penalty: number
+  score?: number | null
+  award?: string | null
   is_rated: boolean
 }
 

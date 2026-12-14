@@ -1,7 +1,11 @@
-"""Codeforces Official API adapter with batch user.info, fallback, and rate limiting."""
+"""Codeforces Official API adapter with batch user.info, rating history, and training stats.
+
+Submission pagination and stats extraction inspired by lihaoze123/xcpc-workstation.
+"""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import time
 from typing import Any
 
@@ -12,6 +16,9 @@ from app.platforms.base import ExternalPlatformAdapter, PlatformRatingResult
 
 CF_API_BASE = "https://codeforces.com/api"
 USER_AGENT = "USST-XCPC-Rating/1.0 (team rating sync)"
+CN_TZ = timezone(timedelta(hours=8))
+CF_PAGE_SIZE = 1000
+CF_MAX_PAGES = 10  # up to 10,000 most recent submissions
 
 
 def cf_rank_from_rating(rating: int | None) -> str:
@@ -38,6 +45,14 @@ def cf_rank_from_rating(rating: int | None) -> str:
     return "Legendary Grandmaster"
 
 
+def _difficulty_bucket(raw_rating: int) -> int:
+    if raw_rating < 800:
+        return 800
+    if raw_rating >= 2800:
+        return 2800
+    return (raw_rating // 200) * 200
+
+
 class CodeforcesAdapter(ExternalPlatformAdapter):
     platform_name = "codeforces"
 
@@ -50,9 +65,10 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
         self._owns_client = client is None
         proxy = settings.outbound_proxy or None
         self.client = client or httpx.Client(
-            timeout=12.0,
+            timeout=15.0,
             headers={"User-Agent": USER_AGENT},
             proxy=proxy,
+            trust_env=bool(proxy),
             follow_redirects=True,
         )
         self.min_interval_seconds = min_interval_seconds
@@ -71,7 +87,6 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
         resp = self.client.get(f"{CF_API_BASE}/{path}", params=params)
         if resp.status_code == 429:
             raise httpx.HTTPStatusError("Rate limited", request=resp.request, response=resp)
-        # Codeforces returns 400 with JSON body for not-found handles
         try:
             data = resp.json()
         except Exception:
@@ -114,8 +129,11 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
             rank_title = str(info.get("rank") or cf_rank_from_rating(cur))
 
             history: list[dict[str, Any]] | None = None
-            if include_history and cur is not None:
-                history = self._fetch_history(canonical)
+            stats: dict[str, Any] | None = None
+            if include_history:
+                if cur is not None:
+                    history = self._fetch_history(canonical)
+                stats = self._fetch_training_stats(canonical)
 
             return PlatformRatingResult(
                 platform="codeforces",
@@ -126,6 +144,7 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 max_rating=mx,
                 rank_title=rank_title,
                 history=history,
+                stats=stats,
             )
         except httpx.HTTPStatusError as exc:
             st = "rate_limited" if exc.response.status_code == 429 else "error"
@@ -153,6 +172,126 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 }
                 for item in data["result"][-100:]
             ]
+        except Exception:
+            return None
+
+    def _fetch_training_stats(self, handle: str) -> dict[str, Any] | None:
+        """Fetch paginated user.status submissions and compute solved, heatmap, tags, and difficulty."""
+        try:
+            seen_sub_ids: set[int] = set()
+            solved_problems: dict[str, dict[str, Any]] = {}
+            total_submissions = 0
+            ac_submissions = 0
+            daily_sub: dict[str, int] = {}
+            daily_ac_problems: dict[str, set[str]] = {}
+            daily_max_diff: dict[str, int] = {}
+
+            now_cn = datetime.now(CN_TZ)
+            cutoff_epoch = int((now_cn - timedelta(days=375)).timestamp())
+
+            for page in range(CF_MAX_PAGES):
+                from_idx = page * CF_PAGE_SIZE + 1
+                data: dict[str, Any] | None = None
+                for attempt in range(2):
+                    try:
+                        data = self._get_json(
+                            "user.status",
+                            {"handle": handle, "from": str(from_idx), "count": str(CF_PAGE_SIZE)},
+                        )
+                        break
+                    except Exception:
+                        if attempt == 1:
+                            raise
+
+                if not data or data.get("status") != "OK":
+                    break
+                rows = data.get("result")
+                if not isinstance(rows, list) or not rows:
+                    break
+
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    sub_id = row.get("id")
+                    if isinstance(sub_id, int):
+                        if sub_id in seen_sub_ids:
+                            continue
+                        seen_sub_ids.add(sub_id)
+
+                    total_submissions += 1
+                    created = int(row.get("creationTimeSeconds") or 0)
+                    verdict = row.get("verdict")
+                    prob = row.get("problem") or {}
+                    cid = prob.get("contestId")
+                    idx = prob.get("index")
+                    pkey = f"{cid}{idx}" if (cid is not None and idx) else str(prob.get("name") or sub_id)
+
+                    date_str: str | None = None
+                    if created > 0 and created >= cutoff_epoch:
+                        date_str = datetime.fromtimestamp(created, tz=CN_TZ).strftime("%Y-%m-%d")
+                        daily_sub[date_str] = daily_sub.get(date_str, 0) + 1
+
+                    if verdict == "OK":
+                        ac_submissions += 1
+                        prob_rating = (
+                            int(prob["rating"])
+                            if isinstance(prob.get("rating"), (int, float))
+                            else None
+                        )
+                        if date_str is not None:
+                            daily_ac_problems.setdefault(date_str, set()).add(pkey)
+                            if prob_rating is not None:
+                                prev_d = daily_max_diff.get(date_str)
+                                if prev_d is None or prob_rating > prev_d:
+                                    daily_max_diff[date_str] = prob_rating
+
+                        existing = solved_problems.get(pkey)
+                        if existing is None:
+                            solved_problems[pkey] = {
+                                "first_ac": created,
+                                "tags": [
+                                    str(t).strip()
+                                    for t in (prob.get("tags") or [])
+                                    if isinstance(t, str) and t.strip() and not t.strip().startswith("*")
+                                ],
+                                "rating": prob_rating,
+                            }
+                        elif created > 0 and (existing["first_ac"] == 0 or created < existing["first_ac"]):
+                            existing["first_ac"] = created
+
+                if len(rows) < CF_PAGE_SIZE:
+                    break
+
+            tags_count: dict[str, int] = {}
+            diff_count: dict[str, int] = {}
+            solved_7d = 0
+            solved_30d = 0
+            cut_7d = int((now_cn - timedelta(days=7)).timestamp())
+            cut_30d = int((now_cn - timedelta(days=30)).timestamp())
+
+            for meta in solved_problems.values():
+                if meta["first_ac"] >= cut_7d:
+                    solved_7d += 1
+                if meta["first_ac"] >= cut_30d:
+                    solved_30d += 1
+                for tag in meta["tags"]:
+                    tags_count[tag] = tags_count.get(tag, 0) + 1
+                if meta["rating"] is not None:
+                    b = str(_difficulty_bucket(meta["rating"]))
+                    diff_count[b] = diff_count.get(b, 0) + 1
+
+            return {
+                "total_solved": len(solved_problems),
+                "total_submissions": total_submissions,
+                "ac_submissions": ac_submissions,
+                "solved_7d": solved_7d,
+                "solved_30d": solved_30d,
+                "daily_ac": {d: len(pset) for d, pset in daily_ac_problems.items()},
+                "daily_sub": daily_sub,
+                "daily_max_diff": daily_max_diff,
+                "tags": tags_count,
+                "difficulties": diff_count,
+            }
         except Exception:
             return None
 
@@ -187,6 +326,7 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                         mx = int(info["maxRating"]) if info.get("maxRating") is not None else cur
                         rank_title = str(info.get("rank") or cf_rank_from_rating(cur))
                         history = self._fetch_history(canonical) if (include_history and cur is not None) else None
+                        stats = self._fetch_training_stats(canonical) if include_history else None
                         results[orig_h] = PlatformRatingResult(
                             platform="codeforces",
                             handle=canonical,
@@ -196,12 +336,12 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                             max_rating=mx,
                             rank_title=rank_title,
                             history=history,
+                            stats=stats,
                         )
                     continue
             except Exception:
                 pass
 
-            # Fallback: fetch one-by-one so one invalid handle never breaks the entire batch
             for orig_h in chunk:
                 results[orig_h] = self.fetch_one(orig_h, include_history=include_history)
 

@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import { ExternalRatingCard } from '../components/ExternalRatingCard'
 import { RatingBadge } from '../components/RatingBadge'
 import { RatingChart } from '../components/RatingChart'
+import { TrainingOverviewModule } from '../components/TrainingOverviewModule'
 import type { SeasonOut, UserProfileResponse } from '../types'
 import { formatDelta, getCfRatingTier } from '../utils/colors'
 
@@ -31,10 +32,14 @@ export function ProfilePage() {
   }, [studentId, selectedSeasonId])
 
   if (error) {
-    return <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</div>
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-base text-rose-700">
+        {error}
+      </div>
+    )
   }
   if (!profile) {
-    return <div className="p-12 text-center text-sm text-slate-400">加载中...</div>
+    return <div className="p-16 text-center text-base text-[#86868B]">正在加载个人主页...</div>
   }
 
   const tier = getCfRatingTier(profile.current_rating)
@@ -42,64 +47,60 @@ export function ProfilePage() {
   const acExt = profile.external_ratings.find((e) => e.platform === 'atcoder')
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-8">
+      <div className="apple-card flex flex-col gap-5 p-7 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold" style={{ color: tier.color }}>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl" style={{ color: tier.color }}>
               {profile.user.display_name}
             </h1>
-            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
+            <span className="rounded-full bg-[#F5F5F7] px-3.5 py-1 font-mono text-sm font-medium text-[#424245]">
               学号 {profile.user.student_id}
             </span>
             {profile.user.grade && (
-              <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
+              <span className="rounded-full bg-[#0071E3]/10 px-3.5 py-1 text-sm font-medium text-[#0071E3]">
                 {profile.user.grade}
               </span>
             )}
             {!profile.user.is_active && (
-              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+              <span className="rounded-full bg-amber-100 px-3.5 py-1 text-sm font-medium text-amber-800">
                 非活跃（总榜隐藏）
               </span>
             )}
           </div>
-          <p className="mt-1 text-sm text-slate-500">
-            赛季：{profile.season.name} · 参赛场次：{profile.contests_count} 场 · 最高 Rating：{profile.max_rating}
+          <p className="mt-2.5 text-base text-[#6E6E73]">
+            赛季：{profile.season.name} · 参赛 {profile.contests_count} 场 · 最高 Rating：{profile.max_rating}
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          {seasons.length > 0 && (
-            <select
-              value={profile.season.id}
-              onChange={(e) => setSearchParams({ season: e.target.value })}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
-            >
-              {seasons.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+        {seasons.length > 0 && (
+          <select
+            value={profile.season.id}
+            onChange={(e) => setSearchParams({ season: e.target.value })}
+            className="h-11 rounded-2xl border border-black/[0.08] bg-[#F5F5F7] px-4 text-[15px] font-medium text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
+          >
+            {seasons.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
-      {/* Three Rating Summary Cards: USST + Codeforces + AtCoder */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            校内 Rating (Elo-MMR)
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-3xl font-bold" style={{ color: tier.color }}>
+      {/* Three Rating Cards */}
+      <div className="grid gap-5 md:grid-cols-3">
+        <div className="apple-card p-6 transition-all duration-200 hover:-translate-y-0.5">
+          <div className="text-sm font-semibold text-[#6E6E73]">校内 Rating</div>
+          <div className="mt-3 flex items-baseline gap-2.5">
+            <span className="text-4xl font-bold tracking-tight tabular-nums" style={{ color: tier.color }}>
               {profile.current_rating}
             </span>
-            <span className="text-xs font-semibold" style={{ color: tier.color }}>
+            <span className="text-base font-medium" style={{ color: tier.color }}>
               {tier.title}
             </span>
           </div>
-          <div className="mt-1 text-xs text-slate-500">
+          <div className="mt-3 text-sm text-[#6E6E73]">
             最高分：{profile.max_rating} · 初始分：{profile.season.initial_rating}
           </div>
         </div>
@@ -108,33 +109,39 @@ export function ProfilePage() {
         <ExternalRatingCard platform="atcoder" handle={profile.user.atcoder_handle} data={acExt} />
       </div>
 
-      {/* Rating Trend Chart */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="mb-3 text-base font-semibold text-slate-900">校内 Rating 变化曲线</h2>
+      {/* CF + AtCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
+      <TrainingOverviewModule
+        summary={profile.training_summary}
+        hasExternalHandles={Boolean(profile.user.cf_handle || profile.user.atcoder_handle)}
+      />
+
+      {/* ECharts Rating History */}
+      <div className="apple-card p-6 sm:p-7">
+        <h2 className="mb-4 text-xl font-semibold text-[#1D1D1F]">校内 Rating 变化曲线</h2>
         <RatingChart history={profile.history} initialRating={profile.season.initial_rating} />
       </div>
 
       {/* Contest History Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="border-b border-slate-200 px-5 py-3.5">
-          <h2 className="text-base font-semibold text-slate-900">本赛季参赛记录</h2>
+      <div className="apple-card overflow-hidden">
+        <div className="border-b border-black/[0.06] px-6 py-4">
+          <h2 className="text-xl font-semibold text-[#1D1D1F]">本赛季参赛记录</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+          <table className="min-w-full divide-y divide-black/[0.06]">
+            <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
               <tr>
-                <th className="px-4 py-3 text-left">比赛</th>
-                <th className="px-4 py-3 text-left">日期</th>
-                <th className="px-4 py-3 text-right">名次</th>
-                <th className="px-4 py-3 text-right">表现分 Perf</th>
-                <th className="px-4 py-3 text-right">赛前 → 赛后</th>
-                <th className="px-4 py-3 text-right">Δ</th>
+                <th className="px-5 py-4 text-left">比赛</th>
+                <th className="px-5 py-4 text-left">日期</th>
+                <th className="px-5 py-4 text-right">名次</th>
+                <th className="px-5 py-4 text-right">表现分 Perf</th>
+                <th className="px-5 py-4 text-right">赛前 → 赛后</th>
+                <th className="px-5 py-4 text-right">Δ</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-black/[0.05] text-base">
               {profile.history.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-6 py-12 text-center text-base text-[#86868B]">
                     暂无参赛记录
                   </td>
                 </tr>
@@ -142,26 +149,30 @@ export function ProfilePage() {
                 [...profile.history].reverse().map((h) => {
                   const d = formatDelta(h.delta)
                   return (
-                    <tr key={h.contest_id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
+                    <tr key={h.contest_id} className="transition-colors hover:bg-[#F5F5F7]/70">
+                      <td className="px-5 py-4">
                         <Link
                           to={`/contests/${encodeURIComponent(h.contest_slug)}`}
-                          className="font-medium text-indigo-600 hover:underline"
+                          className="font-semibold text-[#0071E3] hover:underline"
                         >
                           {h.contest_title}
                         </Link>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">
+                      <td className="px-5 py-4 text-[15px] text-[#6E6E73]">
                         {new Date(h.contest_time).toLocaleDateString('zh-CN')}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono">{h.rank}</td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-600">{h.perf_rating}</td>
-                      <td className="px-4 py-3 text-right font-mono text-xs">
-                        <span className="text-slate-400">{h.old_rating}</span>
-                        <span className="mx-1.5 text-slate-300">→</span>
+                      <td className="px-5 py-4 text-right font-mono tabular-nums">{h.rank}</td>
+                      <td className="px-5 py-4 text-right font-mono text-[#424245] tabular-nums">
+                        {h.perf_rating}
+                      </td>
+                      <td className="px-5 py-4 text-right font-mono text-[15px]">
+                        <span className="text-[#86868B]">{h.old_rating}</span>
+                        <span className="mx-2 text-[#C7C7CC]">→</span>
                         <RatingBadge rating={h.new_rating} />
                       </td>
-                      <td className={`px-4 py-3 text-right font-mono ${d.className}`}>{d.text}</td>
+                      <td className={`px-5 py-4 text-right font-mono tabular-nums ${d.className}`}>
+                        {d.text}
+                      </td>
                     </tr>
                   )
                 })

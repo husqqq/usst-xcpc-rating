@@ -17,6 +17,7 @@ frontend/.vite/
 .env
 .env.local
 .env.*.local
+.local/
 
 # OS / Editor
 .DS_Store

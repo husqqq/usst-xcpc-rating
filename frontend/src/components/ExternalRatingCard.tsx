@@ -22,42 +22,42 @@ export function ExternalRatingCard({ platform, handle, data }: ExternalRatingCar
     : getAtCoderRatingTier(data?.current_rating ?? null)
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+    <div className="apple-card p-6 transition-all duration-200 hover:-translate-y-0.5">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</span>
+        <span className="text-sm font-semibold text-[#6E6E73]">{label}</span>
         {profileUrl && (
           <a
             href={profileUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+            className="inline-flex items-center gap-1 rounded-full bg-[#0071E3]/10 px-3 py-1 text-sm font-medium text-[#0071E3] transition-colors hover:bg-[#0071E3]/15"
           >
             {handle}
-            <ExternalLink className="h-3 w-3" />
+            <ExternalLink className="h-3.5 w-3.5" />
           </a>
         )}
       </div>
 
       {!handle ? (
-        <div className="mt-3 text-sm text-slate-400">未绑定 {label} 账号</div>
+        <div className="mt-5 text-base text-[#86868B]">暂未绑定 {label} 账号</div>
       ) : (
-        <div className="mt-2">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold" style={{ color: tier.color }}>
+        <div className="mt-3">
+          <div className="flex items-baseline gap-2.5">
+            <span className="text-4xl font-bold tracking-tight tabular-nums" style={{ color: tier.color }}>
               {data?.current_rating ?? 'Unrated'}
             </span>
-            <span className="text-xs font-medium" style={{ color: tier.color }}>
+            <span className="text-base font-medium" style={{ color: tier.color }}>
               {data?.rank_title || tier.title}
             </span>
           </div>
-          <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
+          <div className="mt-3 flex items-center justify-between text-sm text-[#6E6E73]">
             <span>最高分：{data?.max_rating ?? '-'}</span>
             {data?.synced_at && (
               <span>更新：{new Date(data.synced_at).toLocaleDateString('zh-CN')}</span>
             )}
           </div>
           {data && data.sync_status !== 'ok' && (
-            <div className="mt-1.5 text-[11px] text-amber-600">
+            <div className="mt-2 rounded-xl bg-amber-50 px-3 py-1.5 text-sm text-amber-700">
               同步状态：{data.sync_status}
               {data.last_error ? `（${data.last_error.slice(0, 60)}）` : ''}
             </div>

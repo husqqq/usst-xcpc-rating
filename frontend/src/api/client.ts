@@ -1,4 +1,5 @@
 import type {
+  AdminMember,
   CanonicalContestPayload,
   ContestDetailResponse,
   ContestImportPreviewResponse,
@@ -6,6 +7,7 @@ import type {
   ExternalRatingOut,
   LeaderboardResponse,
   SeasonOut,
+  SkippedMember,
   UserProfileResponse,
   UserSummary,
 } from '../types'
@@ -100,7 +102,11 @@ export const api = {
     request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
 
   // Admin
-  adminListUsers: () => request<UserSummary[]>('/api/admin/users'),
+  adminListUsers: () => request<AdminMember[]>('/api/admin/users'),
+  adminDeleteUser: (member: AdminMember) =>
+    request<void>(`/api/admin/users/${encodeURIComponent(member.student_id)}?expected_user_id=${member.id}`, {
+      method: 'DELETE',
+    }),
   adminCreateUser: (payload: {
     student_id: string
     display_name: string
@@ -117,7 +123,7 @@ export const api = {
   ) =>
     request<{
       created: { user: UserSummary; initial_password: string }[]
-      skipped: { student_id: string; reason: string }[]
+      skipped: SkippedMember[]
     }>('/api/admin/users/batch', {
       method: 'POST',
       body: JSON.stringify({ users }),
@@ -165,6 +171,11 @@ export const api = {
     request<ContestSummary>('/api/admin/contests', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  adminUpdateContestWeight: (contestId: number, weight: number) =>
+    request<ContestSummary>(`/api/admin/contests/${contestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ weight }),
     }),
   adminDeleteContest: (contestId: number) =>
     request<void>(`/api/admin/contests/${contestId}`, { method: 'DELETE' }),

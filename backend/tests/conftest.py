@@ -19,7 +19,11 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
+# Model imports during test collection can initialize app.database before the
+# temporary PostgreSQL instance exists. Never fall back to the project's .env.
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or "postgresql+psycopg://127.0.0.1:1/not_ready"
 os.environ["SYNC_ENABLED"] = "false"
 os.environ["ADMIN_USERNAME"] = "admin"
 os.environ["ADMIN_PASSWORD"] = "test-admin-secret"
@@ -95,10 +99,13 @@ def pg_database_url() -> str:
 
 @pytest.fixture(scope="session")
 def migrated_pg(pg_database_url: str) -> str:
-    # Ensure cached Settings picks up the ephemeral DATABASE_URL before importing app.database
     from app.config import get_settings
 
     get_settings.cache_clear()
+    from app.database import SessionLocal
+
+    # Bind the existing factory too, including references held by imported modules.
+    SessionLocal.configure(bind=create_engine(pg_database_url))
 
     backend_dir = Path(__file__).resolve().parents[1]
     alembic_cfg = Config(str(backend_dir / "alembic.ini"))
@@ -114,6 +121,8 @@ def client(migrated_pg: str) -> TestClient:
     from app.main import bootstrap_initial_data, create_app
 
     with SessionLocal() as db:
+        if db.get_bind().url != make_url(migrated_pg):
+            raise RuntimeError("Refusing to reset a database other than the selected test database")
         db.execute(
             text(
                 "TRUNCATE TABLE external_ratings, season_ratings, rating_history, "

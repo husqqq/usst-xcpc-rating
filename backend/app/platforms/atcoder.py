@@ -1,10 +1,13 @@
-"""AtCoder adapter using /users/{handle}/history/json + profile existence check.
+"""AtCoder adapter: Algorithm rating history + Kenkoooo submissions/difficulty training stats.
 
-Inspired by greenthree/USTSACMLand/supabase/functions/_shared/adapters/atcoder.ts.
+Algorithm-only filter (skipping AHC Heuristic contests) and Kenkoooo paginated submission
+cursor strategy inspired by lihaoze123/xcpc-workstation/crates/xcpc-plugin/plugins/atcoder/index.js.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import re
 import time
 from typing import Any
 from urllib.parse import quote
@@ -15,6 +18,14 @@ from app.config import get_settings
 from app.platforms.base import ExternalPlatformAdapter, PlatformRatingResult
 
 USER_AGENT = "USST-XCPC-Rating/1.0 (AtCoder rating sync)"
+CN_TZ = timezone(timedelta(hours=8))
+ATCODER_PAGE_SIZE = 500
+ATCODER_MAX_PAGES = 15  # up to 7,500 submissions
+AHC_PREFIX = re.compile(r"^ahc\d+", re.IGNORECASE)
+
+# Process-level 24h cache for Kenkoooo problem-models.json (~3MB, fetched once per day)
+_PROBLEM_MODELS_CACHE: tuple[float, dict[str, Any]] | None = None
+_PROBLEM_MODELS_TTL = 86400.0
 
 
 def atcoder_color_from_rating(rating: int | None) -> str:
@@ -37,20 +48,31 @@ def atcoder_color_from_rating(rating: int | None) -> str:
     return "Red"
 
 
+def _difficulty_bucket(raw_diff: float) -> int:
+    # Normalize negative/low AtCoder difficulties into 800..2800 buckets for unified chart
+    d = max(0, int(round(raw_diff)))
+    if d < 800:
+        return 800
+    if d >= 2800:
+        return 2800
+    return (d // 200) * 200
+
+
 class AtCoderAdapter(ExternalPlatformAdapter):
     platform_name = "atcoder"
 
     def __init__(
         self,
         client: httpx.Client | None = None,
-        min_interval_seconds: float = 1.8,
+        min_interval_seconds: float = 1.5,
     ) -> None:
         settings = get_settings()
         proxy = settings.outbound_proxy or None
         self.client = client or httpx.Client(
-            timeout=12.0,
-            headers={"User-Agent": USER_AGENT},
+            timeout=15.0,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/html, */*"},
             proxy=proxy,
+            trust_env=bool(proxy),
             follow_redirects=True,
         )
         self.min_interval_seconds = min_interval_seconds
@@ -76,6 +98,129 @@ class AtCoderAdapter(ExternalPlatformAdapter):
             return (False, f"AtCoder profile check failed (HTTP {resp.status_code})")
         return (True, None)
 
+    def _get_problem_models(self) -> dict[str, Any]:
+        global _PROBLEM_MODELS_CACHE
+        now = time.monotonic()
+        if _PROBLEM_MODELS_CACHE is not None and (now - _PROBLEM_MODELS_CACHE[0]) < _PROBLEM_MODELS_TTL:
+            return _PROBLEM_MODELS_CACHE[1]
+        try:
+            resp = self.client.get("https://kenkoooo.com/atcoder/resources/problem-models.json")
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict):
+                    _PROBLEM_MODELS_CACHE = (now, data)
+                    return data
+        except Exception:
+            pass
+        return _PROBLEM_MODELS_CACHE[1] if _PROBLEM_MODELS_CACHE is not None else {}
+
+    def _fetch_training_stats(self, handle: str) -> dict[str, Any] | None:
+        """Fetch paginated submissions from Kenkoooo AtCoder Problems API."""
+        try:
+            from_second = 0
+            seen_ids: set[str] = set()
+            collected: list[dict[str, Any]] = []
+
+            for _ in range(ATCODER_MAX_PAGES):
+                self._throttle()
+                url = (
+                    f"https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions"
+                    f"?user={quote(handle, safe='')}&from_second={from_second}"
+                )
+                resp = self.client.get(url)
+                if resp.status_code != 200:
+                    break
+                rows = resp.json()
+                if not isinstance(rows, list) or not rows:
+                    break
+
+                new_count = 0
+                page_max_epoch = from_second
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    sid = str(row.get("id", ""))
+                    if not sid or sid in seen_ids:
+                        continue
+                    seen_ids.add(sid)
+                    new_count += 1
+                    epoch = int(row.get("epoch_second") or 0)
+                    if epoch > page_max_epoch:
+                        page_max_epoch = epoch
+                    collected.append(row)
+
+                if len(rows) < ATCODER_PAGE_SIZE or new_count == 0:
+                    break
+                # Advance to page_max_epoch (same-second overlap deduped via seen_ids)
+                from_second = page_max_epoch
+
+            models = self._get_problem_models() if collected else {}
+
+            now_cn = datetime.now(CN_TZ)
+            cutoff_epoch = int((now_cn - timedelta(days=375)).timestamp())
+            cut_7d = int((now_cn - timedelta(days=7)).timestamp())
+            cut_30d = int((now_cn - timedelta(days=30)).timestamp())
+
+            total_submissions = 0
+            ac_submissions = 0
+            daily_sub: dict[str, int] = {}
+            daily_ac_problems: dict[str, set[str]] = {}
+            daily_max_diff: dict[str, int] = {}
+            solved_first_ac: dict[str, int] = {}
+
+            for row in collected:
+                total_submissions += 1
+                epoch = int(row.get("epoch_second") or 0)
+                pid = str(row.get("problem_id") or "")
+                result = str(row.get("result") or "")
+
+                date_str: str | None = None
+                if epoch > 0 and epoch >= cutoff_epoch:
+                    date_str = datetime.fromtimestamp(epoch, tz=CN_TZ).strftime("%Y-%m-%d")
+                    daily_sub[date_str] = daily_sub.get(date_str, 0) + 1
+
+                if result == "AC" and pid:
+                    ac_submissions += 1
+                    if date_str is not None:
+                        daily_ac_problems.setdefault(date_str, set()).add(pid)
+                        pmodel = models.get(pid)
+                        if isinstance(pmodel, dict) and isinstance(pmodel.get("difficulty"), (int, float)):
+                            pdiff = max(0, int(round(float(pmodel["difficulty"]))))
+                            prev_d = daily_max_diff.get(date_str)
+                            if prev_d is None or pdiff > prev_d:
+                                daily_max_diff[date_str] = pdiff
+                    prev = solved_first_ac.get(pid)
+                    if prev is None or (epoch > 0 and epoch < prev):
+                        solved_first_ac[pid] = epoch
+
+            solved_7d = 0
+            solved_30d = 0
+            diff_count: dict[str, int] = {}
+            for pid, first_ac in solved_first_ac.items():
+                if first_ac >= cut_7d:
+                    solved_7d += 1
+                if first_ac >= cut_30d:
+                    solved_30d += 1
+                pmodel = models.get(pid)
+                if isinstance(pmodel, dict) and isinstance(pmodel.get("difficulty"), (int, float)):
+                    b = str(_difficulty_bucket(float(pmodel["difficulty"])))
+                    diff_count[b] = diff_count.get(b, 0) + 1
+
+            return {
+                "total_solved": len(solved_first_ac),
+                "total_submissions": total_submissions,
+                "ac_submissions": ac_submissions,
+                "solved_7d": solved_7d,
+                "solved_30d": solved_30d,
+                "daily_ac": {d: len(pset) for d, pset in daily_ac_problems.items()},
+                "daily_sub": daily_sub,
+                "daily_max_diff": daily_max_diff,
+                "tags": {},
+                "difficulties": diff_count,
+            }
+        except Exception:
+            return None
+
     def fetch_one(self, handle: str, include_history: bool = True) -> PlatformRatingResult:
         try:
             self._throttle()
@@ -90,7 +235,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                     platform="atcoder",
                     handle=handle,
                     status="rate_limited",
-                    error=f"AtCoder rate-limited or Cloudflare challenged (HTTP {resp.status_code})",
+                    error=f"AtCoder rate-limited or blocked (HTTP {resp.status_code})",
                 )
             resp.raise_for_status()
             payload = resp.json()
@@ -102,21 +247,30 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                     error="AtCoder history response is not a JSON list",
                 )
 
+            # Algorithm rating only: skip Heuristic contests (ContestType == 1 or ahc* screen name)
             rated_entries: list[dict[str, Any]] = []
             for entry in payload:
                 if not isinstance(entry, dict):
                     continue
+                if entry.get("ContestType") == 1:
+                    continue
+                screen = str(entry.get("ContestScreenName") or "")
+                if AHC_PREFIX.match(screen):
+                    continue
                 if entry.get("IsRated") is True and isinstance(entry.get("NewRating"), (int, float)):
                     rated_entries.append(entry)
 
-            if not rated_entries:
-                # Distinguish real Unrated account from nonexistent handle
+            if not payload:
                 exists, err = self._verify_profile_exists(handle)
                 if not exists:
                     status = "not_found" if err and "not found" in err.lower() else "error"
                     return PlatformRatingResult(
                         platform="atcoder", handle=handle, status=status, error=err
                     )
+
+            stats = self._fetch_training_stats(handle) if include_history else None
+
+            if not rated_entries:
                 return PlatformRatingResult(
                     platform="atcoder",
                     handle=handle,
@@ -126,6 +280,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                     max_rating=None,
                     rank_title="Unrated",
                     history=[] if include_history else None,
+                    stats=stats,
                 )
 
             rated_entries.sort(key=lambda e: str(e.get("EndTime") or ""))
@@ -155,6 +310,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                 max_rating=mx,
                 rank_title=atcoder_color_from_rating(cur),
                 history=history,
+                stats=stats,
             )
         except Exception as exc:
             return PlatformRatingResult(

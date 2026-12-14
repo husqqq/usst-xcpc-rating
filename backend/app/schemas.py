@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -72,9 +73,44 @@ class ExternalRatingOut(BaseModel):
     max_rating: int | None
     rank_title: str | None
     history_json: list[dict[str, Any]] | None = None
+    stats_json: dict[str, Any] | None = None
     sync_status: str
     last_error: str | None
     synced_at: datetime | None
+
+
+class HeatmapCellOut(BaseModel):
+    date: str  # YYYY-MM-DD (Asia/Shanghai)
+    ac: int
+    submissions: int
+    max_diff: int | None = None
+
+
+class TagStatOut(BaseModel):
+    tag: str
+    count: int
+
+
+class DifficultyStatOut(BaseModel):
+    bucket: int  # e.g. 800, 1000, 1200, ...
+    label: str
+    count: int
+
+
+class TrainingSummaryOut(BaseModel):
+    total_solved: int = 0
+    cf_solved: int = 0
+    atcoder_solved: int = 0
+    solved_7d: int = 0
+    solved_30d: int = 0
+    total_submissions: int = 0
+    ac_submissions: int = 0
+    active_days_365: int = 0
+    current_streak: int = 0
+    max_streak: int = 0
+    heatmap: list[HeatmapCellOut] = Field(default_factory=list)
+    tags: list[TagStatOut] = Field(default_factory=list)
+    difficulties: list[DifficultyStatOut] = Field(default_factory=list)
 
 
 class BindHandlesRequest(BaseModel):
@@ -119,6 +155,7 @@ class ContestSummary(BaseModel):
     title: str
     contest_time: datetime
     source_type: str
+    scoring_mode: str = "icpc"
     weight: float
     is_rated: bool
     participants_count: int = 0
@@ -132,6 +169,8 @@ class ContestStandingRow(BaseModel):
     is_active: bool
     solved: int
     penalty: int
+    score: float | None = None
+    award: str | None = None
     is_rated: bool
     old_rating: int | None = None
     new_rating: int | None = None
@@ -165,15 +204,38 @@ class UserProfileResponse(BaseModel):
     contests_count: int
     history: list[ProfileRatingPoint]
     external_ratings: list[ExternalRatingOut]
+    training_summary: TrainingSummaryOut
 
 
 # --- Admin User Management ---
+def valid_student_id(value: str) -> bool:
+    return re.fullmatch(r"[0-9]{10}", value) is not None
+
+
+class AdminMemberOut(UserSummary):
+    student_id: str
+    participation_count: int = Field(description="所有赛季的参赛场次，含打星和不计分比赛")
+
+
 class AdminCreateUserRequest(BaseModel):
-    student_id: str = Field(..., min_length=1, max_length=64, description="学号（全局唯一）")
-    display_name: str = Field(..., min_length=1, max_length=128)
+    student_id: str = Field(description="10 位数字学号，保留前导零")
+    display_name: str = Field(max_length=128)
     grade: str | None = Field(default=None, max_length=32)
     password: str | None = Field(default=None, min_length=6, max_length=128)
     is_active: bool = True
+
+    @field_validator("student_id", "display_name")
+    @classmethod
+    def trim_identity(cls, value: str) -> str:
+        return value.strip()
+
+    def creation_error(self) -> str | None:
+        # Check per row so one malformed ID does not reject an entire batch.
+        if not valid_student_id(self.student_id):
+            return "学号必须为 10 位数字"
+        if not self.display_name:
+            return "姓名不能为空"
+        return None
 
 
 class AdminCreatedUserOut(BaseModel):
@@ -185,9 +247,15 @@ class AdminBatchCreateUsersRequest(BaseModel):
     users: list[AdminCreateUserRequest] = Field(..., min_length=1, max_length=500)
 
 
+class AdminSkippedUser(BaseModel):
+    row: int
+    student_id: str
+    reason: str
+
+
 class AdminBatchCreateUsersResponse(BaseModel):
     created: list[AdminCreatedUserOut]
-    skipped: list[dict[str, str]]
+    skipped: list[AdminSkippedUser]
 
 
 class AdminUpdateUserRequest(BaseModel):
@@ -216,6 +284,8 @@ class CanonicalStandingItem(BaseModel):
     rank: int | None = Field(default=None, ge=1)
     solved: int = Field(default=0, ge=0)
     penalty: int = Field(default=0, ge=0)
+    score: float | None = Field(default=None, ge=0)
+    award: str | None = Field(default=None, max_length=64)
     is_rated: bool = True
 
 
@@ -225,6 +295,7 @@ class CanonicalContestPayload(BaseModel):
     title: str = Field(..., min_length=1, max_length=256)
     contest_time: datetime
     source: str = Field(default="canonical_json", max_length=32)
+    scoring_mode: str = Field(default="icpc", pattern=r"^(icpc|ioi|award)$")
     weight: float = Field(default=1.0, ge=0.1, le=5.0)
     is_rated: bool = True
     season_id: int | None = None
@@ -240,6 +311,8 @@ class PreviewStandingRow(BaseModel):
     rank: int
     solved: int
     penalty: int
+    score: float | None = None
+    award: str | None = None
     is_rated: bool
 
 

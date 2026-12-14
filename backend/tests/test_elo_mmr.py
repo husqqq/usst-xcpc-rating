@@ -98,3 +98,48 @@ def test_multi_contest_replay_is_deterministic_and_robust() -> None:
     c1_u1 = [c for c in r1 if c.contest_id == 1 and c.user_id == 1][0]
     assert c2_by_uid[1].new_rating > c1_u1.new_rating
     assert c2_by_uid[1].sig_after < c1_u1.sig_after
+
+
+def test_award_censored_tier_never_penalizes_top_player_in_large_tie() -> None:
+    """In an award-only contest (e.g. 蓝桥杯 where top 10 all get 省一), the #1 veteran
+    must NEVER lose rating just because within-tier ordering is unobserved!"""
+    algo = EloMMRAlgorithm(initial_rating=1400)
+
+    # First build a strong gap via 3 normal ICPC contests so user 1 is far above the pack (~1950+)
+    setup_contests = [
+        ContestReplayInput(
+            contest_id=cid,
+            timestamp_seconds=1_700_000_000 + cid * 86400,
+            weight=1.0,
+            scoring_mode="icpc",
+            standings=[ContestStandingInput(user_id=uid, rank=uid) for uid in range(1, 21)],
+        )
+        for cid in range(1, 4)
+    ]
+
+    # Now hold a Lanqiao award-only contest: users 1..10 all get 省一 (rank 1),
+    # users 11..15 get 省二 (rank 2), users 16..20 get 未获奖 (rank 3).
+    award_contest = ContestReplayInput(
+        contest_id=4,
+        timestamp_seconds=1_700_500_000,
+        weight=0.8,
+        scoring_mode="award",
+        standings=(
+            [ContestStandingInput(user_id=uid, rank=1) for uid in range(1, 11)]
+            + [ContestStandingInput(user_id=uid, rank=2) for uid in range(11, 16)]
+            + [ContestStandingInput(user_id=uid, rank=3) for uid in range(16, 21)]
+        ),
+    )
+
+    changes = algo.replay_season([*setup_contests, award_contest])
+    c4 = {c.user_id: c for c in changes if c.contest_id == 4}
+
+    # #1 veteran (highest rating) getting 省一 MUST NOT lose rating!
+    assert c4[1].old_rating > 1800
+    assert c4[1].delta >= 0
+    # Lower-rated player who also got 省一 gains strictly more than #1
+    assert c4[10].delta > c4[1].delta
+    # Everyone in the bottom tier (未获奖) has delta <= 0
+    for uid in range(16, 21):
+        assert c4[uid].delta <= 0
+
