@@ -302,7 +302,7 @@ export function AdminPage() {
   }
 
   const inputCls =
-    'h-11 w-full rounded-2xl border border-black/12 bg-[#FAFAFC] px-4 text-[15px] text-[#1D1D1F] focus:border-[#0071E3] focus:bg-white focus:outline-none'
+    'h-11 w-full rounded-2xl border border-black/12 bg-[#FAFAFC] px-4 text-base text-[#1D1D1F] focus:border-[#0071E3] focus:bg-white focus:outline-none'
 
   const handleFormatChange = (fmt: ImportFormatType) => {
     setImportFormat(fmt)
@@ -325,7 +325,7 @@ export function AdminPage() {
         <button
           onClick={handleBatchSync}
           disabled={busy}
-          className="inline-flex h-11 items-center gap-2 rounded-full border border-black/10 bg-white px-5 text-[15px] font-medium text-[#1D1D1F] shadow-xs transition-colors hover:bg-black/[0.03] disabled:opacity-50"
+          className="inline-flex h-11 items-center gap-2 rounded-full border border-black/10 bg-white px-5 text-base font-medium text-[#1D1D1F] shadow-xs transition-colors hover:bg-black/[0.03] disabled:opacity-50"
         >
           <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
           批量同步全队 CF / AtCoder
@@ -333,12 +333,12 @@ export function AdminPage() {
       </div>
 
       {notice && (
-        <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-[15px] text-emerald-800">
+        <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-base text-emerald-800">
           {notice}
         </div>
       )}
       {error && (
-        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-[15px] text-rose-700">
+        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-base text-rose-700">
           {error}
         </div>
       )}
@@ -353,7 +353,7 @@ export function AdminPage() {
           <button
             key={t.id}
             onClick={() => setTab(t.id as AdminTab)}
-            className={`flex-1 rounded-full px-1 py-2 text-[15px] font-medium whitespace-nowrap transition-all sm:flex-auto sm:px-5 ${
+            className={`flex-1 rounded-full px-1 py-2 text-base font-medium whitespace-nowrap transition-all sm:flex-auto sm:px-5 ${
               tab === t.id
                 ? 'bg-white text-[#1D1D1F] shadow-xs'
                 : 'text-[#6E6E73] hover:text-[#1D1D1F]'
@@ -468,7 +468,7 @@ export function AdminPage() {
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-[15px] font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-base font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
             >
               <Upload className="h-4 w-4" />
               解析并预览匹配结果
@@ -493,7 +493,7 @@ export function AdminPage() {
                 <button
                   onClick={handleConfirmImport}
                   disabled={busy || preview.unmatched_student_ids.length > 0}
-                  className="inline-flex h-11 items-center gap-2 rounded-full bg-emerald-600 px-6 text-[15px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                  className="inline-flex h-11 items-center gap-2 rounded-full bg-emerald-600 px-6 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
                 >
                   <CheckCircle2 className="h-4 w-4" />
                   确认入库并全量重算
@@ -512,7 +512,7 @@ export function AdminPage() {
               )}
 
               <div className="max-h-96 overflow-y-auto rounded-2xl border border-black/[0.08]">
-                <table className="min-w-full divide-y divide-black/[0.06] text-[15px]">
+                <table className="min-w-full divide-y divide-black/[0.06] text-base">
                   <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                     <tr>
                       <th className="px-4 py-3 text-center">名次/档位</th>
@@ -627,7 +627,7 @@ export function AdminPage() {
               <button
                 type="submit"
                 disabled={busy || !newSid || !!sidError || !newName.trim()}
-                className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 text-[15px] font-medium text-white hover:bg-[#0077ED] disabled:opacity-50"
+                className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 text-base font-medium text-white hover:bg-[#0077ED] disabled:opacity-50"
               >
                 <Plus className="h-4 w-4" />
                 生成账号
@@ -644,7 +644,7 @@ export function AdminPage() {
                 value={batchText}
                 onChange={(e) => setBatchText(e.target.value)}
                 placeholder={'2026010001,张三,2026级\n2026010002,李四,2026级'}
-                className="block h-[102px] w-full rounded-2xl border border-black/12 bg-[#FAFAFC] p-3.5 font-mono text-[15px] focus:border-[#0071E3] focus:bg-white focus:outline-none"
+                className="block h-[102px] w-full rounded-2xl border border-black/12 bg-[#FAFAFC] p-3.5 font-mono text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
               />
               {skippedRows.length > 0 && (
                 <div className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
@@ -660,7 +660,7 @@ export function AdminPage() {
               <button
                 onClick={handleBatchCreate}
                 disabled={busy || !validRows.length || validRows.length > 500}
-                className="h-11 rounded-full bg-[#1D1D1F] px-5 text-[15px] font-medium text-white hover:bg-black disabled:opacity-50"
+                className="h-11 rounded-full bg-[#1D1D1F] px-5 text-base font-medium text-white hover:bg-black disabled:opacity-50"
               >
                 {batch.length ? `生成 ${validRows.length} 个账号` : '批量生成并输出初始密码'}
               </button>
@@ -669,7 +669,7 @@ export function AdminPage() {
 
           {createdCredentials.length > 0 && (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
-              <div className="mb-2 text-[15px] font-semibold text-emerald-900">
+              <div className="mb-2 text-base font-semibold text-emerald-900">
                 本次新生成的账号密码（请及时复制分发给队员）：
               </div>
               <pre className="max-h-48 overflow-y-auto rounded-xl bg-white p-4 font-mono text-sm text-[#1D1D1F]">
@@ -695,7 +695,7 @@ export function AdminPage() {
         <div className="space-y-6">
           <form onSubmit={handleResetSeason} className="apple-card space-y-4 p-7">
             <h2 className="text-xl font-semibold text-[#1D1D1F]">赛季重置（开启新赛季，全员分数重回 1400）</h2>
-            <p className="text-[15px] text-[#6E6E73]">
+            <p className="text-base text-[#6E6E73]">
               旧赛季的比赛成绩、总榜与个人曲线会完整归档，可在前台下拉框随时切换回看。
             </p>
             <div className="grid gap-4 sm:grid-cols-3">
@@ -715,7 +715,7 @@ export function AdminPage() {
             </div>
             <button
               type="submit"
-              className="inline-flex h-11 items-center gap-2 rounded-full bg-amber-600 px-6 text-[15px] font-semibold text-white hover:bg-amber-700"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-amber-600 px-6 text-base font-semibold text-white hover:bg-amber-700"
             >
               <RotateCcw className="h-4 w-4" />
               执行赛季重置并启用新赛季
@@ -737,7 +737,7 @@ export function AdminPage() {
                 {seasons.map((s) => (
                   <tr key={s.id} className="hover:bg-[#F5F5F7]/70">
                     <td className="px-5 py-4 font-semibold text-[#1D1D1F]">{s.name}</td>
-                    <td className="px-5 py-4 font-mono text-[15px] text-[#6E6E73]">
+                    <td className="px-5 py-4 font-mono text-base text-[#6E6E73]">
                       {s.algorithm} / {s.initial_rating}
                     </td>
                     <td className="px-5 py-4 text-right font-mono">{s.contests_count}</td>

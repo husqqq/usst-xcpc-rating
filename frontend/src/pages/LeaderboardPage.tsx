@@ -62,7 +62,7 @@ export function LeaderboardPage() {
             <select
               value={selectedSeasonId ?? ''}
               onChange={(e) => setSelectedSeasonId(Number(e.target.value))}
-              className="h-11 rounded-2xl border border-black/[0.08] bg-white px-4 text-[15px] font-medium text-[#1D1D1F] shadow-xs transition-colors focus:border-[#0071E3] focus:outline-none"
+              className="h-11 rounded-2xl border border-black/[0.08] bg-white px-4 text-base font-medium text-[#1D1D1F] shadow-xs transition-colors focus:border-[#0071E3] focus:outline-none"
             >
               {seasons.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -79,11 +79,11 @@ export function LeaderboardPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索学号、姓名或 CF..."
-              className="h-11 w-56 rounded-2xl border border-black/[0.08] bg-white pr-4 pl-10 text-[15px] text-[#1D1D1F] placeholder:text-[#86868B] shadow-xs focus:border-[#0071E3] focus:outline-none sm:w-64"
+              className="h-11 w-56 rounded-2xl border border-black/[0.08] bg-white pr-4 pl-10 text-base text-[#1D1D1F] placeholder:text-[#86868B] shadow-xs focus:border-[#0071E3] focus:outline-none sm:w-64"
             />
           </div>
 
-          <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-2xl border border-black/[0.08] bg-white px-4 text-[15px] font-medium text-[#424245] shadow-xs transition-colors hover:bg-black/[0.02]">
+          <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-2xl border border-black/[0.08] bg-white px-4 text-base font-medium text-[#424245] shadow-xs transition-colors hover:bg-black/[0.02]">
             <input
               type="checkbox"
               checked={onlyPlayed}
@@ -153,29 +153,29 @@ export function LeaderboardPage() {
                         <td className="px-5 py-4 text-center font-mono text-base font-medium text-[#6E6E73] tabular-nums">
                           {row.rank}
                         </td>
-                        <td className="px-5 py-4 font-mono text-[15px] text-[#6E6E73] tabular-nums">
+                        <td className="px-5 py-4 font-mono text-base text-[#6E6E73] tabular-nums">
                           {row.student_id}
                         </td>
                         <td className="px-5 py-4">
                           <Link
                             to={`/u/${encodeURIComponent(row.student_id)}?season=${data.season.id}`}
-                            className="text-[17px] font-semibold transition-opacity hover:underline hover:opacity-80"
+                            className="text-lg font-semibold transition-opacity hover:underline hover:opacity-80"
                             style={{ color: tier.color }}
                           >
                             {row.display_name}
                           </Link>
                         </td>
-                        <td className="px-5 py-4 text-[15px] text-[#6E6E73]">{row.grade || '-'}</td>
+                        <td className="px-5 py-4 text-base text-[#6E6E73]">{row.grade || '-'}</td>
                         <td className="px-5 py-4 text-right">
                           <RatingBadge rating={row.current_rating} showTitle />
                         </td>
-                        <td className={`px-5 py-4 text-right font-mono text-[15px] tabular-nums ${deltaFmt.className}`}>
+                        <td className={`px-5 py-4 text-right font-mono text-base tabular-nums ${deltaFmt.className}`}>
                           {deltaFmt.text}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-[15px] text-[#424245] tabular-nums">
+                        <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
                           {row.max_rating}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-[15px] text-[#424245] tabular-nums">
+                        <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
                           {row.contests_count}
                         </td>
                         <td className="px-5 py-4 text-right">

@@ -14,7 +14,7 @@ export function RatingBadge({
   size = 'md',
 }: RatingBadgeProps) {
   const tier = platform === 'atcoder' ? getAtCoderRatingTier(rating) : getCfRatingTier(rating)
-  const sizeCls = size === 'lg' ? 'px-3.5 py-1 text-base' : 'px-3 py-1 text-[15px]'
+  const sizeCls = size === 'lg' ? 'px-3.5 py-1 text-lg' : 'px-3 py-1 text-base'
 
   return (
     <span
@@ -22,7 +22,7 @@ export function RatingBadge({
     >
       <span style={{ color: tier.color }}>{rating ?? 'Unrated'}</span>
       {showTitle && (
-        <span className="text-[13px] font-medium opacity-85" style={{ color: tier.color }}>
+        <span className="text-sm font-medium opacity-85" style={{ color: tier.color }}>
           {tier.title}
         </span>
       )}

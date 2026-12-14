@@ -8,7 +8,7 @@ export function Navbar() {
   const navigate = useNavigate()
 
   const navLinkClass = (path: string) =>
-    `flex items-center gap-1.5 rounded-full px-2 py-2 text-[15px] font-medium whitespace-nowrap transition-all duration-200 max-[380px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
+    `flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap transition-all duration-200 max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
       location.pathname === path
         ? 'bg-[#1D1D1F] text-white shadow-xs'
         : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
@@ -21,13 +21,13 @@ export function Navbar() {
 
   return (
     <header className="apple-glass-nav sticky top-0 z-30 border-b border-black/[0.06]">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-2 sm:px-8 lg:h-16 lg:py-0">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-2.5 sm:px-8 lg:h-[68px] lg:py-0">
         <div className="contents lg:flex lg:items-center lg:gap-8">
           <Link to="/" className="flex items-center gap-2.5 text-[#1D1D1F] transition-opacity hover:opacity-80">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#0071E3] to-[#2997FF] text-white shadow-sm">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#0071E3] to-[#2997FF] text-white shadow-sm">
               <Trophy className="h-5 w-5" />
             </div>
-            <span className="text-lg font-semibold tracking-tight">USST XCPC</span>
+            <span className="text-xl font-semibold tracking-tight">USST XCPC</span>
           </Link>
 
           <nav className="order-last flex w-full items-center justify-center gap-1.5 lg:order-none lg:w-auto">
@@ -54,7 +54,7 @@ export function Navbar() {
               {user.student_id && (
                 <Link
                   to={`/u/${encodeURIComponent(user.student_id)}`}
-                  className="hidden items-center gap-2 rounded-full bg-black/[0.04] px-3.5 py-1.5 text-[15px] font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
+                  className="hidden items-center gap-2 rounded-full bg-black/[0.04] px-3.5 py-1.5 text-base font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
                 >
                   <UserIcon className="h-4 w-4 text-[#6E6E73]" />
                   <span>{user.display_name}</span>
@@ -69,7 +69,7 @@ export function Navbar() {
               <Link
                 to="/settings"
                 aria-label="设置"
-                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[15px] font-medium text-[#424245] transition-colors hover:bg-black/[0.05] hover:text-[#1D1D1F]"
+                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-base font-medium text-[#424245] transition-colors hover:bg-black/[0.05] hover:text-[#1D1D1F]"
               >
                 <Settings className="h-4 w-4" />
                 <span className="hidden sm:inline">设置</span>
@@ -77,7 +77,7 @@ export function Navbar() {
               <button
                 onClick={handleLogout}
                 aria-label="退出"
-                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[15px] font-medium text-[#424245] transition-colors hover:bg-rose-50 hover:text-rose-600"
+                className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-base font-medium text-[#424245] transition-colors hover:bg-rose-50 hover:text-rose-600"
               >
                 <LogOut className="h-4 w-4" />
                 <span className="hidden sm:inline">退出</span>
@@ -86,7 +86,7 @@ export function Navbar() {
           ) : (
             <Link
               to="/login"
-              className="flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2 text-[15px] font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
+              className="flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2 text-base font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
             >
               <LogIn className="h-4 w-4" />
               登录

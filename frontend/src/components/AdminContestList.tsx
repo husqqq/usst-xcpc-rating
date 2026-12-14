@@ -78,14 +78,14 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
           value={season?.id ?? ''}
           disabled={busy || saving}
           onChange={(e) => setSeasonId(Number(e.target.value))}
-          className="h-11 min-w-0 rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-[15px] focus:border-[#0071E3] focus:outline-none sm:max-w-[50%]"
+          className="h-11 min-w-0 rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-base focus:border-[#0071E3] focus:outline-none sm:max-w-[50%]"
         >
           {seasons.map((s) => (
             <option key={s.id} value={s.id}>{s.name}（{s.is_current ? '当前' : '已归档'}）</option>
           ))}
         </select>
       </div>
-      {notice && <p role="status" className="bg-emerald-50 px-6 py-3 text-[15px] text-emerald-800">{notice}</p>}
+      {notice && <p role="status" className="bg-emerald-50 px-6 py-3 text-base text-emerald-800">{notice}</p>}
       {loadError ? (
         <p role="alert" className="p-6 text-rose-700">{loadError}</p>
       ) : loading || !contests.length ? (
@@ -95,7 +95,7 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
           {contests.map((c) => (
             <li key={c.id} className="flex flex-col gap-3 px-5 py-4 hover:bg-[#FAFAFC] md:flex-row md:items-center md:gap-6 md:px-6">
               <div className="min-w-0 flex-1">
-                <Link to={`/contests/${encodeURIComponent(c.slug)}`} className="font-semibold break-words hover:text-[#0071E3]">
+                <Link to={`/contests/${encodeURIComponent(c.slug)}`} className="text-lg font-semibold break-words hover:text-[#0071E3]">
                   {c.title}
                 </Link>
                 <p className="mt-1 text-sm text-[#6E6E73]">
@@ -103,20 +103,20 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
                   {' · '}{c.participants_count} 人{!c.is_rated && ' · 不计分'}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-medium">
-                <span className="mr-auto text-[#6E6E73] md:mr-3">权重 <strong className="text-base text-[#1D1D1F] tabular-nums">{c.weight}</strong></span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base font-medium">
+                <span className="mr-auto text-[#6E6E73] md:mr-3">权重 <strong className="text-lg text-[#1D1D1F] tabular-nums">{c.weight}</strong></span>
                 <button
                   disabled={busy || saving}
                   onClick={() => edit(c)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#0071E3]/[0.08] px-3 text-[#0071E3] hover:bg-[#0071E3]/15 disabled:opacity-50"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#0071E3]/[0.08] px-3.5 text-[#0071E3] hover:bg-[#0071E3]/15 disabled:opacity-50"
                 >
-                  <Pencil size={15} />修改权重
+                  <Pencil size={16} />修改权重
                 </button>
                 {season?.is_current && (
                   <button
                     disabled={busy || saving}
                     onClick={() => onDelete(c)}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full text-rose-600 hover:bg-rose-50 disabled:opacity-50 sm:px-3"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full text-rose-600 hover:bg-rose-50 disabled:opacity-50 sm:px-3.5"
                   >
                     <Trash2 size={16} />删除并重算
                   </button>
@@ -141,7 +141,7 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
               <p className="mt-1 text-sm text-[#6E6E73]">{season?.name} · 当前权重 {editing.weight}</p>
             </div>
             <div>
-              <label className="text-[15px] font-medium" htmlFor="weight-value">新权重（0.1 至 5）</label>
+              <label className="text-base font-medium" htmlFor="weight-value">新权重（0.1 至 5）</label>
               <input
                 id="weight-value" type="number" inputMode="decimal" min="0.1" max="5" step="any"
                 required disabled={saving} value={draft} onFocus={(e) => e.target.select()}
@@ -151,12 +151,12 @@ export function AdminContestList({ seasons, busy, onDelete }: Props) {
               />
               {!valid && <p role="alert" className="mt-2 text-sm text-rose-700">请输入 0.1 到 5 之间的数值。</p>}
             </div>
-            <p className="text-[15px] leading-relaxed text-[#6E6E73]">
+            <p className="text-base leading-relaxed text-[#6E6E73]">
               {editing.is_rated
                 ? '保存后将重算该赛季的 Rating，本场及后续比赛的分数可能变化。原始成绩和名次保持不变。'
                 : '本场不计分。保存后会重算该赛季，本场仍不参与 Rating 计算。'}
             </p>
-            {saveError && <p role="alert" className="text-[15px] text-rose-700">{saveError}</p>}
+            {saveError && <p role="alert" className="text-base text-rose-700">{saveError}</p>}
             <div className="flex justify-end gap-3">
               <button type="button" disabled={saving} onClick={() => dialog.current?.close()} className="h-11 rounded-full bg-[#F5F5F7] px-5">取消</button>
               <button

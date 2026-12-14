@@ -248,7 +248,7 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
               key={t.id}
               type="button"
               onClick={() => onSelectFormat(t.id)}
-              className={`rounded-full px-4 py-1.5 text-[15px] font-medium transition-colors ${
+              className={`rounded-full px-4 py-1.5 text-base font-medium transition-colors ${
                 activeFormat === t.id
                   ? 'bg-[#1D1D1F] text-white'
                   : 'bg-[#F5F5F7] text-[#424245] hover:bg-black/[0.08]'
@@ -274,18 +274,18 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
       <div className="p-7">
         {viewMode === 'human' ? (
           <div className="space-y-6 text-base leading-relaxed text-[#1D1D1F]">
-            <p className="text-[15px] text-[#424245]">
+            <p className="text-base text-[#424245]">
               新账号的学号必须是 10 位数字。请将学号列设为文本，保留开头的 0。已有账号按花名册原样填写。
             </p>
             {activeFormat === 'excel' && (
               <>
                 <div>
                   <h3 className="text-lg font-semibold">一、ICPC 赛制表格规范（`.xlsx` / `.csv`）</h3>
-                  <p className="mt-1.5 text-[15px] text-[#424245]">
+                  <p className="mt-1.5 text-base text-[#424245]">
                     只保留第一张工作表，首行为表头，支持中英文表头别名自动识别：
                   </p>
                   <div className="mt-3 overflow-x-auto rounded-2xl border border-black/[0.08]">
-                    <table className="min-w-full divide-y divide-black/[0.06] text-[15px]">
+                    <table className="min-w-full divide-y divide-black/[0.06] text-base">
                       <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                         <tr>
                           <th className="px-4 py-3 text-left">字段</th>
@@ -323,7 +323,7 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
                     </table>
                   </div>
                 </div>
-                <div className="rounded-2xl bg-[#F5F5F7] p-5 text-[15px] text-[#424245] space-y-1.5">
+                <div className="rounded-2xl bg-[#F5F5F7] p-5 text-base text-[#424245] space-y-1.5">
                   <div className="font-semibold text-[#1D1D1F]">避坑提示</div>
                   <p>学号列建议设为「文本」防止科学计数法；系统自动按（过题数降序、罚时升序）生成并列排名，并自动过滤末尾“合计/平均”行。</p>
                 </div>
@@ -334,11 +334,11 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
               <>
                 <div>
                   <h3 className="text-lg font-semibold">一、IOI 赛制榜单规范（天梯赛 / CSP / Hydro IOI / 洛谷等）</h3>
-                  <p className="mt-1.5 text-[15px] text-[#424245]">
+                  <p className="mt-1.5 text-base text-[#424245]">
                     适用于按**部分分总分**排名的比赛，支持整数或小数总分，自动按 <code>(总分降序, 耗时升序)</code> 生成并列排名并走 Elo-MMR 结算：
                   </p>
                   <div className="mt-3 overflow-x-auto rounded-2xl border border-black/[0.08]">
-                    <table className="min-w-full divide-y divide-black/[0.06] text-[15px]">
+                    <table className="min-w-full divide-y divide-black/[0.06] text-base">
                       <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                         <tr>
                           <th className="px-4 py-3 text-left">字段</th>
@@ -383,11 +383,11 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
               <>
                 <div className="space-y-3">
                   <h3 className="text-lg font-semibold">一、按比赛奖项导入（仅知获奖等级时的 Elo-MMR 结算）</h3>
-                  <p className="text-[15px] text-[#424245]">
+                  <p className="text-base text-[#424245]">
                     适用于蓝桥杯、省赛、天梯赛等只公布获奖等级、没有精确个人名次的比赛。系统采用**截断分档模型（Ordered-Threshold Elo-MMR）**：同档内部顺序视为“未知”而非强行算平局——最高奖项（如前十全获 <code>省一</code>）只施加单侧下界约束，**队内高分大佬拿最高奖项绝不会掉分**（微涨确认），低分黑马大幅加分；中间档位按区间上下界结算；最低档位单侧上界结算。
                   </p>
                   <div className="overflow-x-auto rounded-2xl border border-black/[0.08]">
-                    <table className="min-w-full divide-y divide-black/[0.06] text-[15px]">
+                    <table className="min-w-full divide-y divide-black/[0.06] text-base">
                       <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                         <tr>
                           <th className="px-4 py-3 text-left">支持的奖项体系</th>
@@ -417,7 +417,7 @@ export function ImportHelpGuide({ activeFormat, onSelectFormat, users }: ImportH
                     </table>
                   </div>
                 </div>
-                <div className="rounded-2xl bg-[#F5F5F7] p-5 text-[15px] text-[#424245] space-y-1.5">
+                <div className="rounded-2xl bg-[#F5F5F7] p-5 text-base text-[#424245] space-y-1.5">
                   <div className="font-semibold text-[#1D1D1F]">建议与注意事项</div>
                   <ul className="list-disc pl-5 space-y-1">
                     <li><b>权重建议</b>：按奖项分档的信息粒度较粗，已自动将默认权重调为 <b>0.8</b>（你也可以按赛事重要程度手动改成 0.6 ~ 1.2）。</li>
@@ -451,7 +451,7 @@ curl -fsS -u "\${DJ_USER}:\${DJ_PASS}" "\${DJ_URL}/api/v4/contests/\${CID}/group
               <>
                 <div className="space-y-3">
                   <h3 className="text-lg font-semibold">一、唯一标准格式（Canonical Contest JSON v1）</h3>
-                  <p className="text-[15px] text-[#424245]">
+                  <p className="text-base text-[#424245]">
                     通过 <code>scoring_mode</code>（<code>icpc</code> / <code>ioi</code> / <code>award</code>）统一承载所有赛制，后台所有导入器最终都会转成该格式入库留档：
                   </p>
                   <pre className="overflow-x-auto rounded-2xl bg-[#1D1D1F] p-4 font-mono text-sm leading-relaxed text-[#F5F5F7]">{`{

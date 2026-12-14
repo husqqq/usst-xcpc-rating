@@ -51,7 +51,7 @@ export function ContestDetailPage() {
       <div>
         <Link
           to="/contests"
-          className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#0071E3] hover:underline"
+          className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
         >
           <ArrowLeft className="h-4 w-4" />
           返回比赛列表
@@ -112,13 +112,13 @@ export function ContestDetailPage() {
                     <td className="px-5 py-4 text-center font-mono font-medium text-[#424245] tabular-nums">
                       {row.is_rated ? row.rank : '*'}
                     </td>
-                    <td className="px-5 py-4 font-mono text-[15px] text-[#6E6E73] tabular-nums">
+                    <td className="px-5 py-4 font-mono text-base text-[#6E6E73] tabular-nums">
                       {row.student_id}
                     </td>
                     <td className="px-5 py-4">
                       <Link
                         to={`/u/${encodeURIComponent(row.student_id)}?season=${data.contest.season_id}`}
-                        className="text-[17px] font-semibold hover:underline"
+                        className="text-lg font-semibold hover:underline"
                         style={{ color: tier.color }}
                       >
                         {row.display_name}
@@ -147,7 +147,7 @@ export function ContestDetailPage() {
                         <td className="px-5 py-4 text-right font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
                           {row.score ?? row.solved}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-[15px] text-[#6E6E73] tabular-nums">
+                        <td className="px-5 py-4 text-right font-mono text-base text-[#6E6E73] tabular-nums">
                           {row.penalty > 0 ? row.penalty : '-'}
                         </td>
                       </>
@@ -156,17 +156,17 @@ export function ContestDetailPage() {
                         <td className="px-5 py-4 text-right font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
                           {row.solved}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-[15px] text-[#6E6E73] tabular-nums">
+                        <td className="px-5 py-4 text-right font-mono text-base text-[#6E6E73] tabular-nums">
                           {row.penalty}
                         </td>
                       </>
                     )}
-                    <td className="px-5 py-4 text-right font-mono text-[15px] text-[#424245] tabular-nums">
+                    <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
                       {row.perf_rating !== null ? row.perf_rating : '-'}
                     </td>
                     <td className="px-5 py-4 text-right">
                       {row.new_rating !== null ? (
-                        <span className="inline-flex items-center gap-2 font-mono text-[15px]">
+                        <span className="inline-flex items-center gap-2 font-mono text-base">
                           <span className="text-[#86868B]">{row.old_rating}</span>
                           <span className="text-[#C7C7CC]">→</span>
                           <RatingBadge rating={row.new_rating} />

@@ -38,20 +38,20 @@ export function LoginPage() {
         <h1 className="text-2xl font-semibold tracking-tight text-[#1D1D1F] sm:text-3xl">
           登录 USST XCPC Rating
         </h1>
-        <p className="mt-2 text-[15px] text-[#6E6E73]">
+        <p className="mt-2 text-base text-[#6E6E73]">
           本系统不开放自助注册，请使用管理员下发的学号与密码登录
         </p>
       </div>
 
       {error && (
-        <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
+        <div className="mb-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-base text-rose-700">
           {error}
         </div>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-5">
         <div>
-          <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">学号</label>
+          <label className="mb-2 block text-base font-medium text-[#1D1D1F]">学号</label>
           <input
             type="text"
             required
@@ -62,7 +62,7 @@ export function LoginPage() {
           />
         </div>
         <div>
-          <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">密码</label>
+          <label className="mb-2 block text-base font-medium text-[#1D1D1F]">密码</label>
           <input
             type="password"
             required

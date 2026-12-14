@@ -85,7 +85,7 @@ export function SettingsPage() {
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-semibold text-[#1D1D1F]">绑定外部竞赛账号</h2>
-              <p className="mt-1 text-[15px] text-[#6E6E73]">
+              <p className="mt-1 text-base text-[#6E6E73]">
                 绑定后会在个人主页展示你的 Codeforces / AtCoder Rating
               </p>
             </div>
@@ -101,19 +101,19 @@ export function SettingsPage() {
           </div>
 
           {handleMsg && (
-            <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[15px] text-emerald-700">
+            <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-700">
               {handleMsg}
             </div>
           )}
           {handleErr && (
-            <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
+            <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-base text-rose-700">
               {handleErr}
             </div>
           )}
 
           <form onSubmit={handleSaveHandles} className="space-y-5">
             <div>
-              <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">Codeforces Handle</label>
+              <label className="mb-2 block text-base font-medium text-[#1D1D1F]">Codeforces Handle</label>
               <input
                 type="text"
                 value={cfHandle}
@@ -123,7 +123,7 @@ export function SettingsPage() {
               />
             </div>
             <div>
-              <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">AtCoder Handle</label>
+              <label className="mb-2 block text-base font-medium text-[#1D1D1F]">AtCoder Handle</label>
               <input
                 type="text"
                 value={atcoderHandle}
@@ -135,7 +135,7 @@ export function SettingsPage() {
             <button
               type="submit"
               disabled={savingHandles}
-              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-[15px] font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-base font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
               {savingHandles ? '校验并同步中...' : '保存并同步'}
@@ -147,18 +147,18 @@ export function SettingsPage() {
       <div className="apple-card p-7">
         <h2 className="mb-5 text-xl font-semibold text-[#1D1D1F]">修改登录密码</h2>
         {pwdMsg && (
-          <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-[15px] text-emerald-700">
+          <div className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-700">
             {pwdMsg}
           </div>
         )}
         {pwdErr && (
-          <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-[15px] text-rose-700">
+          <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-base text-rose-700">
             {pwdErr}
           </div>
         )}
         <form onSubmit={handleChangePwd} className="space-y-5">
           <div>
-            <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">当前密码</label>
+            <label className="mb-2 block text-base font-medium text-[#1D1D1F]">当前密码</label>
             <input
               type="password"
               required
@@ -168,7 +168,7 @@ export function SettingsPage() {
             />
           </div>
           <div>
-            <label className="mb-2 block text-[15px] font-medium text-[#1D1D1F]">新密码（至少 6 位）</label>
+            <label className="mb-2 block text-base font-medium text-[#1D1D1F]">新密码（至少 6 位）</label>
             <input
               type="password"
               required
@@ -180,7 +180,7 @@ export function SettingsPage() {
           </div>
           <button
             type="submit"
-            className="h-11 rounded-full bg-[#1D1D1F] px-6 text-[15px] font-medium text-white hover:bg-black"
+            className="h-11 rounded-full bg-[#1D1D1F] px-6 text-base font-medium text-white hover:bg-black"
           >
             更新密码
           </button>

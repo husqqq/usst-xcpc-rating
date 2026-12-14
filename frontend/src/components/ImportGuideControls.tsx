@@ -25,7 +25,7 @@ export function ImportGuideHeader({ title, mode, onChange }: HeaderProps) {
             type="button"
             aria-pressed={mode === id}
             onClick={() => onChange(id)}
-            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium sm:px-4 ${
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-base font-medium sm:px-4 ${
               mode === id ? 'bg-white text-[#0071E3] shadow-xs' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
             }`}
           >
@@ -72,7 +72,7 @@ export function CopyPromptButton({ text }: { text: string }) {
     <button
       type="button"
       onClick={async () => setResult(await copyText(text))}
-      className="inline-flex min-h-10 items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-[#0077ED]"
+      className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2 text-base font-semibold text-white shadow-xs hover:bg-[#0077ED]"
       aria-live="polite"
     >
       {result ? <Check size={16} /> : <Copy size={16} />}

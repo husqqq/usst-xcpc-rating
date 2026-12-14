@@ -26,7 +26,7 @@ export function MemberImportGuide() {
       <ImportGuideHeader title="队员导入帮助" mode={mode} onChange={setMode} />
       {mode === 'human' ? (
         <div className="grid gap-5 p-5 sm:p-6 lg:grid-cols-[1.5fr_1fr]">
-          <ol className="list-decimal space-y-2.5 pl-5 text-[15px] leading-relaxed text-[#424245] marker:font-semibold">
+          <ol className="list-decimal space-y-2.5 pl-5 text-base leading-relaxed text-[#424245] marker:font-semibold">
             <li>
               <strong>整理名单。</strong>学号和姓名必填，入学年级选填。Excel 学号列先设为文本，保留全部 10 位数字。姓名最多 128 个字符，年级最多 32 个字符。
             </li>
@@ -46,7 +46,7 @@ export function MemberImportGuide() {
             <button
               type="button"
               onClick={() => downloadTextFile('usst_members.txt', sample + '\n', 'text/plain;charset=utf-8')}
-              className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white px-4 text-[15px] font-medium text-[#0071E3] shadow-xs hover:bg-blue-50"
+              className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white px-4 text-base font-medium text-[#0071E3] shadow-xs hover:bg-blue-50"
             >
               <Download size={16} />下载示例名单（.txt）
             </button>
@@ -55,7 +55,7 @@ export function MemberImportGuide() {
       ) : (
         <div className="space-y-4 p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-[15px] text-[#424245]">把提示词和原始名单交给 AI，核对结果后，只复制代码块内的名单到批量建号框。</p>
+            <p className="text-base text-[#424245]">把提示词和原始名单交给 AI，核对结果后，只复制代码块内的名单到批量建号框。</p>
             <CopyPromptButton text={prompt} />
           </div>
           <pre className="max-h-96 overflow-auto rounded-2xl bg-[#1D1D1F] p-5 font-mono text-sm leading-relaxed whitespace-pre-wrap text-[#F5F5F7]">{prompt}</pre>

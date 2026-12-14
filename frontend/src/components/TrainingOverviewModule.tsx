@@ -191,7 +191,7 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
     <section className="space-y-6">
       <div>
         <h2 className="text-2xl font-semibold tracking-tight text-[#1D1D1F]">训练总览</h2>
-        <p className="mt-1 text-[15px] text-[#6E6E73]">汇总 Codeforces 与 AtCoder 刷题记录</p>
+        <p className="mt-1 text-base text-[#6E6E73]">汇总 Codeforces 与 AtCoder 刷题记录</p>
       </div>
 
       {!hasAnyData ? (
@@ -423,7 +423,7 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
               </div>
 
               {summary.tags.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center py-12 text-[15px] text-[#86868B]">
+                <div className="flex flex-1 items-center justify-center py-12 text-base text-[#86868B]">
                   暂无标签数据（来自 Codeforces AC 题目）
                 </div>
               ) : (
@@ -433,14 +433,14 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
                     const pct = Math.max(4, Math.round((item.count / maxTagCount) * 100))
                     return (
                       <div key={item.tag} className="space-y-1">
-                        <div className="flex items-baseline justify-between gap-2 text-[15px]">
+                        <div className="flex items-baseline justify-between gap-2 text-base">
                           <div className="truncate">
                             <span className="font-medium text-[#1D1D1F]">{primary}</span>
                             {secondary && (
                               <span className="ml-2 font-mono text-xs text-[#86868B]">{secondary}</span>
                             )}
                           </div>
-                          <span className="shrink-0 font-mono text-[15px] font-semibold text-[#1D1D1F] tabular-nums">
+                          <span className="shrink-0 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
                             {item.count}
                           </span>
                         </div>
@@ -465,7 +465,7 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
               </div>
 
               {summary.difficulties.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center py-12 text-[15px] text-[#86868B]">
+                <div className="flex flex-1 items-center justify-center py-12 text-base text-[#86868B]">
                   暂无题目难度数据
                 </div>
               ) : (
@@ -474,7 +474,7 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
                     const tier = getCfRatingTier(d.bucket)
                     const pct = Math.max(4, Math.round((d.count / maxDiffCount) * 100))
                     return (
-                      <div key={d.bucket} className="flex items-center gap-3.5 text-[15px]">
+                      <div key={d.bucket} className="flex items-center gap-3.5 text-base">
                         <span
                           className="w-16 shrink-0 text-right font-mono font-semibold tabular-nums"
                           style={{ color: tier.color }}

@@ -32,7 +32,7 @@ export function ContestsPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-3xl font-semibold tracking-tight text-[#1D1D1F] sm:text-4xl">比赛列表</h1>
-          <p className="mt-2 text-base text-[#6E6E73] sm:text-[17px]">
+          <p className="mt-2 text-base text-[#6E6E73] sm:text-lg">
             点击任意场次查看完整排名、过题罚时与 Rating 变动明细
           </p>
         </div>
@@ -40,7 +40,7 @@ export function ContestsPage() {
           <select
             value={selectedSeasonId ?? ''}
             onChange={(e) => setSelectedSeasonId(Number(e.target.value))}
-            className="h-11 rounded-2xl border border-black/[0.08] bg-white px-4 text-[15px] font-medium text-[#1D1D1F] shadow-xs focus:border-[#0071E3] focus:outline-none"
+            className="h-11 rounded-2xl border border-black/[0.08] bg-white px-4 text-base font-medium text-[#1D1D1F] shadow-xs focus:border-[#0071E3] focus:outline-none"
           >
             {seasons.map((s) => (
               <option key={s.id} value={s.id}>
@@ -88,7 +88,7 @@ export function ContestsPage() {
                     </span>
                   )}
                 </div>
-                <div className="mt-2.5 flex flex-wrap items-center gap-5 text-[15px] text-[#6E6E73]">
+                <div className="mt-2.5 flex flex-wrap items-center gap-5 text-base text-[#6E6E73]">
                   <span className="inline-flex items-center gap-1.5">
                     <Calendar className="h-4 w-4 text-[#86868B]" />
                     {new Date(c.contest_time).toLocaleString('zh-CN')}

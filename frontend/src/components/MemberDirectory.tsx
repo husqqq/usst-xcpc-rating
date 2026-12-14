@@ -10,7 +10,7 @@ interface Props {
   onDelete: (member: AdminMember) => Promise<void>
 }
 
-const field = 'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-[15px] focus:border-[#0071E3] focus:bg-white focus:outline-none'
+const field = 'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none'
 const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50'
 const emptyFilters = { query: '', grade: '', status: '', participation: '' }
 
@@ -39,13 +39,13 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
       <div className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-xl font-semibold">队员列表</h2>
-          <span className="text-[15px] tabular-nums text-[#6E6E73]" aria-live="polite">
+          <span className="text-base tabular-nums text-[#6E6E73]" aria-live="polite">
             {matches.length} / {users.length} 人
           </span>
           <button
             onClick={() => setFilters(emptyFilters)}
             disabled={!Object.values(filters).some(Boolean)}
-            className="ml-auto text-[15px] font-medium text-[#0071E3] disabled:text-[#86868B]"
+            className="ml-auto text-base font-medium text-[#0071E3] disabled:text-[#86868B]"
           >
             清空筛选
           </button>
@@ -113,16 +113,16 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
             <tr key={u.id} className="grid grid-cols-2 items-center gap-2 border-black/[0.06] p-4 hover:bg-[#FAFAFC] md:table-row">
               <td className="md:px-5 md:py-3">
                 <div className="font-semibold break-all">{u.display_name}</div>
-                <div className="font-mono text-[15px] text-[#6E6E73]">{u.student_id}</div>
+                <div className="font-mono text-base text-[#6E6E73]">{u.student_id}</div>
               </td>
-              <td className="text-right text-[15px] text-[#424245] md:px-3 md:text-left">{u.grade || '未填写'}</td>
+              <td className="text-right text-base text-[#424245] md:px-3 md:text-left">{u.grade || '未填写'}</td>
               <td className="md:px-3">
                 <span className={'rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap ' +
                   (u.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800')}>
                   {u.is_active ? '活跃' : '不活跃'}
                 </span>
               </td>
-              <td className="text-right text-[15px] whitespace-nowrap tabular-nums md:px-3 md:text-center">
+              <td className="text-right text-base whitespace-nowrap tabular-nums md:px-3 md:text-center">
                 {u.participation_count} 场
               </td>
               <td className="col-span-2 font-mono text-sm break-all text-[#6E6E73] md:hidden lg:table-cell lg:max-w-52 lg:px-3">
@@ -177,7 +177,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
           <>
             <h3 id="delete-member-title" className="text-xl font-semibold">永久删除队员账号？</h3>
             <p className="mt-4 break-all">{target.display_name} · {target.student_id}</p>
-            <p className="mt-2 text-[15px] leading-relaxed text-[#6E6E73]">
+            <p className="mt-2 text-base leading-relaxed text-[#6E6E73]">
               该账号没有参赛记录。删除后，账号和本地保存的训练数据将无法恢复，学号可重新使用。
             </p>
             <div className="mt-6 flex justify-end gap-3">

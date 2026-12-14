@@ -97,8 +97,8 @@ function PodiumCard({
       rankLabel: '第 1 名 · Champion',
       rankLabelColor: 'text-amber-700 bg-amber-100/80',
       pedestalBar: 'from-amber-400 via-yellow-400 to-amber-500',
-      nameSize: 'text-2xl sm:text-[28px]',
-      ratingSize: 'text-5xl sm:text-[54px]',
+      nameSize: 'text-2xl sm:text-3xl',
+      ratingSize: 'text-5xl sm:text-[58px]',
     },
     2: {
       wrapper: 'md:order-1 md:mt-10',
@@ -107,7 +107,7 @@ function PodiumCard({
       rankLabelColor: 'text-slate-600 bg-slate-100',
       pedestalBar: 'from-slate-300 via-slate-400 to-slate-300',
       nameSize: 'text-2xl',
-      ratingSize: 'text-4xl sm:text-[46px]',
+      ratingSize: 'text-4xl sm:text-[48px]',
     },
     3: {
       wrapper: 'md:order-3 md:mt-14',
@@ -116,7 +116,7 @@ function PodiumCard({
       rankLabelColor: 'text-orange-800 bg-orange-100/80',
       pedestalBar: 'from-orange-300 via-amber-500 to-orange-400',
       nameSize: 'text-2xl',
-      ratingSize: 'text-4xl sm:text-[46px]',
+      ratingSize: 'text-4xl sm:text-[48px]',
     },
   }[place]
 
@@ -144,7 +144,7 @@ function PodiumCard({
           {row.display_name}
         </Link>
 
-        <div className="mt-1 flex items-center gap-2 text-[15px] text-[#6E6E73]">
+        <div className="mt-1 flex items-center gap-2 text-base text-[#6E6E73]">
           <span className="font-mono">{row.student_id}</span>
           {row.grade && (
             <>
@@ -167,7 +167,7 @@ function PodiumCard({
           )}
         </div>
 
-        <div className="mt-1.5 text-[15px] font-medium" style={{ color: tier.color }}>
+        <div className="mt-1.5 text-base font-medium" style={{ color: tier.color }}>
           {tier.title}
         </div>
 
@@ -189,7 +189,7 @@ function PodiumCard({
 
         <Link
           to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
-          className="mt-5 inline-flex items-center gap-1 rounded-full bg-[#0071E3] px-5 py-2.5 text-[15px] font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
+          className="mt-5 inline-flex items-center gap-1 rounded-full bg-[#0071E3] px-5 py-2.5 text-base font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
         >
           查看主页
           <ChevronRight className="h-4 w-4" />

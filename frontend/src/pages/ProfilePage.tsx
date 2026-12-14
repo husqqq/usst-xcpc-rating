@@ -77,7 +77,7 @@ export function ProfilePage() {
           <select
             value={profile.season.id}
             onChange={(e) => setSearchParams({ season: e.target.value })}
-            className="h-11 rounded-2xl border border-black/[0.08] bg-[#F5F5F7] px-4 text-[15px] font-medium text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
+            className="h-11 rounded-2xl border border-black/[0.08] bg-[#F5F5F7] px-4 text-base font-medium text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
           >
             {seasons.map((s) => (
               <option key={s.id} value={s.id}>
@@ -158,14 +158,14 @@ export function ProfilePage() {
                           {h.contest_title}
                         </Link>
                       </td>
-                      <td className="px-5 py-4 text-[15px] text-[#6E6E73]">
+                      <td className="px-5 py-4 text-base text-[#6E6E73]">
                         {new Date(h.contest_time).toLocaleDateString('zh-CN')}
                       </td>
                       <td className="px-5 py-4 text-right font-mono tabular-nums">{h.rank}</td>
                       <td className="px-5 py-4 text-right font-mono text-[#424245] tabular-nums">
                         {h.perf_rating}
                       </td>
-                      <td className="px-5 py-4 text-right font-mono text-[15px]">
+                      <td className="px-5 py-4 text-right font-mono text-base">
                         <span className="text-[#86868B]">{h.old_rating}</span>
                         <span className="mx-2 text-[#C7C7CC]">→</span>
                         <RatingBadge rating={h.new_rating} />
