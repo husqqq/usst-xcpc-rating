@@ -530,11 +530,18 @@ export function HonorsPage() {
                 {summary.lanqiao.total}
               </span>
             </div>
-            <p className="mt-3 font-mono text-sm font-semibold text-[#424245]">
-              {summary.lanqiao.total > 0
-                ? `国赛 ${summary.lanqiao.national_total} · 省赛 ${summary.lanqiao.provincial_total}`
-                : '暂无记录'}
-            </p>
+            {summary.lanqiao.total > 0 ? (
+              <div className="mt-3 space-y-1 font-mono text-sm font-semibold text-[#424245] tabular-nums">
+                <p>
+                  国一 {summary.lanqiao.nat1} · 国二 {summary.lanqiao.nat2} · 国三 {summary.lanqiao.nat3}
+                </p>
+                <p className="text-[#6E6E73]">
+                  省一 {summary.lanqiao.prov1} · 省二 {summary.lanqiao.prov2} · 省三 {summary.lanqiao.prov3}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 font-mono text-sm font-semibold text-[#424245]">暂无记录</p>
+            )}
           </button>
         </div>
       )}
