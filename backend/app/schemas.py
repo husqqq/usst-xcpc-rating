@@ -32,6 +32,8 @@ class UserSummary(BaseModel):
     is_active: bool
     cf_handle: str | None
     atcoder_handle: str | None
+    cf_handles: list[str] = Field(default_factory=list)
+    atcoder_handles: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -64,11 +66,16 @@ class SeasonCreateRequest(BaseModel):
 
 
 # --- External Platform Ratings ---
+MAX_EXTERNAL_HANDLES_PER_PLATFORM = 5
+
+
 class ExternalRatingOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: int | None = None
     platform: str
     handle: str
+    is_primary: bool = True
     current_rating: int | None
     max_rating: int | None
     rank_title: str | None
@@ -116,6 +123,8 @@ class TrainingSummaryOut(BaseModel):
 class BindHandlesRequest(BaseModel):
     cf_handle: str | None = Field(default=None, max_length=64)
     atcoder_handle: str | None = Field(default=None, max_length=64)
+    cf_handles: list[str] | None = None
+    atcoder_handles: list[str] | None = None
     verify_online: bool = True
 
     @field_validator("cf_handle", "atcoder_handle", mode="before")
@@ -125,6 +134,40 @@ class BindHandlesRequest(BaseModel):
             return None
         s = str(v).strip()
         return s if s else None
+
+    @field_validator("cf_handles", "atcoder_handles", mode="before")
+    @classmethod
+    def normalize_handle_list(cls, v: Any) -> list[str] | None:
+        if v is None:
+            return None
+        if not isinstance(v, list):
+            raise ValueError("账号列表格式错误")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in v:
+            s = str(item or "").strip()
+            if not s:
+                continue
+            if len(s) > 64:
+                raise ValueError(f"账号名 '{s[:20]}...' 超过 64 字符限制")
+            key = s.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(s)
+        if len(cleaned) > MAX_EXTERNAL_HANDLES_PER_PLATFORM:
+            raise ValueError(f"单个平台最多关联 {MAX_EXTERNAL_HANDLES_PER_PLATFORM} 个账号")
+        return cleaned
+
+    def resolved_cf_handles(self) -> list[str]:
+        if self.cf_handles is not None:
+            return self.cf_handles
+        return [self.cf_handle] if self.cf_handle else []
+
+    def resolved_atcoder_handles(self) -> list[str]:
+        if self.atcoder_handles is not None:
+            return self.atcoder_handles
+        return [self.atcoder_handle] if self.atcoder_handle else []
 
 
 # --- Public Leaderboard & Profile ---
@@ -139,10 +182,12 @@ class LeaderboardRow(BaseModel):
     contests_count: int
     last_delta: int | None = None
     cf_handle: str | None = None
+    cf_handles: list[str] = Field(default_factory=list)
     cf_rating: int | None = None
     cf_max_rating: int | None = None
     cf_rank_title: str | None = None
     atcoder_handle: str | None = None
+    atcoder_handles: list[str] = Field(default_factory=list)
     atcoder_rating: int | None = None
     atcoder_max_rating: int | None = None
     atcoder_rank_title: str | None = None

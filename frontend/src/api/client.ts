@@ -93,7 +93,13 @@ export const api = {
     ),
 
   // Member Profile
-  bindHandles: (payload: { cf_handle: string | null; atcoder_handle: string | null; verify_online?: boolean }) =>
+  bindHandles: (payload: {
+    cf_handle?: string | null
+    atcoder_handle?: string | null
+    cf_handles?: string[]
+    atcoder_handles?: string[]
+    verify_online?: boolean
+  }) =>
     request<ExternalRatingOut[]>('/api/profile/handles', {
       method: 'PUT',
       body: JSON.stringify(payload),

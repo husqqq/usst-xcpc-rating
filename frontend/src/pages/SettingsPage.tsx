@@ -1,13 +1,144 @@
 import React, { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { RefreshCw, Save } from 'lucide-react'
+import { Plus, RefreshCw, Save, Star, X } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 
+const MAX_HANDLES = 5
+
+function mergeHandles(existing: string[], rawInput: string): string[] {
+  const parts = rawInput
+    .split(/[\s,，;；\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const next = [...existing]
+  const seen = new Set(existing.map((h) => h.toLowerCase()))
+  for (const p of parts) {
+    if (next.length >= MAX_HANDLES) break
+    const key = p.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    next.push(p)
+  }
+  return next
+}
+
+function HandleListEditor({
+  label,
+  placeholder,
+  handles,
+  draft,
+  onDraftChange,
+  onChange,
+}: {
+  label: string
+  placeholder: string
+  handles: string[]
+  draft: string
+  onDraftChange: (v: string) => void
+  onChange: (next: string[]) => void
+}) {
+  const handleAdd = () => {
+    if (!draft.trim()) return
+    const next = mergeHandles(handles, draft)
+    onChange(next)
+    onDraftChange('')
+  }
+
+  const handleRemove = (index: number) => {
+    onChange(handles.filter((_, i) => i !== index))
+  }
+
+  const handleSetPrimary = (index: number) => {
+    if (index <= 0 || index >= handles.length) return
+    const target = handles[index]
+    const rest = handles.filter((_, i) => i !== index)
+    onChange([target, ...rest])
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <label className="text-base font-medium text-[#1D1D1F]">{label}</label>
+        <span className="text-xs text-[#6E6E73]">
+          已添加 {handles.length} / {MAX_HANDLES} 个
+        </span>
+      </div>
+
+      {handles.length > 0 && (
+        <div className="space-y-2">
+          {handles.map((h, idx) => (
+            <div
+              key={`${h.toLowerCase()}-${idx}`}
+              className="flex items-center justify-between gap-2 rounded-2xl border border-black/[0.08] bg-[#FAFAFC] px-4 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="truncate font-mono text-base font-medium text-[#1D1D1F]">{h}</span>
+                {idx === 0 ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#0071E3]/10 px-2.5 py-0.5 text-xs font-semibold text-[#0071E3]">
+                    <Star className="h-3 w-3 fill-current" />
+                    主号
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleSetPrimary(idx)}
+                    className="shrink-0 rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-[#424245] transition-colors hover:bg-[#0071E3]/10 hover:text-[#0071E3]"
+                  >
+                    设为主号
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleRemove(idx)}
+                aria-label={`移除 ${h}`}
+                className="rounded-full p-1 text-[#86868B] transition-colors hover:bg-rose-50 hover:text-rose-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {handles.length < MAX_HANDLES && (
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                handleAdd()
+              }
+            }}
+            placeholder={placeholder}
+            className="h-11 flex-1 rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={handleAdd}
+            disabled={!draft.trim()}
+            className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-2xl border border-black/10 bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-45"
+          >
+            <Plus className="h-4 w-4" />
+            添加
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function SettingsPage() {
   const { user, loading, refreshMe } = useAuth()
-  const [cfHandle, setCfHandle] = useState('')
-  const [atcoderHandle, setAtcoderHandle] = useState('')
+  const [cfHandles, setCfHandles] = useState<string[]>([])
+  const [cfDraft, setCfDraft] = useState('')
+  const [atcoderHandles, setAtcoderHandles] = useState<string[]>([])
+  const [atcoderDraft, setAtcoderDraft] = useState('')
   const [handleMsg, setHandleMsg] = useState<string | null>(null)
   const [handleErr, setHandleErr] = useState<string | null>(null)
   const [savingHandles, setSavingHandles] = useState(false)
@@ -20,8 +151,14 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (user) {
-      setCfHandle(user.cf_handle || '')
-      setAtcoderHandle(user.atcoder_handle || '')
+      setCfHandles(user.cf_handles?.length ? user.cf_handles : user.cf_handle ? [user.cf_handle] : [])
+      setAtcoderHandles(
+        user.atcoder_handles?.length
+          ? user.atcoder_handles
+          : user.atcoder_handle
+            ? [user.atcoder_handle]
+            : []
+      )
     }
   }, [user])
 
@@ -32,15 +169,23 @@ export function SettingsPage() {
     e.preventDefault()
     setHandleMsg(null)
     setHandleErr(null)
+
+    const finalCf = cfDraft.trim() ? mergeHandles(cfHandles, cfDraft) : cfHandles
+    const finalAc = atcoderDraft.trim() ? mergeHandles(atcoderHandles, atcoderDraft) : atcoderHandles
+    setCfHandles(finalCf)
+    setCfDraft('')
+    setAtcoderHandles(finalAc)
+    setAtcoderDraft('')
+
     setSavingHandles(true)
     try {
       await api.bindHandles({
-        cf_handle: cfHandle.trim() || null,
-        atcoder_handle: atcoderHandle.trim() || null,
+        cf_handles: finalCf,
+        atcoder_handles: finalAc,
         verify_online: true,
       })
       await refreshMe()
-      setHandleMsg('绑定成功并已完成最新 Rating 同步！')
+      setHandleMsg('绑定成功并已完成全部账号的最新 Rating 与刷题同步（相同过题已自动去重）！')
     } catch (err) {
       setHandleErr(err instanceof Error ? err.message : '绑定失败')
     } finally {
@@ -54,7 +199,7 @@ export function SettingsPage() {
     setRefreshing(true)
     try {
       await api.refreshExternal()
-      setHandleMsg('Codeforces / AtCoder Rating 已刷新！')
+      setHandleMsg('所有关联的 Codeforces / AtCoder 账号均已刷新！')
     } catch (err) {
       setHandleErr(err instanceof Error ? err.message : '刷新失败')
     } finally {
@@ -86,7 +231,7 @@ export function SettingsPage() {
             <div>
               <h2 className="text-xl font-semibold text-[#1D1D1F]">绑定外部竞赛账号</h2>
               <p className="mt-1 text-base text-[#6E6E73]">
-                绑定后会在个人主页展示你的 Codeforces / AtCoder Rating
+                支持关联多个大号 / 小号；总榜优先展示主号，刷题统计自动按题号去重
               </p>
             </div>
             <button
@@ -111,35 +256,38 @@ export function SettingsPage() {
             </div>
           )}
 
-          <form onSubmit={handleSaveHandles} className="space-y-5">
-            <div>
-              <label className="mb-2 block text-base font-medium text-[#1D1D1F]">Codeforces Handle</label>
-              <input
-                type="text"
-                value={cfHandle}
-                onChange={(e) => setCfHandle(e.target.value)}
-                placeholder="留空则解绑"
-                className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
-              />
+          <form onSubmit={handleSaveHandles} className="space-y-6">
+            <HandleListEditor
+              label="Codeforces 账号"
+              placeholder="输入 CF Handle 后点添加（支持空格/逗号分隔多个）"
+              handles={cfHandles}
+              draft={cfDraft}
+              onDraftChange={setCfDraft}
+              onChange={setCfHandles}
+            />
+
+            <HandleListEditor
+              label="AtCoder 账号"
+              placeholder="输入 AtCoder Handle 后点添加（支持空格/逗号分隔多个）"
+              handles={atcoderHandles}
+              draft={atcoderDraft}
+              onDraftChange={setAtcoderDraft}
+              onChange={setAtcoderHandles}
+            />
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={savingHandles}
+                className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-base font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
+              >
+                <Save className="h-4 w-4" />
+                {savingHandles ? '校验并同步中...' : '保存并同步'}
+              </button>
+              <span className="text-sm text-[#86868B]">
+                移除全部账号并保存即可解绑
+              </span>
             </div>
-            <div>
-              <label className="mb-2 block text-base font-medium text-[#1D1D1F]">AtCoder Handle</label>
-              <input
-                type="text"
-                value={atcoderHandle}
-                onChange={(e) => setAtcoderHandle(e.target.value)}
-                placeholder="留空则解绑"
-                className="h-12 w-full rounded-2xl border border-black/15 bg-[#FAFAFC] px-4 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={savingHandles}
-              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-6 text-base font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              {savingHandles ? '校验并同步中...' : '保存并同步'}
-            </button>
           </form>
         </div>
       )}

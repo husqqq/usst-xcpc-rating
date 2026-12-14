@@ -82,12 +82,14 @@ function MedalEmblem({ place }: { place: 1 | 2 | 3 }) {
 function ExternalPlatformRow({
   platform,
   handle,
+  handles,
   rating,
   maxRating,
   rankTitle,
 }: {
   platform: 'codeforces' | 'atcoder'
   handle: string | null
+  handles?: string[]
   rating: number | null
   maxRating?: number | null
   rankTitle?: string | null
@@ -95,6 +97,8 @@ function ExternalPlatformRow({
   const isCF = platform === 'codeforces'
   const shortLabel = isCF ? 'CF' : 'ATC'
   const fullLabel = isCF ? 'Codeforces' : 'AtCoder'
+  const allHandles = handles && handles.length > 0 ? handles : handle ? [handle] : []
+  const extraCount = Math.max(0, allHandles.length - 1)
   const profileUrl = handle
     ? isCF
       ? `https://codeforces.com/profile/${encodeURIComponent(handle)}`
@@ -104,7 +108,7 @@ function ExternalPlatformRow({
 
   const tooltip = handle
     ? [
-        `${fullLabel}: ${handle}`,
+        `${fullLabel}: ${allHandles.join('、')}`,
         rating !== null ? `当前 ${rating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
         maxRating !== null && maxRating !== undefined ? `最高 ${maxRating}` : null,
       ]
@@ -126,15 +130,22 @@ function ExternalPlatformRow({
         </span>
 
         {handle && profileUrl ? (
-          <a
-            href={profileUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="group/ext inline-flex min-w-0 items-center gap-1 text-sm font-medium text-[#1D1D1F] transition-colors hover:text-[#0071E3]"
-          >
-            <span className="truncate">{handle}</span>
-            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#86868B] transition-colors group-hover/ext:text-[#0071E3]" />
-          </a>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <a
+              href={profileUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="group/ext inline-flex min-w-0 items-center gap-1 text-sm font-medium text-[#1D1D1F] transition-colors hover:text-[#0071E3]"
+            >
+              <span className="truncate">{handle}</span>
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#86868B] transition-colors group-hover/ext:text-[#0071E3]" />
+            </a>
+            {extraCount > 0 && (
+              <span className="shrink-0 rounded-full bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#6E6E73]">
+                +{extraCount}
+              </span>
+            )}
+          </div>
         ) : (
           <span className="text-sm text-[#86868B]">未绑定</span>
         )}
@@ -279,6 +290,7 @@ function PodiumCard({
           <ExternalPlatformRow
             platform="codeforces"
             handle={row.cf_handle}
+            handles={row.cf_handles}
             rating={row.cf_rating}
             maxRating={row.cf_max_rating}
             rankTitle={row.cf_rank_title}
@@ -286,6 +298,7 @@ function PodiumCard({
           <ExternalPlatformRow
             platform="atcoder"
             handle={row.atcoder_handle}
+            handles={row.atcoder_handles}
             rating={row.atcoder_rating}
             maxRating={row.atcoder_max_rating}
             rankTitle={row.atcoder_rank_title}

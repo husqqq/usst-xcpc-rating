@@ -635,3 +635,184 @@ def test_leaderboard_grade_filter_overall_rank_and_external_metadata(
     assert len(searched_in_grade["rows"]) == 1
     assert searched_in_grade["rows"][0]["rank"] == 2
     assert searched_in_grade["rows"][0]["overall_rank"] == 4
+
+
+def test_multi_account_binding_dedup_search_and_primary_switching(
+    client: TestClient, monkeypatch
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    admin = _login(client, "admin", "test-admin-secret")
+    batch = client.post(
+        "/api/admin/users/batch",
+        headers=admin,
+        json={
+            "users": [
+                {"student_id": "2026010011", "display_name": "多号选手", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2026010012", "display_name": "同队同学", "grade": "2026级", "password": "pass123"},
+            ]
+        },
+    )
+    assert batch.status_code == 201
+
+    now_cn = datetime.now(timezone(timedelta(hours=8)))
+    t_now = int(now_cn.timestamp()) - 1800
+    d0 = now_cn.date().isoformat()
+
+    class FakeMultiAdapter:
+        def __init__(self, platform: str):
+            self.platform = platform
+
+        def fetch_one(self, handle: str, include_history: bool = True) -> PlatformRatingResult:
+            if self.platform == "codeforces":
+                if handle.lower() == "alice_main":
+                    return PlatformRatingResult(
+                        platform="codeforces",
+                        handle="alice_main",
+                        canonical_handle="alice_main",
+                        status="ok",
+                        current_rating=1950,
+                        max_rating=2010,
+                        rank_title="candidate master",
+                        history=[],
+                        stats={
+                            "total_solved": 2,
+                            "total_submissions": 4,
+                            "ac_submissions": 2,
+                            "daily_sub": {d0: 4},
+                            "daily_ac_problems": {d0: ["1900C", "1900D"]},
+                            "daily_max_diff": {d0: 1600},
+                            "solved_problems": {
+                                "1900C": [t_now, 1400, ["dp"]],
+                                "1900D": [t_now, 1600, ["graphs"]],
+                            },
+                        },
+                    )
+                if handle.lower() == "alice_alt":
+                    return PlatformRatingResult(
+                        platform="codeforces",
+                        handle="alice_alt",
+                        canonical_handle="alice_alt",
+                        status="ok",
+                        current_rating=1520,
+                        max_rating=1580,
+                        rank_title="specialist",
+                        history=[],
+                        stats={
+                            "total_solved": 2,
+                            "total_submissions": 3,
+                            "ac_submissions": 2,
+                            "daily_sub": {d0: 3},
+                            "daily_ac_problems": {d0: ["1900C", "1900E"]},
+                            "daily_max_diff": {d0: 1800},
+                            "solved_problems": {
+                                "1900C": [t_now, 1400, ["dp"]],
+                                "1900E": [t_now, 1800, ["dp"]],
+                            },
+                        },
+                    )
+                return PlatformRatingResult(platform="codeforces", handle=handle, status="not_found", error="not found")
+            if handle.lower() in ("alice_ac1", "alice_ac2"):
+                is_first = handle.lower() == "alice_ac1"
+                return PlatformRatingResult(
+                    platform="atcoder",
+                    handle=handle,
+                    canonical_handle=handle,
+                    status="ok",
+                    current_rating=1620 if is_first else 900,
+                    max_rating=1650 if is_first else 950,
+                    rank_title="Blue" if is_first else "Green",
+                    history=[],
+                    stats={
+                        "total_solved": 1 if is_first else 2,
+                        "total_submissions": 2,
+                        "ac_submissions": 1 if is_first else 2,
+                        "daily_sub": {d0: 2},
+                        "daily_ac_problems": {d0: ["abc350_c"] if is_first else ["abc350_c", "abc350_d"]},
+                        "daily_max_diff": {d0: 1200 if is_first else 1400},
+                        "solved_problems": (
+                            {"abc350_c": [t_now, 1200]}
+                            if is_first
+                            else {"abc350_c": [t_now, 1200], "abc350_d": [t_now, 1400]}
+                        ),
+                    },
+                )
+            return PlatformRatingResult(platform="atcoder", handle=handle, status="not_found", error="not found")
+
+    monkeypatch.setattr(
+        "app.platforms.sync_service.get_platform_adapter",
+        lambda name, **kw: FakeMultiAdapter(name),
+    )
+
+    m1 = _login(client, "2026010011", "pass123")
+    m2 = _login(client, "2026010012", "pass123")
+
+    # Reject more than 5 handles on one platform
+    too_many = client.put(
+        "/api/profile/handles",
+        headers=m1,
+        json={"cf_handles": ["a1", "a2", "a3", "a4", "a5", "a6"], "verify_online": False},
+    )
+    assert too_many.status_code == 422
+
+    # Bind 2 CF accounts + 2 AtCoder accounts (with duplicate case-insensitive entry auto-cleaned)
+    bind_res = client.put(
+        "/api/profile/handles",
+        headers=m1,
+        json={
+            "cf_handles": ["alice_main", "alice_alt", "ALICE_MAIN"],
+            "atcoder_handles": ["alice_ac1", "alice_ac2"],
+            "verify_online": True,
+        },
+    )
+    assert bind_res.status_code == 200, bind_res.text
+    assert len(bind_res.json()) == 4
+
+    # /api/auth/me exposes full ordered handle lists
+    me = client.get("/api/auth/me", headers=m1).json()
+    assert me["cf_handle"] == "alice_main"
+    assert me["cf_handles"] == ["alice_main", "alice_alt"]
+    assert me["atcoder_handle"] == "alice_ac1"
+    assert me["atcoder_handles"] == ["alice_ac1", "alice_ac2"]
+
+    # Another member cannot steal a secondary handle either
+    steal = client.put(
+        "/api/profile/handles",
+        headers=m2,
+        json={"cf_handles": ["ALICE_ALT"], "verify_online": False},
+    )
+    assert steal.status_code == 409
+
+    # Public profile returns all 4 external accounts + strictly deduplicated training summary
+    prof = client.get("/api/users/2026010011").json()
+    assert len(prof["external_ratings"]) == 4
+    ts = prof["training_summary"]
+    assert ts["cf_solved"] == 3  # {1900C, 1900D, 1900E} (1900C deduped!)
+    assert ts["atcoder_solved"] == 2  # {abc350_c, abc350_d} (abc350_c deduped!)
+    assert ts["total_solved"] == 5
+    tag_map = {t["tag"]: t["count"] for t in ts["tags"]}
+    assert tag_map == {"dp": 2, "graphs": 1}  # 1900C dp counted once!
+
+    # Leaderboard shows primary handle + full handle list, and searching by secondary handle finds the member
+    lb = client.get("/api/leaderboard?search=alice_alt").json()
+    assert len(lb["rows"]) == 1
+    row = lb["rows"][0]
+    assert row["cf_handle"] == "alice_main"
+    assert row["cf_handles"] == ["alice_main", "alice_alt"]
+    assert row["cf_rating"] == 1950
+
+    # Switching primary handle order updates primary displayed on leaderboard without losing secondary
+    switch = client.put(
+        "/api/profile/handles",
+        headers=m1,
+        json={
+            "cf_handles": ["alice_alt", "alice_main"],
+            "atcoder_handles": ["alice_ac1", "alice_ac2"],
+            "verify_online": True,
+        },
+    )
+    assert switch.status_code == 200, switch.text
+    lb_after = client.get("/api/leaderboard?search=2026010011").json()
+    assert lb_after["rows"][0]["cf_handle"] == "alice_alt"
+    assert lb_after["rows"][0]["cf_rating"] == 1520
+    assert lb_after["rows"][0]["cf_handles"] == ["alice_alt", "alice_main"]

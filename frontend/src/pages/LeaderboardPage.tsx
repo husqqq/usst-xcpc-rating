@@ -10,12 +10,14 @@ import { formatDelta, getCfRatingTier } from '../utils/colors'
 function ExternalCell({
   platform,
   handle,
+  handles,
   rating,
   maxRating,
   rankTitle,
 }: {
   platform: 'codeforces' | 'atcoder'
   handle: string | null
+  handles?: string[]
   rating: number | null
   maxRating?: number | null
   rankTitle?: string | null
@@ -24,11 +26,13 @@ function ExternalCell({
     return <span className="text-[#C7C7CC]">-</span>
   }
   const isCF = platform === 'codeforces'
+  const allHandles = handles && handles.length > 0 ? handles : [handle]
+  const extraCount = Math.max(0, allHandles.length - 1)
   const url = isCF
     ? `https://codeforces.com/profile/${encodeURIComponent(handle)}`
     : `https://atcoder.jp/users/${encodeURIComponent(handle)}`
   const tooltip = [
-    `${isCF ? 'Codeforces' : 'AtCoder'}: ${handle}`,
+    `${isCF ? 'Codeforces' : 'AtCoder'}: ${allHandles.join('、')}`,
     rating !== null ? `当前 ${rating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
     maxRating !== null && maxRating !== undefined ? `最高 ${maxRating}` : null,
   ]
@@ -38,15 +42,22 @@ function ExternalCell({
   return (
     <div className="inline-flex flex-col items-end gap-1" title={tooltip}>
       <RatingBadge rating={rating} platform={platform} />
-      <a
-        href={url}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex max-w-[132px] items-center gap-1 text-xs font-medium text-[#6E6E73] transition-colors hover:text-[#0071E3]"
-      >
-        <span className="truncate">{handle}</span>
-        <ExternalLink className="h-3 w-3 shrink-0" />
-      </a>
+      <div className="inline-flex items-center gap-1">
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex max-w-[132px] items-center gap-1 text-xs font-medium text-[#6E6E73] transition-colors hover:text-[#0071E3]"
+        >
+          <span className="truncate">{handle}</span>
+          <ExternalLink className="h-3 w-3 shrink-0" />
+        </a>
+        {extraCount > 0 && (
+          <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#6E6E73]">
+            +{extraCount}
+          </span>
+        )}
+      </div>
     </div>
   )
 }
@@ -399,6 +410,7 @@ export function LeaderboardPage() {
                           <ExternalCell
                             platform="codeforces"
                             handle={row.cf_handle}
+                            handles={row.cf_handles}
                             rating={row.cf_rating}
                             maxRating={row.cf_max_rating}
                             rankTitle={row.cf_rank_title}
@@ -408,6 +420,7 @@ export function LeaderboardPage() {
                           <ExternalCell
                             platform="atcoder"
                             handle={row.atcoder_handle}
+                            handles={row.atcoder_handles}
                             rating={row.atcoder_rating}
                             maxRating={row.atcoder_max_rating}
                             rankTitle={row.atcoder_rank_title}

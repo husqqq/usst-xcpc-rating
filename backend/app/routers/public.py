@@ -18,7 +18,11 @@ from app.models import (
     SeasonRating,
     User,
 )
-from app.platforms.sync_service import aggregate_training_summary
+from app.platforms.sync_service import (
+    aggregate_training_summary,
+    pick_primary_external,
+    sort_external_ratings,
+)
 from app.schemas import (
     ContestDetailResponse,
     ContestStandingRow,
@@ -145,9 +149,10 @@ def get_leaderboard(
         sr = sr_by_uid.get(u.id)
         if only_played and (sr is None or sr.contests_count == 0):
             continue
-        ext_map = {e.platform: e for e in u.external_ratings}
-        cf_ext = ext_map.get("codeforces")
-        ac_ext = ext_map.get("atcoder")
+        cf_ext = pick_primary_external(u.external_ratings, "codeforces")
+        ac_ext = pick_primary_external(u.external_ratings, "atcoder")
+        cf_handles = u.cf_handles
+        atcoder_handles = u.atcoder_handles
         all_items.append(
             {
                 "student_id": u.student_id,
@@ -157,11 +162,13 @@ def get_leaderboard(
                 "max_rating": sr.max_rating if sr else season.initial_rating,
                 "contests_count": sr.contests_count if sr else 0,
                 "last_delta": last_deltas.get(u.id),
-                "cf_handle": u.cf_handle,
+                "cf_handle": cf_ext.handle if cf_ext else u.cf_handle,
+                "cf_handles": cf_handles,
                 "cf_rating": cf_ext.current_rating if cf_ext else None,
                 "cf_max_rating": cf_ext.max_rating if cf_ext else None,
                 "cf_rank_title": cf_ext.rank_title if cf_ext else None,
-                "atcoder_handle": u.atcoder_handle,
+                "atcoder_handle": ac_ext.handle if ac_ext else u.atcoder_handle,
+                "atcoder_handles": atcoder_handles,
                 "atcoder_rating": ac_ext.current_rating if ac_ext else None,
                 "atcoder_max_rating": ac_ext.max_rating if ac_ext else None,
                 "atcoder_rank_title": ac_ext.rank_title if ac_ext else None,
@@ -205,8 +212,8 @@ def get_leaderboard(
             for item in scoped_items
             if search_kw in item["student_id"].lower()
             or search_kw in item["display_name"].lower()
-            or (item["cf_handle"] and search_kw in item["cf_handle"].lower())
-            or (item["atcoder_handle"] and search_kw in item["atcoder_handle"].lower())
+            or any(search_kw in h.lower() for h in item["cf_handles"])
+            or any(search_kw in h.lower() for h in item["atcoder_handles"])
         ]
     else:
         final_items = scoped_items
@@ -369,7 +376,7 @@ def get_user_profile(
 
     ext_list = [
         ExternalRatingOut.model_validate(er)
-        for er in sorted(user.external_ratings, key=lambda e: e.platform)
+        for er in sort_external_ratings(user.external_ratings)
     ]
 
     return UserProfileResponse(

@@ -196,15 +196,20 @@ class AtCoderAdapter(ExternalPlatformAdapter):
             solved_7d = 0
             solved_30d = 0
             diff_count: dict[str, int] = {}
+            solved_problems_compact: dict[str, list[Any]] = {}
             for pid, first_ac in solved_first_ac.items():
                 if first_ac >= cut_7d:
                     solved_7d += 1
                 if first_ac >= cut_30d:
                     solved_30d += 1
                 pmodel = models.get(pid)
+                pdiff: int | None = None
                 if isinstance(pmodel, dict) and isinstance(pmodel.get("difficulty"), (int, float)):
-                    b = str(_difficulty_bucket(float(pmodel["difficulty"])))
+                    raw_d = float(pmodel["difficulty"])
+                    pdiff = max(0, int(round(raw_d)))
+                    b = str(_difficulty_bucket(raw_d))
                     diff_count[b] = diff_count.get(b, 0) + 1
+                solved_problems_compact[pid] = [first_ac, pdiff]
 
             return {
                 "total_solved": len(solved_first_ac),
@@ -213,10 +218,12 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                 "solved_7d": solved_7d,
                 "solved_30d": solved_30d,
                 "daily_ac": {d: len(pset) for d, pset in daily_ac_problems.items()},
+                "daily_ac_problems": {d: sorted(pset) for d, pset in daily_ac_problems.items()},
                 "daily_sub": daily_sub,
                 "daily_max_diff": daily_max_diff,
                 "tags": {},
                 "difficulties": diff_count,
+                "solved_problems": solved_problems_compact,
             }
         except Exception:
             return None

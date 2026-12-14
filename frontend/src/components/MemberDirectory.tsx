@@ -72,7 +72,14 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
     if (filters.grade && (u.grade || '未填写') !== filters.grade) return false
     if (filters.status && (filters.status === 'active') !== u.is_active) return false
     if (filters.participation && (filters.participation === 'none') !== (u.participation_count === 0)) return false
-    const values = [u.student_id, u.display_name, u.cf_handle, u.atcoder_handle]
+    const values = [
+      u.student_id,
+      u.display_name,
+      u.cf_handle,
+      u.atcoder_handle,
+      ...(u.cf_handles ?? []),
+      ...(u.atcoder_handles ?? []),
+    ]
     return keywords.every((word) => values.some((value) => value?.toLowerCase().includes(word)))
   })
 
@@ -180,7 +187,8 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
                 {u.participation_count} 场
               </td>
               <td className="col-span-2 font-mono text-sm break-all text-[#6E6E73] md:hidden lg:table-cell lg:max-w-52 lg:px-3">
-                {u.cf_handle || '—'} / {u.atcoder_handle || '—'}
+                {(u.cf_handles?.length ? u.cf_handles.join(', ') : u.cf_handle) || '—'} /{' '}
+                {(u.atcoder_handles?.length ? u.atcoder_handles.join(', ') : u.atcoder_handle) || '—'}
               </td>
               <td className="col-span-2 md:px-3">
                 <div className="flex flex-wrap items-center justify-between md:justify-end">

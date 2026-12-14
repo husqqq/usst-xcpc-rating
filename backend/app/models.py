@@ -17,6 +17,8 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    inspect as sa_inspect,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -57,6 +59,22 @@ class User(Base):
     external_ratings: Mapped[list[ExternalRating]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+    def _ordered_platform_handles(self, platform: str, fallback: str | None) -> list[str]:
+        if "external_ratings" not in sa_inspect(self).unloaded:
+            rows = [e for e in self.external_ratings if e.platform == platform]
+            if rows:
+                rows.sort(key=lambda e: (not e.is_primary, e.id or 0))
+                return [e.handle for e in rows]
+        return [fallback] if fallback else []
+
+    @property
+    def cf_handles(self) -> list[str]:
+        return self._ordered_platform_handles("codeforces", self.cf_handle)
+
+    @property
+    def atcoder_handles(self) -> list[str]:
+        return self._ordered_platform_handles("atcoder", self.atcoder_handle)
 
 
 class Season(Base):
@@ -171,12 +189,23 @@ class SeasonRating(Base):
 
 class ExternalRating(Base):
     __tablename__ = "external_ratings"
-
-    user_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    __table_args__ = (
+        Index("idx_external_ratings_user_platform", "user_id", "platform"),
+        Index(
+            "uq_external_ratings_platform_handle_lower",
+            "platform",
+            text("lower(handle)"),
+            unique=True,
+        ),
     )
-    platform: Mapped[str] = mapped_column(String(32), primary_key=True)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
     handle: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     current_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)

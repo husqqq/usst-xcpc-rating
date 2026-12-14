@@ -5,7 +5,8 @@ from __future__ import annotations
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.models import User
@@ -32,7 +33,9 @@ def get_current_user(
             detail="Invalid or expired token",
         ) from exc
 
-    user = db.get(User, user_id)
+    user = db.execute(
+        select(User).where(User.id == user_id).options(selectinload(User.external_ratings))
+    ).scalar_one_or_none()
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

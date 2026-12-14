@@ -287,10 +287,15 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 "solved_7d": solved_7d,
                 "solved_30d": solved_30d,
                 "daily_ac": {d: len(pset) for d, pset in daily_ac_problems.items()},
+                "daily_ac_problems": {d: sorted(pset) for d, pset in daily_ac_problems.items()},
                 "daily_sub": daily_sub,
                 "daily_max_diff": daily_max_diff,
                 "tags": tags_count,
                 "difficulties": diff_count,
+                "solved_problems": {
+                    pkey: [meta["first_ac"], meta["rating"], meta["tags"]]
+                    for pkey, meta in solved_problems.items()
+                },
             }
         except Exception:
             return None

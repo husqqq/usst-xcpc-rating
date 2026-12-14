@@ -43,8 +43,19 @@ export function ProfilePage() {
   }
 
   const tier = getCfRatingTier(profile.current_rating)
-  const cfExt = profile.external_ratings.find((e) => e.platform === 'codeforces')
-  const acExt = profile.external_ratings.find((e) => e.platform === 'atcoder')
+  const cfAccounts = profile.external_ratings.filter((e) => e.platform === 'codeforces')
+  const acAccounts = profile.external_ratings.filter((e) => e.platform === 'atcoder')
+  const cfHandles = profile.user.cf_handles?.length
+    ? profile.user.cf_handles
+    : profile.user.cf_handle
+      ? [profile.user.cf_handle]
+      : cfAccounts.map((e) => e.handle)
+  const acHandles = profile.user.atcoder_handles?.length
+    ? profile.user.atcoder_handles
+    : profile.user.atcoder_handle
+      ? [profile.user.atcoder_handle]
+      : acAccounts.map((e) => e.handle)
+  const hasMultipleAccounts = cfHandles.length > 1 || acHandles.length > 1
 
   return (
     <div className="space-y-8">
@@ -105,14 +116,15 @@ export function ProfilePage() {
           </div>
         </div>
 
-        <ExternalRatingCard platform="codeforces" handle={profile.user.cf_handle} data={cfExt} />
-        <ExternalRatingCard platform="atcoder" handle={profile.user.atcoder_handle} data={acExt} />
+        <ExternalRatingCard platform="codeforces" handles={cfHandles} accounts={cfAccounts} />
+        <ExternalRatingCard platform="atcoder" handles={acHandles} accounts={acAccounts} />
       </div>
 
       {/* CF + AtCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
       <TrainingOverviewModule
         summary={profile.training_summary}
-        hasExternalHandles={Boolean(profile.user.cf_handle || profile.user.atcoder_handle)}
+        hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0}
+        hasMultipleAccounts={hasMultipleAccounts}
       />
 
       {/* ECharts Rating History */}

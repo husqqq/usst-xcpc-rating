@@ -8,6 +8,8 @@ export interface UserSummary {
   is_active: boolean
   cf_handle: string | null
   atcoder_handle: string | null
+  cf_handles?: string[]
+  atcoder_handles?: string[]
   created_at: string
 }
 
@@ -34,8 +36,10 @@ export interface SeasonOut {
 }
 
 export interface ExternalRatingOut {
+  id?: number | null
   platform: 'codeforces' | 'atcoder' | string
   handle: string
+  is_primary?: boolean
   current_rating: number | null
   max_rating: number | null
   rank_title: string | null
@@ -91,10 +95,12 @@ export interface LeaderboardRow {
   contests_count: number
   last_delta: number | null
   cf_handle: string | null
+  cf_handles?: string[]
   cf_rating: number | null
   cf_max_rating?: number | null
   cf_rank_title?: string | null
   atcoder_handle: string | null
+  atcoder_handles?: string[]
   atcoder_rating: number | null
   atcoder_max_rating?: number | null
   atcoder_rank_title?: string | null

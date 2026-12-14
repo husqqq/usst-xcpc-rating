@@ -168,3 +168,114 @@ def test_aggregate_training_summary_combines_cf_and_atcoder() -> None:
     assert hm_by_date[d0].max_diff == 2450  # max(1900, 2450)
     assert hm_by_date[d1].max_diff == 1400
 
+
+def test_aggregate_training_summary_deduplicates_across_multiple_accounts() -> None:
+    now_cn = datetime.now(timezone(timedelta(hours=8)))
+    t_now = int(now_cn.timestamp()) - 3600
+    t_15d = int((now_cn - timedelta(days=15)).timestamp())
+    d0 = now_cn.date().isoformat()
+    d15 = (now_cn - timedelta(days=15)).date().isoformat()
+
+    cf_main = ExternalRating(
+        user_id=1,
+        platform="codeforces",
+        handle="alice_main",
+        is_primary=True,
+        stats_json={
+            "total_solved": 2,
+            "total_submissions": 5,
+            "ac_submissions": 2,
+            "daily_sub": {d0: 2, d15: 3},
+            "daily_ac_problems": {d15: ["1900C"], d0: ["1900D"]},
+            "daily_max_diff": {d15: 1400, d0: 1600},
+            "solved_problems": {
+                "1900C": [t_15d, 1400, ["dp", "greedy"]],
+                "1900D": [t_now, 1600, ["dp"]],
+            },
+        },
+    )
+    cf_alt = ExternalRating(
+        user_id=1,
+        platform="codeforces",
+        handle="alice_alt",
+        is_primary=False,
+        stats_json={
+            "total_solved": 3,
+            "total_submissions": 6,
+            "ac_submissions": 3,
+            "daily_sub": {d0: 6},
+            # 1900C already solved 15d ago on main; 1900D solved today on BOTH main and alt; 1900E is unique to alt
+            "daily_ac_problems": {d0: ["1900C", "1900D", "1900E"]},
+            "daily_max_diff": {d0: 1900},
+            "solved_problems": {
+                "1900C": [t_now, 1400, ["dp", "greedy"]],
+                "1900D": [t_now, 1600, ["dp"]],
+                "1900E": [t_now, 1900, ["graphs"]],
+            },
+        },
+    )
+    ac_main = ExternalRating(
+        user_id=1,
+        platform="atcoder",
+        handle="alice_ac1",
+        is_primary=True,
+        stats_json={
+            "total_solved": 1,
+            "total_submissions": 2,
+            "ac_submissions": 1,
+            "daily_sub": {d0: 2},
+            "daily_ac_problems": {d0: ["abc350_c"]},
+            "daily_max_diff": {d0: 1200},
+            "solved_problems": {
+                "abc350_c": [t_now, 1200],
+            },
+        },
+    )
+    ac_alt = ExternalRating(
+        user_id=1,
+        platform="atcoder",
+        handle="alice_ac2",
+        is_primary=False,
+        stats_json={
+            "total_solved": 2,
+            "total_submissions": 3,
+            "ac_submissions": 2,
+            "daily_sub": {d0: 3},
+            # abc350_c duplicates ac_main on the same day; abc350_d is unique
+            "daily_ac_problems": {d0: ["abc350_c", "abc350_d"]},
+            "daily_max_diff": {d0: 1650},
+            "solved_problems": {
+                "abc350_c": [t_now, 1200],
+                "abc350_d": [t_now, 1650],
+            },
+        },
+    )
+
+    summary = aggregate_training_summary([cf_main, cf_alt, ac_main, ac_alt])
+    # Unique CF problems: {1900C, 1900D, 1900E} -> 3 (not 2+3=5)
+    assert summary.cf_solved == 3
+    # Unique AtCoder problems: {abc350_c, abc350_d} -> 2 (not 1+2=3)
+    assert summary.atcoder_solved == 2
+    assert summary.total_solved == 5
+
+    # 1900C earliest first_ac is 15 days ago -> NOT in 7d, YES in 30d!
+    # In 7d: 1900D, 1900E, abc350_c, abc350_d -> 4
+    assert summary.solved_7d == 4
+    assert summary.solved_30d == 5
+
+    # Tags counted once per unique problem: dp in {1900C, 1900D}=2, greedy in {1900C}=1, graphs in {1900E}=1
+    tag_map = {t.tag: t.count for t in summary.tags}
+    assert tag_map == {"dp": 2, "graphs": 1, "greedy": 1}
+
+    # Difficulties counted once per unique problem:
+    # 1200: abc350_c (1), 1400: 1900C (1), 1600: 1900D + abc350_d (2), 1800: 1900E (1900 -> bucket 1800) (1)
+    diff_map = {d.bucket: d.count for d in summary.difficulties}
+    assert diff_map == {1200: 1, 1400: 1, 1600: 2, 1800: 1}
+
+    # Heatmap same-day dedup on d0:
+    # CF {1900C, 1900D, 1900E} (3, 1900D not doubled) + AtCoder {abc350_c, abc350_d} (2, abc350_c not doubled) = 5
+    hm_by_date = {c.date: c for c in summary.heatmap}
+    assert hm_by_date[d0].ac == 5
+    assert hm_by_date[d0].max_diff == 1900
+    assert hm_by_date[d15].ac == 1
+

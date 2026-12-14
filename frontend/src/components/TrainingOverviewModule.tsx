@@ -5,6 +5,7 @@ import { getCfRatingTier } from '../utils/colors'
 interface TrainingOverviewModuleProps {
   summary: TrainingSummaryOut
   hasExternalHandles: boolean
+  hasMultipleAccounts?: boolean
 }
 
 const TAG_ZH_MAP: Record<string, string> = {
@@ -168,7 +169,11 @@ const BRICK_LEGEND: { label: string; background: string }[] = [
   { label: '3000+', background: 'linear-gradient(135deg, #18181B 38%, #DC2626 38%)' },
 ]
 
-export function TrainingOverviewModule({ summary, hasExternalHandles }: TrainingOverviewModuleProps) {
+export function TrainingOverviewModule({
+  summary,
+  hasExternalHandles,
+  hasMultipleAccounts = false,
+}: TrainingOverviewModuleProps) {
   const [visualMode, setVisualMode] = useState<'heatmap' | 'bricks'>('heatmap')
   const [hoveredDay, setHoveredDay] = useState<GridDay | null>(null)
 
@@ -191,7 +196,11 @@ export function TrainingOverviewModule({ summary, hasExternalHandles }: Training
     <section className="space-y-6">
       <div>
         <h2 className="text-2xl font-semibold tracking-tight text-[#1D1D1F]">训练总览</h2>
-        <p className="mt-1 text-base text-[#6E6E73]">汇总 Codeforces 与 AtCoder 刷题记录</p>
+        <p className="mt-1 text-base text-[#6E6E73]">
+          {hasMultipleAccounts
+            ? '汇总全部关联的 Codeforces 与 AtCoder 账号刷题记录（相同过题已自动去重）'
+            : '汇总 Codeforces 与 AtCoder 刷题记录'}
+        </p>
       </div>
 
       {!hasAnyData ? (

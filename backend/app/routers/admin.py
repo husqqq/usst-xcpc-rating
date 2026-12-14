@@ -8,13 +8,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.deps import require_admin
 from app.importers import ImportOptions, get_importer, normalize_canonical_standings
 from app.models import Contest, ContestEntry, ExternalRating, Season, User
-from app.platforms.sync_service import sync_all_bound_users
+from app.platforms.sync_service import sync_all_bound_users, sync_user_platform_handles
 from app.rating import list_rating_algorithms
 from app.rating.replay import recalculate_season
 from app.schemas import (
@@ -57,6 +57,7 @@ def admin_list_users(
         select(User, func.count(ContestEntry.id))
         .outerjoin(ContestEntry, ContestEntry.user_id == User.id)
         .where(User.role == "member")
+        .options(selectinload(User.external_ratings))
         .group_by(User.id)
         .order_by(User.student_id)
     )
@@ -180,28 +181,26 @@ def admin_update_user(
         user.is_active = payload.is_active
 
     if payload.clear_cf_handle:
-        user.cf_handle = None
-        db.execute(
-            delete(ExternalRating).where(
-                ExternalRating.user_id == user.id, ExternalRating.platform == "codeforces"
-            )
-        )
+        sync_user_platform_handles(db, user, "codeforces", [], verify_online=False)
     elif payload.cf_handle is not None:
-        user.cf_handle = payload.cf_handle.strip() or None
+        cleaned = payload.cf_handle.strip()
+        sync_user_platform_handles(
+            db, user, "codeforces", [cleaned] if cleaned else [], verify_online=False
+        )
 
     if payload.clear_atcoder_handle:
-        user.atcoder_handle = None
-        db.execute(
-            delete(ExternalRating).where(
-                ExternalRating.user_id == user.id, ExternalRating.platform == "atcoder"
-            )
-        )
+        sync_user_platform_handles(db, user, "atcoder", [], verify_online=False)
     elif payload.atcoder_handle is not None:
-        user.atcoder_handle = payload.atcoder_handle.strip() or None
+        cleaned = payload.atcoder_handle.strip()
+        sync_user_platform_handles(
+            db, user, "atcoder", [cleaned] if cleaned else [], verify_online=False
+        )
 
     db.commit()
-    db.refresh(user)
-    return UserSummary.model_validate(user)
+    refreshed = db.execute(
+        select(User).where(User.id == user.id).options(selectinload(User.external_ratings))
+    ).scalar_one()
+    return UserSummary.model_validate(refreshed)
 
 
 @router.post("/users/{student_id}/reset-password", response_model=AdminResetPasswordResponse)
