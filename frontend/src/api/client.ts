@@ -125,6 +125,8 @@ export const api = {
     return request<HonorsResponse>(`/api/honors${qs ? `?${qs}` : ''}`)
   },
   getUpcomingContests: () => request<UpcomingContestCard[]>('/api/upcoming-contests'),
+  getOnlineContestSettings: () =>
+    request<{ upcoming_days: number | null }>('/api/online-contests/settings'),
   listOnlineContests: (params?: {
     platform?: string
     phase?: string
@@ -342,6 +344,11 @@ export const api = {
         body: JSON.stringify({ is_hidden }),
       }
     ),
+  adminUpdateOnlineContestSettings: (upcoming_days: number | null) =>
+    request<{ upcoming_days: number | null }>('/api/admin/online-contests/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ upcoming_days }),
+    }),
   adminListOfflineContests: () => request<OfflineContestOut[]>('/api/admin/offline-contests'),
   adminCreateOfflineContest: (payload: AdminOfflineContestCreate) =>
     request<OfflineContestOut>('/api/admin/offline-contests', {

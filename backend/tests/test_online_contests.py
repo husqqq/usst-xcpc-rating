@@ -337,3 +337,51 @@ def test_admin_can_hide_and_unhide_online_contests(client, members):
     )
     assert res2.status_code == 200 and res2.json()["is_hidden"] is False
     assert [c["external_id"] for c in client.get("/api/online-contests").json()] == ["kt-hero-1", "cf-round-999"]
+
+
+def test_admin_can_limit_upcoming_online_contests_by_days(client, members):
+    admin_headers, member_headers = members
+    now = utcnow()
+    with SessionLocal() as db:
+        db.add_all([
+            _contest("codeforces", "coding-now", now - timedelta(minutes=20)),
+            _contest("codeforces", "soon-2d", now + timedelta(days=2)),
+            _contest("atcoder", "far-15d", now + timedelta(days=15)),
+            _contest("nowcoder", "finished-20d", now - timedelta(days=20)),
+        ])
+        db.commit()
+
+    # Default is unlimited (None)
+    assert client.get("/api/online-contests/settings").json() == {"upcoming_days": None}
+    assert {c["external_id"] for c in client.get("/api/online-contests").json()} == {
+        "coding-now", "soon-2d", "far-15d", "finished-20d",
+    }
+
+    # Member cannot update settings
+    assert client.put(
+        "/api/admin/online-contests/settings", headers=member_headers, json={"upcoming_days": 7}
+    ).status_code == 403
+
+    # Admin limits upcoming contests to 7 days
+    res = client.put(
+        "/api/admin/online-contests/settings", headers=admin_headers, json={"upcoming_days": 7}
+    )
+    assert res.status_code == 200 and res.json() == {"upcoming_days": 7}
+    assert client.get("/api/online-contests/settings").json() == {"upcoming_days": 7}
+
+    # Far future BEFORE contest is filtered out; CODING, soon BEFORE, and FINISHED stay visible
+    assert [c["external_id"] for c in client.get("/api/online-contests").json()] == [
+        "coding-now", "soon-2d", "finished-20d",
+    ]
+    assert [c["external_id"] for c in client.get("/api/upcoming-contests").json()] == [
+        "coding-now", "soon-2d",
+    ]
+
+    # Setting 0 or null restores unlimited
+    res2 = client.put(
+        "/api/admin/online-contests/settings", headers=admin_headers, json={"upcoming_days": 0}
+    )
+    assert res2.status_code == 200 and res2.json() == {"upcoming_days": None}
+    assert [c["external_id"] for c in client.get("/api/upcoming-contests").json()] == [
+        "coding-now", "soon-2d", "far-15d",
+    ]

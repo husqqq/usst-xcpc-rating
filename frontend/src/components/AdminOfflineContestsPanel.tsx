@@ -23,6 +23,9 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [syncingOnline, setSyncingOnline] = useState(false)
+  const [upcomingDays, setUpcomingDays] = useState<number | null>(null)
+  const [upcomingDaysDraft, setUpcomingDaysDraft] = useState('')
+  const [savingWindow, setSavingWindow] = useState(false)
 
   const [editingId, setEditingId] = useState<number | null>(null)
   const [title, setTitle] = useState('')
@@ -39,8 +42,13 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
   const loadList = useCallback(async () => {
     setLoading(true)
     try {
-      const list = await api.adminListOfflineContests()
+      const [list, settings] = await Promise.all([
+        api.adminListOfflineContests(),
+        api.getOnlineContestSettings(),
+      ])
       setItems(list)
+      setUpcomingDays(settings.upcoming_days)
+      setUpcomingDaysDraft(settings.upcoming_days != null ? String(settings.upcoming_days) : '')
     } catch (e) {
       onError(e instanceof Error ? e.message : '加载线下近期比赛失败')
     } finally {
@@ -132,6 +140,24 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
     }
   }
 
+  const handleSaveUpcomingDays = async (days: number | null) => {
+    setSavingWindow(true)
+    try {
+      const res = await api.adminUpdateOnlineContestSettings(days)
+      setUpcomingDays(res.upcoming_days)
+      setUpcomingDaysDraft(res.upcoming_days != null ? String(res.upcoming_days) : '')
+      onFlash(
+        res.upcoming_days != null
+          ? `已设置即将开始的线上赛仅显示未来 ${res.upcoming_days} 天内（在线比赛列表与首页同步生效）`
+          : '已取消天数限制，展示全部即将开始的线上赛'
+      )
+    } catch (err) {
+      onError(err instanceof Error ? err.message : '保存显示天数设置失败')
+    } finally {
+      setSavingWindow(false)
+    }
+  }
+
   return (
     <section className="apple-card space-y-5 p-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -154,6 +180,78 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
           <RefreshCw className={`h-4 w-4 ${syncingOnline ? 'animate-spin' : ''}`} />
           {syncingOnline ? '同步中...' : '同步线上赛程（CF/ATC/牛客）'}
         </button>
+      </div>
+
+      {/* Upcoming Online Contests Day Window Setting */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-black/[0.06] bg-[#FAFAFC] p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="text-sm font-semibold text-[#1D1D1F]">
+            即将开始的线上赛显示范围
+            <span className="ml-2 rounded-full bg-[#0071E3]/10 px-2.5 py-0.5 text-xs font-semibold text-[#0071E3]">
+              {upcomingDays != null ? `未来 ${upcomingDays} 天内` : '不限'}
+            </span>
+          </div>
+          <p className="mt-0.5 text-xs text-[#6E6E73]">
+            控制「在线比赛」列表与首页「近期比赛」只展示未来 X 天内开赛的线上赛（进行中与已结束不受影响）
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {([null, 3, 7, 14, 30] as const).map((preset) => {
+            const active = upcomingDays === preset
+            return (
+              <button
+                key={preset ?? 'all'}
+                type="button"
+                disabled={savingWindow}
+                onClick={() => void handleSaveUpcomingDays(preset)}
+                className={`h-9 rounded-full px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  active
+                    ? 'bg-[#1D1D1F] text-white shadow-xs'
+                    : 'border border-black/10 bg-white text-[#424245] hover:bg-black/[0.05]'
+                }`}
+              >
+                {preset === null ? '不限' : `${preset} 天内`}
+              </button>
+            )
+          })}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const raw = upcomingDaysDraft.trim()
+              if (!raw) {
+                void handleSaveUpcomingDays(null)
+                return
+              }
+              const parsed = Number(raw)
+              if (!Number.isInteger(parsed) || parsed < 0 || parsed > 365) {
+                onError('请输入 0–365 之间的整数天数（0 或留空表示不限）')
+                return
+              }
+              void handleSaveUpcomingDays(parsed === 0 ? null : parsed)
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="number"
+              min={0}
+              max={365}
+              value={upcomingDaysDraft}
+              onChange={(e) => setUpcomingDaysDraft(e.target.value)}
+              placeholder="自定义天数"
+              aria-label="自定义显示天数"
+              className="h-9 w-24 rounded-full border border-black/12 bg-white px-3 text-xs text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={savingWindow}
+              className="h-9 rounded-full bg-[#0071E3] px-3.5 text-xs font-medium text-white hover:bg-[#0077ED] disabled:opacity-50"
+            >
+              保存
+            </button>
+          </form>
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl bg-[#F5F5F7]/70 p-5">

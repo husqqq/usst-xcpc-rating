@@ -801,6 +801,19 @@ class AdminOnlineContestVisibilityOut(BaseModel):
     is_hidden: bool
 
 
+class OnlineContestSettingsOut(BaseModel):
+    upcoming_days: int | None = None
+
+
+class AdminOnlineContestSettingsUpdate(BaseModel):
+    upcoming_days: int | None = Field(default=None, ge=0, le=365)
+
+    @field_validator("upcoming_days")
+    @classmethod
+    def normalize_zero_to_none(cls, value: int | None) -> int | None:
+        return None if value == 0 else value
+
+
 class OnlineContestProblem(BaseModel):
     index: str
     problem_id: str

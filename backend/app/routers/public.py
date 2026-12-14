@@ -6,7 +6,7 @@ from datetime import timedelta
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app import honors_service
@@ -19,6 +19,7 @@ from app.models import (
     ExternalContest,
     ExternalContestResult,
     ExternalRating,
+    SystemSetting,
     UpcomingOfflineContest,
     utcnow,
     Contest,
@@ -40,6 +41,7 @@ from app.schemas import (
     OnlineContestDetail,
     OnlineContestDetailResponse,
     OnlineContestResultRow,
+    OnlineContestSettingsOut,
     OnlineContestSummary,
     UpcomingContestCard,
     ContestDetailResponse,
@@ -404,6 +406,22 @@ def _summary(contest, now, participants, bound):
     )
 
 
+ONLINE_UPCOMING_DAYS_KEY = "online_upcoming_days"
+
+
+def _get_online_upcoming_days(db: Session) -> int | None:
+    row = db.get(SystemSetting, ONLINE_UPCOMING_DAYS_KEY)
+    if row is None or not isinstance(row.value_json, dict):
+        return None
+    days = row.value_json.get("days")
+    return int(days) if isinstance(days, int) and days > 0 else None
+
+
+@router.get("/online-contests/settings", response_model=OnlineContestSettingsOut)
+def get_online_contest_settings(db: Session = Depends(get_db)) -> OnlineContestSettingsOut:
+    return OnlineContestSettingsOut(upcoming_days=_get_online_upcoming_days(db))
+
+
 @router.get("/online-contests")
 def online_contests(
     platform: str | None = None,
@@ -420,6 +438,10 @@ def online_contests(
     show_hidden = include_hidden and current_user is not None and current_user.role == "admin"
     if not show_hidden:
         stmt = stmt.where(ExternalContest.is_hidden.is_(False))
+    upcoming_days = _get_online_upcoming_days(db)
+    if upcoming_days is not None:
+        cutoff = now + timedelta(days=upcoming_days)
+        stmt = stmt.where(or_(current != "BEFORE", ExternalContest.start_time <= cutoff))
     if platform:
         stmt = stmt.where(ExternalContest.platform == platform)
     if phase:
@@ -532,12 +554,16 @@ def upcoming_contests(db: Session = Depends(get_db)) -> list[UpcomingContestCard
     ]
     if len(cards) < 3:
         online = ExternalContest
+        upcoming_days = _get_online_upcoming_days(db)
+        filters = [
+            online.is_hidden.is_(False),
+            online.phase.in_(("BEFORE", "CODING")),
+            online.start_time + online.duration_seconds * timedelta(seconds=1) > now,
+        ]
+        if upcoming_days is not None:
+            filters.append(online.start_time <= now + timedelta(days=upcoming_days))
         remaining = db.scalars(
-            select(online).where(
-                online.is_hidden.is_(False),
-                online.phase.in_(("BEFORE", "CODING")),
-                online.start_time + online.duration_seconds * timedelta(seconds=1) > now,
-            ).order_by(online.start_time, online.id).limit(3 - len(cards))
+            select(online).where(*filters).order_by(online.start_time, online.id).limit(3 - len(cards))
         )
         cards.extend(
             UpcomingContestCard(

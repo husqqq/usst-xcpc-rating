@@ -22,7 +22,7 @@ from app.deps import require_admin
 from app.importers import ImportOptions, get_importer, normalize_canonical_standings
 from app.models import (
     Contest, ContestEntry, ExternalContest, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating,
-    UpcomingOfflineContest, User,
+    SystemSetting, UpcomingOfflineContest, User,
 )
 from app.platforms.online_contests_service import sync_online_contest_list
 from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
@@ -30,11 +30,13 @@ from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
 from app.season_snapshot_service import freeze_season_leaderboard
 from app.schemas import (
+    AdminOnlineContestSettingsUpdate,
     AdminOnlineContestUpdate,
     AdminOnlineContestVisibilityOut,
     OfflineContestCreate,
     OfflineContestOut,
     OfflineContestUpdate,
+    OnlineContestSettingsOut,
     MAX_EXTERNAL_HANDLES_PER_PLATFORM,
     AdminBatchCreateUsersRequest,
     AdminBatchCreateUsersResponse,
@@ -1166,6 +1168,22 @@ def admin_update_online_contest(
         external_id=contest.external_id,
         is_hidden=contest.is_hidden,
     )
+
+
+@router.put("/online-contests/settings", response_model=OnlineContestSettingsOut)
+def admin_update_online_contest_settings(
+    payload: AdminOnlineContestSettingsUpdate,
+    db: Session = Depends(get_db),
+) -> OnlineContestSettingsOut:
+    key = "online_upcoming_days"
+    setting = db.get(SystemSetting, key, with_for_update=True)
+    value = {"days": payload.upcoming_days}
+    if setting is None:
+        db.add(SystemSetting(key=key, value_json=value))
+    else:
+        setting.value_json = value
+    db.commit()
+    return OnlineContestSettingsOut(upcoming_days=payload.upcoming_days)
 
 
 @router.get("/offline-contests", response_model=list[OfflineContestOut])

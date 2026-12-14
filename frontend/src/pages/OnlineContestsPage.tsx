@@ -241,6 +241,8 @@ export function OnlineContestsPage() {
   const [platform, setPlatform] = useState<PlatformFilter>('')
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>('all')
   const [showHidden, setShowHidden] = useState(false)
+  const [upcomingDays, setUpcomingDays] = useState<number | null>(null)
+  const [savingWindow, setSavingWindow] = useState(false)
   const [contests, setContests] = useState<OnlineContestSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
@@ -258,12 +260,16 @@ export function OnlineContestsPage() {
     setLoading(true)
     setError(null)
     try {
-      const list = await api.listOnlineContests({
-        platform: platform || undefined,
-        include_hidden: isAdmin && showHidden,
-        limit: 100,
-      })
+      const [list, settings] = await Promise.all([
+        api.listOnlineContests({
+          platform: platform || undefined,
+          include_hidden: isAdmin && showHidden,
+          limit: 100,
+        }),
+        api.getOnlineContestSettings().catch(() => ({ upcoming_days: null })),
+      ])
       setContests(list)
+      setUpcomingDays(settings.upcoming_days)
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载在线比赛失败')
     } finally {
@@ -310,6 +316,26 @@ export function OnlineContestsPage() {
     }
   }
 
+  const handleUpdateUpcomingDays = async (days: number | null) => {
+    setSavingWindow(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.adminUpdateOnlineContestSettings(days)
+      setUpcomingDays(res.upcoming_days)
+      setNotice(
+        res.upcoming_days != null
+          ? `已设置即将开始的比赛仅展示未来 ${res.upcoming_days} 天内`
+          : '已取消天数限制，展示全部即将开始的比赛'
+      )
+      await loadContests()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '更新显示天数失败')
+    } finally {
+      setSavingWindow(false)
+    }
+  }
+
   const upcomingList = useMemo(
     () =>
       contests
@@ -345,6 +371,25 @@ export function OnlineContestsPage() {
 
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              aria-label="即将开始比赛显示天数"
+              disabled={savingWindow}
+              value={upcomingDays != null ? String(upcomingDays) : ''}
+              onChange={(e) => {
+                const v = e.target.value
+                void handleUpdateUpcomingDays(v ? Number(v) : null)
+              }}
+              className="h-11 rounded-full border border-black/10 bg-white px-4 text-sm font-medium text-[#1D1D1F] shadow-xs focus:border-[#0071E3] focus:outline-none disabled:opacity-50"
+            >
+              <option value="">未开始范围：不限</option>
+              <option value="3">未开始范围：未来 3 天</option>
+              <option value="7">未开始范围：未来 7 天</option>
+              <option value="14">未开始范围：未来 14 天</option>
+              <option value="30">未开始范围：未来 30 天</option>
+              {upcomingDays != null && ![3, 7, 14, 30].includes(upcomingDays) && (
+                <option value={String(upcomingDays)}>未开始范围：未来 {upcomingDays} 天</option>
+              )}
+            </select>
             <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-black/10 bg-white px-4 text-sm font-medium text-[#424245] shadow-xs transition-colors hover:bg-black/[0.02]">
               <input
                 type="checkbox"
@@ -441,11 +486,16 @@ export function OnlineContestsPage() {
           {(phaseFilter === 'all' || phaseFilter === 'upcoming') && (
             <section className="space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-xl font-semibold text-[#1D1D1F]">
-                  即将开始与进行中
-                  <span className="ml-2 text-base font-normal text-[#6E6E73]">
+                <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold text-[#1D1D1F]">
+                  <span>即将开始与进行中</span>
+                  <span className="text-base font-normal text-[#6E6E73]">
                     {upcomingList.length} 场
                   </span>
+                  {upcomingDays != null && (
+                    <span className="rounded-full bg-[#0071E3]/10 px-2.5 py-0.5 text-xs font-semibold text-[#0071E3]">
+                      仅显示未来 {upcomingDays} 天内
+                    </span>
+                  )}
                 </h2>
               </div>
               {upcomingList.length === 0 ? (
