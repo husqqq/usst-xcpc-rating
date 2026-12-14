@@ -1,0 +1,35 @@
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { Navbar } from './components/Navbar'
+import { AuthProvider } from './context/AuthContext'
+import { AdminPage } from './pages/AdminPage'
+import { ContestDetailPage } from './pages/ContestDetailPage'
+import { ContestsPage } from './pages/ContestsPage'
+import { LeaderboardPage } from './pages/LeaderboardPage'
+import { LoginPage } from './pages/LoginPage'
+import { ProfilePage } from './pages/ProfilePage'
+import { SettingsPage } from './pages/SettingsPage'
+
+export function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <div className="min-h-screen bg-slate-50">
+          <Navbar />
+          <main className="mx-auto max-w-6xl px-4 py-6">
+            <Routes>
+              <Route path="/" element={<LeaderboardPage />} />
+              <Route path="/contests" element={<ContestsPage />} />
+              <Route path="/contests/:slug" element={<ContestDetailPage />} />
+              <Route path="/u/:studentId" element={<ProfilePage />} />
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/admin" element={<AdminPage />} />
+            </Routes>
+          </main>
+        </div>
+      </BrowserRouter>
+    </AuthProvider>
+  )
+}
+
+export default App

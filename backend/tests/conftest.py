@@ -1,0 +1,128 @@
+"""Pytest fixtures: unit tests run without DB; integration tests run against real PostgreSQL.
+
+If TEST_DATABASE_URL is set, connects to that PostgreSQL server directly.
+Otherwise, spins up a clean ephemeral local PostgreSQL instance using initdb/pg_ctl
+so `pytest` works out-of-the-box without touching any existing local PostgreSQL data.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+os.environ["SYNC_ENABLED"] = "false"
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "test-admin-secret"
+os.environ["MANUAL_SYNC_COOLDOWN_SECONDS"] = "0"
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.fixture(scope="session")
+def pg_database_url() -> str:
+    env_url = os.environ.get("TEST_DATABASE_URL")
+    if env_url:
+        os.environ["DATABASE_URL"] = env_url
+        yield env_url
+        return
+
+    initdb = shutil.which("initdb")
+    pg_ctl = shutil.which("pg_ctl")
+    if not initdb or not pg_ctl:
+        pytest.skip("PostgreSQL initdb/pg_ctl not found and TEST_DATABASE_URL not set")
+
+    tmpdir = tempfile.mkdtemp(prefix="usst_pg_test_")
+    pgdata = os.path.join(tmpdir, "data")
+    sockdir = os.path.join(tmpdir, "sock")
+    os.makedirs(sockdir, exist_ok=True)
+    port = _find_free_port()
+
+    try:
+        subprocess.run(
+            [initdb, "-D", pgdata, "-U", "postgres", "--auth=trust", "--no-locale", "-E", "UTF8"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            [
+                pg_ctl,
+                "-D",
+                pgdata,
+                "-l",
+                os.path.join(tmpdir, "pg.log"),
+                "-o",
+                f"-h 127.0.0.1 -p {port} -k {sockdir}",
+                "start",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+        db_name = "usst_xcpc_rating_test"
+        admin_url = f"postgresql+psycopg://postgres@127.0.0.1:{port}/postgres"
+        eng = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+        with eng.connect() as conn:
+            conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+        eng.dispose()
+
+        test_url = f"postgresql+psycopg://postgres@127.0.0.1:{port}/{db_name}"
+        os.environ["DATABASE_URL"] = test_url
+        yield test_url
+    finally:
+        subprocess.run(
+            [pg_ctl, "-D", pgdata, "-m", "immediate", "stop"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@pytest.fixture(scope="session")
+def migrated_pg(pg_database_url: str) -> str:
+    # Ensure cached Settings picks up the ephemeral DATABASE_URL before importing app.database
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", pg_database_url)
+    command.upgrade(alembic_cfg, "head")
+    return pg_database_url
+
+
+@pytest.fixture
+def client(migrated_pg: str) -> TestClient:
+    from app.database import SessionLocal
+    from app.main import bootstrap_initial_data, create_app
+
+    with SessionLocal() as db:
+        db.execute(
+            text(
+                "TRUNCATE TABLE external_ratings, season_ratings, rating_history, "
+                "contest_entries, contests, seasons, users RESTART IDENTITY CASCADE"
+            )
+        )
+        db.commit()
+    bootstrap_initial_data()
+
+    app = create_app()
+    with TestClient(app) as c:
+        yield c

@@ -1,0 +1,173 @@
+import type {
+  CanonicalContestPayload,
+  ContestDetailResponse,
+  ContestImportPreviewResponse,
+  ContestSummary,
+  ExternalRatingOut,
+  LeaderboardResponse,
+  SeasonOut,
+  UserProfileResponse,
+  UserSummary,
+} from '../types'
+
+const TOKEN_KEY = 'usst_rating_token'
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token)
+  } else {
+    localStorage.removeItem(TOKEN_KEY)
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken()
+  const headers = new Headers(options.headers || {})
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const res = await fetch(path, { ...options, headers })
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`
+    try {
+      const err = await res.json()
+      if (typeof err.detail === 'string') {
+        message = err.detail
+      } else if (Array.isArray(err.detail)) {
+        message = err.detail.map((d: { msg?: string }) => d.msg || JSON.stringify(d)).join('; ')
+      }
+    } catch {
+      // keep default HTTP status message
+    }
+    throw new Error(message)
+  }
+  if (res.status === 204) {
+    return undefined as T
+  }
+  return (await res.json()) as T
+}
+
+export const api = {
+  // Auth
+  login: (username: string, password: string) =>
+    request<{ access_token: string; token_type: string; user: UserSummary }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  getMe: () => request<UserSummary>('/api/auth/me'),
+  changePassword: (old_password: string, new_password: string) =>
+    request<void>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password, new_password }),
+    }),
+
+  // Public
+  listSeasons: () => request<SeasonOut[]>('/api/seasons'),
+  getLeaderboard: (params?: { season_id?: number; grade?: string; search?: string; only_played?: boolean }) => {
+    const q = new URLSearchParams()
+    if (params?.season_id) q.set('season_id', String(params.season_id))
+    if (params?.grade) q.set('grade', params.grade)
+    if (params?.search) q.set('search', params.search)
+    if (params?.only_played) q.set('only_played', 'true')
+    const qs = q.toString()
+    return request<LeaderboardResponse>(`/api/leaderboard${qs ? `?${qs}` : ''}`)
+  },
+  listContests: (season_id?: number) =>
+    request<ContestSummary[]>(`/api/contests${season_id ? `?season_id=${season_id}` : ''}`),
+  getContestDetail: (slug: string) => request<ContestDetailResponse>(`/api/contests/${encodeURIComponent(slug)}`),
+  getUserProfile: (studentId: string, season_id?: number) =>
+    request<UserProfileResponse>(
+      `/api/users/${encodeURIComponent(studentId)}${season_id ? `?season_id=${season_id}` : ''}`
+    ),
+
+  // Member Profile
+  bindHandles: (payload: { cf_handle: string | null; atcoder_handle: string | null; verify_online?: boolean }) =>
+    request<ExternalRatingOut[]>('/api/profile/handles', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  refreshExternal: () =>
+    request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
+
+  // Admin
+  adminListUsers: () => request<UserSummary[]>('/api/admin/users'),
+  adminCreateUser: (payload: {
+    student_id: string
+    display_name: string
+    grade?: string
+    password?: string
+    is_active?: boolean
+  }) =>
+    request<{ user: UserSummary; initial_password: string }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminBatchCreateUsers: (
+    users: { student_id: string; display_name: string; grade?: string; password?: string }[]
+  ) =>
+    request<{
+      created: { user: UserSummary; initial_password: string }[]
+      skipped: { student_id: string; reason: string }[]
+    }>('/api/admin/users/batch', {
+      method: 'POST',
+      body: JSON.stringify({ users }),
+    }),
+  adminUpdateUser: (
+    studentId: string,
+    payload: {
+      display_name?: string
+      grade?: string
+      is_active?: boolean
+      clear_cf_handle?: boolean
+      clear_atcoder_handle?: boolean
+    }
+  ) =>
+    request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminResetPassword: (studentId: string, new_password?: string) =>
+    request<{ student_id: string; new_password: string }>(
+      `/api/admin/users/${encodeURIComponent(studentId)}/reset-password`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ new_password: new_password || null }),
+      }
+    ),
+  adminResetSeason: (payload: { name: string; initial_rating: number }) =>
+    request<SeasonOut>('/api/admin/seasons/reset', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, algorithm: 'elo_mmr', set_as_current: true }),
+    }),
+  adminActivateSeason: (seasonId: number) =>
+    request<SeasonOut>(`/api/admin/seasons/${seasonId}/activate`, { method: 'POST' }),
+  adminRecalculateSeason: (seasonId: number) =>
+    request<{ season_id: number; recalculated_records: number }>(
+      `/api/admin/seasons/${seasonId}/recalculate`,
+      { method: 'POST' }
+    ),
+  adminPreviewContest: (formData: FormData) =>
+    request<ContestImportPreviewResponse>('/api/admin/contests/preview', {
+      method: 'POST',
+      body: formData,
+    }),
+  adminImportContest: (payload: CanonicalContestPayload) =>
+    request<ContestSummary>('/api/admin/contests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteContest: (contestId: number) =>
+    request<void>(`/api/admin/contests/${contestId}`, { method: 'DELETE' }),
+  adminSyncExternal: () =>
+    request<Record<string, { total: number; ok: number; failed: number }>>('/api/admin/sync-external', {
+      method: 'POST',
+    }),
+}

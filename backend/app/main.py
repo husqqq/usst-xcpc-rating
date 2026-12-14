@@ -1,0 +1,121 @@
+"""FastAPI application entrypoint with admin bootstrap, default season, and background OJ sync."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.database import SessionLocal
+from app.models import Season, User
+from app.platforms.sync_service import sync_all_bound_users
+from app.routers import admin, auth, profile, public
+from app.security import hash_password
+
+logger = logging.getLogger(__name__)
+
+
+def bootstrap_initial_data() -> None:
+    """Ensure the sole super-admin account and an initial active season exist."""
+    settings = get_settings()
+    with SessionLocal() as db:
+        admin_user = db.execute(select(User).where(User.role == "admin")).scalar_one_or_none()
+        if admin_user is None:
+            admin_user = User(
+                username=settings.admin_username,
+                student_id=None,
+                display_name=settings.admin_display_name,
+                password_hash=hash_password(settings.admin_password),
+                role="admin",
+                is_active=True,
+            )
+            db.add(admin_user)
+            logger.info("Bootstrapped sole super-admin account '%s'", settings.admin_username)
+
+        any_season = db.execute(select(Season.id)).scalars().first()
+        if any_season is None:
+            season = Season(
+                name=settings.default_season_name,
+                is_current=True,
+                initial_rating=settings.default_initial_rating,
+                algorithm="elo_mmr",
+                algorithm_config={
+                    "sig_0": 350.0,
+                    "weight_limit": 0.2,
+                    "sig_limit": 80.0,
+                    "drift_per_day": 0.0,
+                    "split_ties": True,
+                },
+            )
+            db.add(season)
+            logger.info("Bootstrapped default season '%s'", settings.default_season_name)
+
+        db.commit()
+
+
+async def _periodic_external_sync() -> None:
+    settings = get_settings()
+    interval = max(1, settings.sync_interval_hours) * 3600
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            def _run() -> None:
+                with SessionLocal() as db:
+                    sync_all_bound_users(db, include_history=False, only_active=True)
+
+            await asyncio.to_thread(_run)
+        except Exception:
+            logger.exception("Periodic external OJ rating sync failed")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings = get_settings()
+    bootstrap_initial_data()
+    task: asyncio.Task[None] | None = None
+    if settings.sync_enabled:
+        task = asyncio.create_task(_periodic_external_sync())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    application = FastAPI(
+        title="USST XCPC Rating System",
+        version="0.1.0",
+        description="USST XCPC 集训队 Rating 管理系统（Elo-MMR + PostgreSQL + DOMjudge/Excel 导入 + CF/AtCoder 同步）",
+        lifespan=lifespan,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    application.include_router(auth.router)
+    application.include_router(public.router)
+    application.include_router(profile.router)
+    application.include_router(admin.router)
+
+    @application.get("/api/health", tags=["system"])
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    return application
+
+
+app = create_app()

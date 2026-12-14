@@ -1,0 +1,117 @@
+"""Tests for DOMjudge, Excel/CSV, and Canonical Contest JSON v1 importers."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import io
+import json
+
+from openpyxl import Workbook
+import pytest
+
+from app.importers import ImportOptions, get_importer
+
+
+def test_domjudge_json_importer_maps_student_ids_and_filters_zero_submissions() -> None:
+    scoreboard = {
+        "rows": [
+            {
+                "rank": 1,
+                "team_id": "10",
+                "score": {"num_solved": 5, "total_time": 320},
+                "problems": [{"problem_id": "A", "num_judged": 1, "solved": True}],
+            },
+            {
+                "rank": 2,
+                "team_id": "11",
+                "score": {"num_solved": 4, "total_time": 180000},  # >100000 => seconds -> 3000 min
+                "problems": [{"problem_id": "A", "num_judged": 2, "solved": True}],
+            },
+            {
+                "rank": 3,
+                "team_id": "12",
+                "score": {"num_solved": 0, "total_time": 0},
+                "problems": [{"problem_id": "A", "num_judged": 0, "num_pending": 0, "solved": False}],
+            },
+            {
+                "rank": 1,
+                "team_id": "13",
+                "score": {"num_solved": 6, "total_time": 200},
+                "problems": [{"problem_id": "A", "num_judged": 1, "solved": True}],
+            },
+        ]
+    }
+    teams = [
+        {"id": "10", "icpc_id": "202601001", "display_name": "张三", "group_ids": ["3"]},
+        {"id": "11", "name": "202601002_李四", "group_ids": ["3"]},
+        {"id": "12", "icpc_id": "202601003", "display_name": "缺考同学", "group_ids": ["3"]},
+        {"id": "13", "icpc_id": "202601099", "display_name": "学长打星", "group_ids": ["5"]},
+    ]
+    groups = [
+        {"id": "3", "name": "Participants", "hidden": False},
+        {"id": "5", "name": "Observer", "hidden": True},
+    ]
+
+    opts = ImportOptions(
+        contest_id="2026-10-18-dj1",
+        title="DOMjudge Test #1",
+        contest_time=datetime(2026, 10, 18, 6, 0, tzinfo=timezone.utc),
+        exclude_zero_submissions=True,
+        teams_bytes=json.dumps(teams).encode("utf-8"),
+        groups_bytes=json.dumps(groups).encode("utf-8"),
+    )
+    payload = get_importer("domjudge").parse(
+        json.dumps(scoreboard).encode("utf-8"), "scoreboard.json", opts
+    )
+
+    sids = [s.student_id for s in payload.standings]
+    assert "202601003" not in sids  # zero-submission excluded
+    by_sid = {s.student_id: s for s in payload.standings}
+    assert by_sid["202601001"].rank == 1
+    assert by_sid["202601001"].is_rated is True
+    assert by_sid["202601002"].penalty == 3000  # converted from seconds
+    assert by_sid["202601099"].is_rated is False  # hidden/Observer group
+
+
+def test_excel_importer_handles_chinese_headers_float_student_id_and_ties() -> None:
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["学号", "姓名", "过题数", "罚时", "是否计分"])
+    ws.append([202601001.0, "张三", 5, "05:20:00", "是"])
+    ws.append([202601002.0, "李四", 4, 300, "是"])
+    ws.append([202601003.0, "王五", 4, 300, "是"])
+    ws.append([202601004.0, "赵六", 2, 120, "是"])
+    ws.append(["合计", "", 15, "", ""])  # summary row should be skipped
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    opts = ImportOptions(
+        contest_id="2026-10-25-ex1",
+        title="Excel Test #1",
+        contest_time=datetime(2026, 10, 25, 6, 0, tzinfo=timezone.utc),
+    )
+    payload = get_importer("excel").parse(buf.getvalue(), "round1.xlsx", opts)
+    by_sid = {s.student_id: s for s in payload.standings}
+
+    assert set(by_sid.keys()) == {"202601001", "202601002", "202601003", "202601004"}
+    assert by_sid["202601001"].penalty == 320  # 5*60 + 20
+    assert by_sid["202601001"].rank == 1
+    assert by_sid["202601002"].rank == 2
+    assert by_sid["202601003"].rank == 2  # tie!
+    assert by_sid["202601004"].rank == 4  # skips 3!
+
+
+def test_csv_importer_rejects_duplicate_student_id() -> None:
+    csv_bytes = (
+        "\ufeffstudent_id,name,solved,penalty\n"
+        "202601001,张三,4,200\n"
+        "202601001,张三重复,3,150\n"
+    ).encode("utf-8")
+    opts = ImportOptions(
+        contest_id="dup-test",
+        title="Dup Test",
+        contest_time=datetime(2026, 10, 25, 6, 0, tzinfo=timezone.utc),
+    )
+    with pytest.raises(ValueError, match="Duplicate student_id"):
+        get_importer("csv").parse(csv_bytes, "dup.csv", opts)

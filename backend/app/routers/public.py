@@ -1,0 +1,331 @@
+"""Public read-only endpoints for leaderboard, contests, seasons, and member profiles."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.database import get_db
+from app.models import (
+    Contest,
+    ContestEntry,
+    ExternalRating,
+    RatingHistory,
+    Season,
+    SeasonRating,
+    User,
+)
+from app.schemas import (
+    ContestDetailResponse,
+    ContestStandingRow,
+    ContestSummary,
+    ExternalRatingOut,
+    LeaderboardResponse,
+    LeaderboardRow,
+    ProfileRatingPoint,
+    SeasonOut,
+    UserProfileResponse,
+    UserSummary,
+)
+
+router = APIRouter(prefix="/api", tags=["public"])
+
+
+def _resolve_season(db: Session, season_id: int | None) -> Season:
+    if season_id is not None:
+        season = db.get(Season, season_id)
+        if season is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Season not found")
+        return season
+    season = db.execute(select(Season).where(Season.is_current.is_(True))).scalar_one_or_none()
+    if season is None:
+        season = db.execute(select(Season).order_by(Season.id.desc())).scalars().first()
+    if season is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No seasons configured")
+    return season
+
+
+def _to_season_out(db: Session, season: Season) -> SeasonOut:
+    cnt = db.execute(
+        select(func.count(Contest.id)).where(Contest.season_id == season.id)
+    ).scalar_one()
+    return SeasonOut(
+        id=season.id,
+        name=season.name,
+        is_current=season.is_current,
+        initial_rating=season.initial_rating,
+        algorithm=season.algorithm,
+        algorithm_config=season.algorithm_config or {},
+        created_at=season.created_at,
+        contests_count=int(cnt),
+    )
+
+
+@router.get("/seasons", response_model=list[SeasonOut])
+def list_seasons(db: Session = Depends(get_db)) -> list[SeasonOut]:
+    seasons = db.execute(select(Season).order_by(Season.is_current.desc(), Season.id.desc())).scalars().all()
+    counts = dict(
+        db.execute(select(Contest.season_id, func.count(Contest.id)).group_by(Contest.season_id)).all()
+    )
+    return [
+        SeasonOut(
+            id=s.id,
+            name=s.name,
+            is_current=s.is_current,
+            initial_rating=s.initial_rating,
+            algorithm=s.algorithm,
+            algorithm_config=s.algorithm_config or {},
+            created_at=s.created_at,
+            contests_count=int(counts.get(s.id, 0)),
+        )
+        for s in seasons
+    ]
+
+
+@router.get("/leaderboard", response_model=LeaderboardResponse)
+def get_leaderboard(
+    season_id: int | None = Query(default=None),
+    grade: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    only_played: bool = Query(default=False, description="仅显示本赛季至少打过1场的队员"),
+    db: Session = Depends(get_db),
+) -> LeaderboardResponse:
+    season = _resolve_season(db, season_id)
+
+    # Active members only (inactive accounts are hidden from public leaderboard)
+    user_stmt = (
+        select(User)
+        .where(User.role == "member", User.is_active.is_(True))
+        .options(selectinload(User.external_ratings))
+    )
+    if grade:
+        user_stmt = user_stmt.where(User.grade == grade.strip())
+    if search:
+        kw = f"%{search.strip()}%"
+        user_stmt = user_stmt.where(
+            (User.student_id.ilike(kw))
+            | (User.display_name.ilike(kw))
+            | (User.cf_handle.ilike(kw))
+            | (User.atcoder_handle.ilike(kw))
+        )
+    users = db.execute(user_stmt).scalars().all()
+
+    sr_rows = (
+        db.execute(select(SeasonRating).where(SeasonRating.season_id == season.id))
+        .scalars()
+        .all()
+    )
+    sr_by_uid = {sr.user_id: sr for sr in sr_rows}
+
+    # Fetch last delta per user for this season
+    last_contest_pairs = {
+        (sr.last_contest_id, sr.user_id)
+        for sr in sr_rows
+        if sr.last_contest_id is not None
+    }
+    last_deltas: dict[int, int] = {}
+    if last_contest_pairs:
+        hist_rows = (
+            db.execute(select(RatingHistory).where(RatingHistory.season_id == season.id))
+            .scalars()
+            .all()
+        )
+        for h in hist_rows:
+            if (h.contest_id, h.user_id) in last_contest_pairs:
+                last_deltas[h.user_id] = h.delta
+
+    items: list[dict] = []
+    for u in users:
+        if not u.student_id:
+            continue
+        sr = sr_by_uid.get(u.id)
+        if only_played and (sr is None or sr.contests_count == 0):
+            continue
+        ext_map = {e.platform: e for e in u.external_ratings}
+        cf_ext = ext_map.get("codeforces")
+        ac_ext = ext_map.get("atcoder")
+        items.append(
+            {
+                "student_id": u.student_id,
+                "display_name": u.display_name,
+                "grade": u.grade,
+                "current_rating": sr.current_rating if sr else season.initial_rating,
+                "max_rating": sr.max_rating if sr else season.initial_rating,
+                "contests_count": sr.contests_count if sr else 0,
+                "last_delta": last_deltas.get(u.id),
+                "cf_handle": u.cf_handle,
+                "cf_rating": cf_ext.current_rating if cf_ext else None,
+                "atcoder_handle": u.atcoder_handle,
+                "atcoder_rating": ac_ext.current_rating if ac_ext else None,
+            }
+        )
+
+    items.sort(
+        key=lambda r: (
+            -r["current_rating"],
+            -r["contests_count"],
+            -r["max_rating"],
+            r["student_id"],
+        )
+    )
+
+    rows = [LeaderboardRow(rank=idx, **item) for idx, item in enumerate(items, start=1)]
+    return LeaderboardResponse(season=_to_season_out(db, season), rows=rows)
+
+
+@router.get("/contests", response_model=list[ContestSummary])
+def list_contests(
+    season_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> list[ContestSummary]:
+    season = _resolve_season(db, season_id)
+    contests = (
+        db.execute(
+            select(Contest)
+            .where(Contest.season_id == season.id)
+            .order_by(Contest.contest_time.desc(), Contest.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    entry_counts = dict(
+        db.execute(
+            select(ContestEntry.contest_id, func.count(ContestEntry.id)).group_by(
+                ContestEntry.contest_id
+            )
+        ).all()
+    )
+    return [
+        ContestSummary(
+            id=c.id,
+            season_id=c.season_id,
+            slug=c.slug,
+            title=c.title,
+            contest_time=c.contest_time,
+            source_type=c.source_type,
+            weight=c.weight,
+            is_rated=c.is_rated,
+            participants_count=int(entry_counts.get(c.id, 0)),
+        )
+        for c in contests
+    ]
+
+
+@router.get("/contests/{slug}", response_model=ContestDetailResponse)
+def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetailResponse:
+    contest = (
+        db.execute(
+            select(Contest)
+            .where(Contest.slug == slug)
+            .options(
+                selectinload(Contest.entries).selectinload(ContestEntry.user),
+                selectinload(Contest.rating_history),
+            )
+        )
+        .scalar_one_or_none()
+    )
+    if contest is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contest not found")
+
+    hist_by_uid = {h.user_id: h for h in contest.rating_history}
+    ordered_entries = sorted(
+        contest.entries,
+        key=lambda e: (not e.is_rated, e.rank, -e.solved, e.penalty, e.user.student_id or ""),
+    )
+
+    standings: list[ContestStandingRow] = []
+    for entry in ordered_entries:
+        u = entry.user
+        h = hist_by_uid.get(entry.user_id)
+        standings.append(
+            ContestStandingRow(
+                rank=entry.rank,
+                student_id=u.student_id or u.username,
+                display_name=u.display_name,
+                grade=u.grade,
+                is_active=u.is_active,
+                solved=entry.solved,
+                penalty=entry.penalty,
+                is_rated=entry.is_rated,
+                old_rating=h.old_rating if h else None,
+                new_rating=h.new_rating if h else None,
+                delta=h.delta if h else None,
+                perf_rating=h.perf_rating if h else None,
+            )
+        )
+
+    summary = ContestSummary(
+        id=contest.id,
+        season_id=contest.season_id,
+        slug=contest.slug,
+        title=contest.title,
+        contest_time=contest.contest_time,
+        source_type=contest.source_type,
+        weight=contest.weight,
+        is_rated=contest.is_rated,
+        participants_count=len(standings),
+    )
+    return ContestDetailResponse(contest=summary, standings=standings)
+
+
+@router.get("/users/{student_id}", response_model=UserProfileResponse)
+def get_user_profile(
+    student_id: str,
+    season_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> UserProfileResponse:
+    user = (
+        db.execute(
+            select(User)
+            .where(User.student_id == student_id, User.role == "member")
+            .options(selectinload(User.external_ratings))
+        )
+        .scalar_one_or_none()
+    )
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+
+    season = _resolve_season(db, season_id)
+    sr = db.get(SeasonRating, (season.id, user.id))
+
+    history_rows = (
+        db.execute(
+            select(RatingHistory, Contest)
+            .join(Contest, Contest.id == RatingHistory.contest_id)
+            .where(RatingHistory.season_id == season.id, RatingHistory.user_id == user.id)
+            .order_by(Contest.contest_time.asc(), Contest.id.asc())
+        )
+        .all()
+    )
+
+    history = [
+        ProfileRatingPoint(
+            contest_id=c.id,
+            contest_slug=c.slug,
+            contest_title=c.title,
+            contest_time=c.contest_time,
+            rank=h.rank,
+            old_rating=h.old_rating,
+            new_rating=h.new_rating,
+            delta=h.delta,
+            perf_rating=h.perf_rating,
+            sig_after=round(h.sig_after, 2),
+        )
+        for h, c in history_rows
+    ]
+
+    ext_list = [
+        ExternalRatingOut.model_validate(er)
+        for er in sorted(user.external_ratings, key=lambda e: e.platform)
+    ]
+
+    return UserProfileResponse(
+        user=UserSummary.model_validate(user),
+        season=_to_season_out(db, season),
+        current_rating=sr.current_rating if sr else season.initial_rating,
+        max_rating=sr.max_rating if sr else season.initial_rating,
+        contests_count=sr.contests_count if sr else 0,
+        history=history,
+        external_ratings=ext_list,
+    )
