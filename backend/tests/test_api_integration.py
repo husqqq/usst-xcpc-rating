@@ -458,3 +458,66 @@ def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
     # Reverting the weight must yield exactly the original rating history.
     assert client.patch(endpoint, headers=admin, json={"weight": first["weight"]}).status_code == 200
     assert client.get(profile).json()["history"] == original
+
+
+def test_update_member_grade_does_not_affect_rating(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    sids = ["2024010001", "2024010002", "2025010003"]
+    batch = client.post(
+        "/api/admin/users/batch",
+        headers=admin,
+        json={
+            "users": [
+                {"student_id": sids[0], "display_name": "降转队员", "grade": "2024级", "password": "pass123"},
+                {"student_id": sids[1], "display_name": "对照队员A", "grade": "2024级", "password": "pass123"},
+                {"student_id": sids[2], "display_name": "对照队员B", "grade": "2025级", "password": "pass123"},
+            ]
+        },
+    )
+    assert batch.status_code == 201
+    contest = client.post(
+        "/api/admin/contests",
+        headers=admin,
+        json={
+            "contest_id": "grade-check-round",
+            "title": "年级变更对照赛",
+            "contest_time": "2026-10-12T14:00:00+08:00",
+            "standings": [
+                {"student_id": sids[0], "solved": 6, "penalty": 180},
+                {"student_id": sids[1], "solved": 4, "penalty": 200},
+                {"student_id": sids[2], "solved": 2, "penalty": 120},
+            ],
+        },
+    )
+    assert contest.status_code == 201
+
+    before_lb = client.get("/api/leaderboard").json()["rows"]
+    before_profile = client.get(f"/api/users/{sids[0]}").json()
+    assert before_profile["user"]["grade"] == "2024级"
+
+    # Change grade (e.g. 降转 2024级 -> 2025级)
+    member_auth = _login(client, sids[0], "pass123")
+    assert client.patch(f"/api/admin/users/{sids[0]}", headers=member_auth, json={"grade": "2025级"}).status_code == 403
+    res = client.patch(f"/api/admin/users/{sids[0]}", headers=admin, json={"grade": "  2025级  "})
+    assert res.status_code == 200
+    assert res.json()["grade"] == "2025级"
+
+    after_lb = client.get("/api/leaderboard").json()["rows"]
+    after_profile = client.get(f"/api/users/{sids[0]}").json()
+    assert after_profile["user"]["grade"] == "2025级"
+    assert after_profile["current_rating"] == before_profile["current_rating"]
+    assert after_profile["max_rating"] == before_profile["max_rating"]
+    assert after_profile["contests_count"] == before_profile["contests_count"]
+    assert after_profile["history"] == before_profile["history"]
+
+    # Every member's rank and rating on leaderboard must be identical; only target grade changed.
+    assert len(after_lb) == len(before_lb)
+    for b, a in zip(before_lb, after_lb, strict=True):
+        expected_grade = "2025级" if b["student_id"] == sids[0] else b["grade"]
+        assert a == {**b, "grade": expected_grade}
+
+    # Empty string clears grade without touching rating.
+    clear_res = client.patch(f"/api/admin/users/{sids[0]}", headers=admin, json={"grade": ""})
+    assert clear_res.status_code == 200
+    assert clear_res.json()["grade"] is None
+    assert client.get(f"/api/users/{sids[0]}").json()["current_rating"] == before_profile["current_rating"]

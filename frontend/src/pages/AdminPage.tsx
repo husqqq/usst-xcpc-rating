@@ -197,6 +197,16 @@ export function AdminPage() {
     }
   }
 
+  const handleUpdateGrade = async (u: AdminMember, grade: string) => {
+    if (!u.student_id) return
+    setError(null)
+    const updated = await api.adminUpdateUser(u.student_id, { grade })
+    flash(
+      `已将 ${u.display_name} (${u.student_id}) 的年级修改为「${updated.grade || '未填写'}」，Rating 未受影响`
+    )
+    await loadAll()
+  }
+
   const handleResetPwd = async (studentId: string) => {
     setError(null)
     try {
@@ -684,6 +694,7 @@ export function AdminPage() {
             users={users}
             busy={busy}
             onToggleActive={handleToggleActive}
+            onUpdateGrade={handleUpdateGrade}
             onResetPassword={handleResetPwd}
             onDelete={handleDeleteMember}
           />

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { KeyRound, Search, Trash2, UserCheck, UserX } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { KeyRound, Pencil, Search, Trash2, UserCheck, UserX } from 'lucide-react'
 import type { AdminMember } from '../types'
 
 interface Props {
   users: AdminMember[]
   busy: boolean
   onToggleActive: (member: AdminMember) => void
+  onUpdateGrade: (member: AdminMember, grade: string) => Promise<void>
   onResetPassword: (studentId: string) => void
   onDelete: (member: AdminMember) => Promise<void>
 }
@@ -14,17 +15,58 @@ const field = 'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAF
 const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50'
 const emptyFilters = { query: '', grade: '', status: '', participation: '' }
 
-export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, onDelete }: Props) {
+export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, onResetPassword, onDelete }: Props) {
   const [filters, setFilters] = useState(emptyFilters)
   const [target, setTarget] = useState<AdminMember | null>(null)
+  const [gradeTarget, setGradeTarget] = useState<AdminMember | null>(null)
+  const [gradeDraft, setGradeDraft] = useState('')
+  const [gradeSaving, setGradeSaving] = useState(false)
+  const [gradeError, setGradeError] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
+  const gradeDialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     if (target) dialog.current?.showModal()
   }, [target])
+  useEffect(() => {
+    if (gradeTarget) gradeDialog.current?.showModal()
+  }, [gradeTarget])
 
   const grades = [...new Set(users.map((u) => u.grade || '未填写'))].sort((a, b) =>
     b.localeCompare(a, 'zh-CN', { numeric: true })
   )
+  const presetGrades = [...new Set(users.map((u) => u.grade?.trim()).filter((g): g is string => Boolean(g)))].sort(
+    (a, b) => b.localeCompare(a, 'zh-CN', { numeric: true })
+  )
+
+  function openGradeEditor(member: AdminMember) {
+    setGradeError('')
+    setGradeDraft(member.grade ?? '')
+    setGradeTarget(member)
+  }
+
+  async function saveGrade(e: FormEvent) {
+    e.preventDefault()
+    if (!gradeTarget || gradeSaving || busy) return
+    const trimmed = gradeDraft.trim()
+    if (trimmed.length > 32) {
+      setGradeError('年级长度不能超过 32 个字符')
+      return
+    }
+    if (trimmed === (gradeTarget.grade ?? '')) {
+      gradeDialog.current?.close()
+      return
+    }
+    setGradeSaving(true)
+    setGradeError('')
+    try {
+      await onUpdateGrade(gradeTarget, trimmed)
+      gradeDialog.current?.close()
+    } catch (err) {
+      setGradeError(err instanceof Error ? err.message : '修改年级失败，请重试')
+    } finally {
+      setGradeSaving(false)
+    }
+  }
   const keywords = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const matches = users.filter((u) => {
     if (filters.grade && (u.grade || '未填写') !== filters.grade) return false
@@ -94,7 +136,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
           </select>
         </div>
         <p className="text-sm text-[#6E6E73]">
-          只可删除从未参赛的账号。场次包含所有赛季的打星和不计分记录。
+          点击年级可单独调整（如降转变更），不影响任何赛季的 Rating；只可删除从未参赛的账号。
         </p>
       </div>
       <table className="block w-full text-left md:table">
@@ -115,7 +157,19 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
                 <div className="font-semibold break-all">{u.display_name}</div>
                 <div className="font-mono text-base text-[#6E6E73]">{u.student_id}</div>
               </td>
-              <td className="text-right text-base text-[#424245] md:px-3 md:text-left">{u.grade || '未填写'}</td>
+              <td className="text-right text-base text-[#424245] md:px-3 md:text-left">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => openGradeEditor(u)}
+                  title="修改年级（不影响 Rating）"
+                  aria-label={`修改 ${u.display_name} 的年级`}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full px-2.5 py-1 text-base text-[#424245] transition-colors hover:bg-[#0071E3]/10 hover:text-[#0071E3] disabled:opacity-50"
+                >
+                  <span>{u.grade || '未填写'}</span>
+                  <Pencil size={14} className="shrink-0 opacity-70" />
+                </button>
+              </td>
               <td className="md:px-3">
                 <span className={'rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap ' +
                   (u.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800')}>
@@ -167,6 +221,87 @@ export function MemberDirectory({ users, busy, onToggleActive, onResetPassword, 
           {users.length ? '没有符合筛选条件的队员' : '暂无队员账号'}
         </div>
       )}
+      <dialog
+        ref={gradeDialog}
+        aria-labelledby="edit-grade-title"
+        onClose={() => setGradeTarget(null)}
+        onCancel={(e) => {
+          if (gradeSaving) e.preventDefault()
+        }}
+        className="m-auto w-[min(450px,92vw)] rounded-3xl p-6 text-[#1D1D1F] shadow-xl backdrop:bg-black/30"
+      >
+        {gradeTarget && (
+          <form onSubmit={saveGrade} className="space-y-5">
+            <div>
+              <h3 id="edit-grade-title" className="text-xl font-semibold">修改队员年级</h3>
+              <p className="mt-2 break-all font-medium">
+                {gradeTarget.display_name} · <span className="font-mono text-[#6E6E73]">{gradeTarget.student_id}</span>
+              </p>
+              <p className="mt-1 text-sm text-[#6E6E73]">当前年级：{gradeTarget.grade || '未填写'}</p>
+            </div>
+            <div>
+              <label htmlFor="member-grade-input" className="mb-1.5 block text-base font-medium">
+                新年级（留空可清除）
+              </label>
+              <input
+                id="member-grade-input"
+                type="text"
+                maxLength={32}
+                value={gradeDraft}
+                disabled={gradeSaving}
+                onChange={(e) => setGradeDraft(e.target.value)}
+                placeholder="例如：2025级"
+                className={field}
+                autoFocus
+              />
+              {presetGrades.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {presetGrades.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      disabled={gradeSaving}
+                      onClick={() => setGradeDraft(g)}
+                      className={`rounded-full px-3 py-1 text-sm font-medium transition-colors ${
+                        gradeDraft.trim() === g
+                          ? 'bg-[#0071E3] text-white'
+                          : 'bg-[#F5F5F7] text-[#424245] hover:bg-black/[0.08]'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="text-sm leading-relaxed text-[#6E6E73]">
+              仅更新个人档案与排行榜上的年级展示和筛选归属，不会影响任何赛季的 Rating 及历史比赛记录。
+            </p>
+            {gradeError && (
+              <p role="alert" className="text-base text-rose-700">
+                {gradeError}
+              </p>
+            )}
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={gradeSaving}
+                className="h-11 rounded-full bg-[#F5F5F7] px-5 font-medium"
+                onClick={() => gradeDialog.current?.close()}
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={gradeSaving || busy || gradeDraft.trim() === (gradeTarget.grade ?? '')}
+                className="h-11 rounded-full bg-[#0071E3] px-5 font-medium text-white hover:bg-[#0077ED] disabled:opacity-50"
+              >
+                {gradeSaving ? '正在保存…' : '保存年级'}
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
       <dialog
         ref={dialog}
         aria-labelledby="delete-member-title"
