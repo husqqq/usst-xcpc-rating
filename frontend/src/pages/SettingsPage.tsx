@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Plus, RefreshCw, Save, Star, X } from 'lucide-react'
+import { Camera, Plus, RefreshCw, Save, Star, Trash2, X } from 'lucide-react'
 import { api } from '../api/client'
+import { UserAvatar } from '../components/UserAvatar'
 import { useAuth } from '../context/AuthContext'
+import { prepareAvatarFile } from '../utils/avatar'
 
 const MAX_HANDLES = 5
 
@@ -149,6 +151,11 @@ export function SettingsPage() {
   const [pwdMsg, setPwdMsg] = useState<string | null>(null)
   const [pwdErr, setPwdErr] = useState<string | null>(null)
 
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarMsg, setAvatarMsg] = useState<string | null>(null)
+  const [avatarErr, setAvatarErr] = useState<string | null>(null)
+  const avatarInputRef = useRef<HTMLInputElement | null>(null)
+
   useEffect(() => {
     if (user) {
       setCfHandles(user.cf_handles?.length ? user.cf_handles : user.cf_handle ? [user.cf_handle] : [])
@@ -207,6 +214,37 @@ export function SettingsPage() {
     }
   }
 
+  const handleAvatarUpload = async (file: File) => {
+    setAvatarMsg(null)
+    setAvatarErr(null)
+    setAvatarBusy(true)
+    try {
+      const prepared = await prepareAvatarFile(file)
+      await api.uploadMyAvatar(prepared)
+      await refreshMe()
+      setAvatarMsg('头像已更新！')
+    } catch (err) {
+      setAvatarErr(err instanceof Error ? err.message : '头像上传失败')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
+  const handleAvatarRemove = async () => {
+    setAvatarMsg(null)
+    setAvatarErr(null)
+    setAvatarBusy(true)
+    try {
+      await api.deleteMyAvatar()
+      await refreshMe()
+      setAvatarMsg('已恢复默认头像')
+    } catch (err) {
+      setAvatarErr(err instanceof Error ? err.message : '移除头像失败')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
   const handleChangePwd = async (e: React.FormEvent) => {
     e.preventDefault()
     setPwdMsg(null)
@@ -224,6 +262,69 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-2xl space-y-8">
       <h1 className="text-3xl font-semibold tracking-tight text-[#1D1D1F] sm:text-4xl">个人设置</h1>
+
+      <div className="apple-card p-7">
+        <h2 className="text-xl font-semibold text-[#1D1D1F]">个人头像</h2>
+        <p className="mt-1 text-base text-[#6E6E73]">
+          上传一张照片作为头像，将在总榜、个人主页、荣誉墙与比赛榜单的姓名旁展示（自动居中裁剪为正方形）
+        </p>
+
+        {avatarMsg && (
+          <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base text-emerald-700">
+            {avatarMsg}
+          </div>
+        )}
+        {avatarErr && (
+          <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-base text-rose-700">
+            {avatarErr}
+          </div>
+        )}
+
+        <div className="mt-5 flex flex-wrap items-center gap-5">
+          <UserAvatar
+            name={user.display_name}
+            avatarUrl={user.avatar_url}
+            isActive={user.is_active}
+            size="xl"
+            editable
+            uploading={avatarBusy}
+            onSelectFile={handleAvatarUpload}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (f) void handleAvatarUpload(f)
+              }}
+            />
+            <button
+              type="button"
+              disabled={avatarBusy}
+              onClick={() => avatarInputRef.current?.click()}
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-[#0071E3] px-5 text-base font-medium text-white shadow-xs hover:bg-[#0077ED] disabled:opacity-50"
+            >
+              <Camera className="h-4 w-4" />
+              {avatarBusy ? '上传中...' : user.avatar_url ? '更换头像' : '上传头像'}
+            </button>
+            {user.avatar_url && (
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={handleAvatarRemove}
+                className="inline-flex h-11 items-center gap-1.5 rounded-full border border-black/10 bg-[#F5F5F7] px-4 text-base font-medium text-[#424245] hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                移除头像
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
 
       {user.role === 'member' && (
         <div className="apple-card p-7">

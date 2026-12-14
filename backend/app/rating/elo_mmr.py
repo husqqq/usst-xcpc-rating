@@ -200,14 +200,38 @@ class EloMMRAlgorithm(RatingAlgorithm):
     def __init__(self, initial_rating: int = 1400, config: dict[str, Any] | None = None) -> None:
         super().__init__(initial_rating=initial_rating, config=config)
         cfg = self.config
-        self.sig_0: float = float(cfg.get("sig_0", 350.0))
-        self.weight_limit: float = float(cfg.get("weight_limit", 0.2))
-        self.sig_limit: float = float(cfg.get("sig_limit", 80.0))
-        self.drift_per_day: float = float(cfg.get("drift_per_day", 0.0))
-        self.split_ties: bool = bool(cfg.get("split_ties", True))
-        self.transfer_speed: float = float(cfg.get("transfer_speed", 1.0))
-        self.perf_ceiling: float = float(cfg.get("perf_ceiling", 10000.0))
-        self.history_len: int = int(cfg.get("history_len", 1000))
+
+        def number(key: str, default: float) -> float:
+            value = cfg.get(key, default)
+            try:
+                result = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{key} must be a finite number") from exc
+            if isinstance(value, bool) or not math.isfinite(result):
+                raise ValueError(f"{key} must be a finite number")
+            return result
+
+        self.sig_0 = number("sig_0", 350.0)
+        self.weight_limit = number("weight_limit", 0.2)
+        self.sig_limit = number("sig_limit", 80.0)
+        self.drift_per_day = number("drift_per_day", 0.0)
+        self.split_ties = bool(cfg.get("split_ties", True))
+        self.transfer_speed = number("transfer_speed", 1.0)
+        self.perf_ceiling = number("perf_ceiling", 10000.0)
+        history_len = number("history_len", 1000)
+        if not history_len.is_integer() or history_len < 1:
+            raise ValueError("history_len must be a positive integer")
+        self.history_len = int(history_len)
+        for key, value in (
+            ("sig_0", self.sig_0),
+            ("weight_limit", self.weight_limit),
+            ("sig_limit", self.sig_limit),
+            ("beta", number("beta", 1.0)),
+        ):
+            if value <= 0:
+                raise ValueError(f"{key} must be positive")
+        if self.drift_per_day < 0:
+            raise ValueError("drift_per_day must be nonnegative")
 
     def _compute_sig_perf(self, weight: float) -> float:
         discrete_perf = (1.0 + 1.0 / weight) * (self.sig_limit**2)

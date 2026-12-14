@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ExternalLink, GraduationCap, RefreshCw, Search, X } from 'lucide-react'
+import { Archive, ExternalLink, GraduationCap, RefreshCw, Search, X } from 'lucide-react'
 import { api } from '../api/client'
 import { RatingBadge } from '../components/RatingBadge'
 import { TopThreePodium } from '../components/TopThreePodium'
+import { UserAvatar } from '../components/UserAvatar'
 import type { LeaderboardResponse, SeasonOut } from '../types'
 import { formatDelta, getCfRatingTier } from '../utils/colors'
 
@@ -178,7 +179,8 @@ export function LeaderboardPage() {
               >
                 {seasons.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} {s.is_current ? '（当前赛季）' : '（历史归档）'}
+                    {s.name}{' '}
+                    {s.is_current ? '（当前赛季）' : s.is_frozen ? '（已定格）' : '（历史归档）'}
                   </option>
                 ))}
               </select>
@@ -299,6 +301,19 @@ export function LeaderboardPage() {
         )}
       </div>
 
+      {data?.is_frozen && !data.season.is_current && (
+        <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-black/[0.08] bg-white px-5 py-3 text-sm text-[#424245] shadow-xs">
+          <Archive className="h-4 w-4 shrink-0 text-[#6E6E73]" />
+          <span>
+            <strong className="font-semibold text-[#1D1D1F]">历史赛季定格榜单</strong>
+            {data.frozen_at
+              ? `（定格于 ${new Date(data.frozen_at).toLocaleDateString('zh-CN')}）`
+              : ''}
+            · 完整保留该赛季结束时所有活跃队员的排名与战绩，不受后续退队或不活跃状态影响
+          </span>
+        </div>
+      )}
+
       {isReplaying && (
         <div
           role="status"
@@ -404,10 +419,16 @@ export function LeaderboardPage() {
                         <td className="px-5 py-4">
                           <Link
                             to={`/u/${encodeURIComponent(row.student_id)}?season=${data.season.id}`}
-                            className="text-lg font-semibold transition-opacity hover:underline hover:opacity-80"
+                            className="inline-flex items-center gap-2.5 text-lg font-semibold transition-opacity hover:underline hover:opacity-80"
                             style={{ color: tier.color }}
                           >
-                            {row.display_name}
+                            <UserAvatar
+                              name={row.display_name}
+                              avatarUrl={row.avatar_url}
+                              rating={row.current_rating}
+                              size="sm"
+                            />
+                            <span>{row.display_name}</span>
                           </Link>
                         </td>
                         <td className="px-5 py-4 text-base text-[#6E6E73]">

@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timezone
 from typing import Any
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
 
+from app.avatar_service import delete_user_avatar, read_validated_avatar, save_user_avatar
 from app.database import get_db
 from app.deps import require_admin
 from app.importers import ImportOptions, get_importer, normalize_canonical_standings
-from app.models import Contest, ContestEntry, ExternalRating, Season, User
-from app.platforms.sync_service import sync_all_bound_users, sync_user_platform_handles
-from app.rating import list_rating_algorithms
+from app.models import Contest, ContestEntry, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating, User
+from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
+from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
+from app.season_snapshot_service import freeze_season_leaderboard
 from app.schemas import (
+    MAX_EXTERNAL_HANDLES_PER_PLATFORM,
     AdminBatchCreateUsersRequest,
     AdminBatchCreateUsersResponse,
     AdminCreatedUserOut,
@@ -153,6 +161,10 @@ def admin_delete_user(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
     if expected_user_id is not None and user.id != expected_user_id:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该学号已重新建号，请刷新后核对")
+    if db.scalar(select(HonorAwardMember.award_id).where(HonorAwardMember.user_id == user.id).limit(1)):
+        raise HTTPException(
+            status_code=409, detail=f"学号 {student_id} 已有获奖记录，不能删除。如已退队，请设为不活跃。"
+        )
     if db.scalar(select(ContestEntry.id).where(ContestEntry.user_id == user.id).limit(1)) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -170,6 +182,7 @@ def admin_update_user(
 ) -> UserSummary:
     user = db.execute(
         select(User).where(User.student_id == student_id, User.role == "member")
+        .options(selectinload(User.external_ratings)).with_for_update()
     ).scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
@@ -181,27 +194,29 @@ def admin_update_user(
     if payload.is_active is not None:
         user.is_active = payload.is_active
 
-    if payload.clear_cf_handle:
-        sync_user_platform_handles(db, user, "codeforces", [], verify_online=False)
-    elif payload.cf_handle is not None:
-        cleaned = payload.cf_handle.strip()
-        sync_user_platform_handles(
-            db, user, "codeforces", [cleaned] if cleaned else [], verify_online=False
-        )
+    try:
+        for platform, clear, handles, single, existing in (
+            ("codeforces", payload.clear_cf_handle, payload.cf_handles, payload.cf_handle, user.cf_handles),
+            ("atcoder", payload.clear_atcoder_handle, payload.atcoder_handles, payload.atcoder_handle, user.atcoder_handles),
+        ):
+            if clear:
+                handles = []
+            elif handles is None:
+                if single is None:
+                    continue
+                cleaned = single.strip()
+                handles = []
+                if cleaned:
+                    handles = [cleaned] + [h for h in existing if h.lower() != cleaned.lower()]
+                    handles = handles[:MAX_EXTERNAL_HANDLES_PER_PLATFORM]
+            sync_user_platform_handles(db, user, platform, handles, verify_online=False)
+        db.commit()
+    except (IntegrityError, HandleConflict) as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="该平台账号已被其他队员绑定或发生并发冲突，请重试") from exc
 
-    if payload.clear_atcoder_handle:
-        sync_user_platform_handles(db, user, "atcoder", [], verify_online=False)
-    elif payload.atcoder_handle is not None:
-        cleaned = payload.atcoder_handle.strip()
-        sync_user_platform_handles(
-            db, user, "atcoder", [cleaned] if cleaned else [], verify_online=False
-        )
-
-    db.commit()
-    refreshed = db.execute(
-        select(User).where(User.id == user.id).options(selectinload(User.external_ratings))
-    ).scalar_one()
-    return UserSummary.model_validate(refreshed)
+    db.refresh(user, ["external_ratings"])
+    return UserSummary.model_validate(user)
 
 
 @router.post("/users/{student_id}/reset-password", response_model=AdminResetPasswordResponse)
@@ -221,9 +236,57 @@ def admin_reset_password(
     return AdminResetPasswordResponse(student_id=student_id, new_password=new_pwd)
 
 
+@router.post("/users/{student_id}/avatar", response_model=UserSummary)
+async def admin_upload_user_avatar(
+    student_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> UserSummary:
+    user_id = db.scalar(
+        select(User.id).where(User.student_id == student_id, User.role == "member")
+    )
+    if user_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
+    data, content_type = await read_validated_avatar(file)
+    user = save_user_avatar(db, user_id, data, content_type)
+    return UserSummary.model_validate(user)
+
+
+@router.delete("/users/{student_id}/avatar", response_model=UserSummary)
+def admin_delete_user_avatar(
+    student_id: str,
+    db: Session = Depends(get_db),
+) -> UserSummary:
+    user_id = db.scalar(
+        select(User.id).where(User.student_id == student_id, User.role == "member")
+    )
+    if user_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
+    user = delete_user_avatar(db, user_id)
+    return UserSummary.model_validate(user)
+
+
 # ============================================================
 # 2. Season Management & Season Reset (back to 1400)
 # ============================================================
+
+
+def _clear_current_season(db: Session, target_id: int | None = None) -> None:
+    # Serialize even when bootstrapping an empty seasons table.
+    db.execute(select(func.pg_advisory_xact_lock(78292, 0)))
+    seasons = db.scalars(
+        select(Season).order_by(Season.id).with_for_update().execution_options(populate_existing=True)
+    ).all()
+    for current in seasons:
+        if not current.is_current or current.id == target_id:
+            continue
+        if current.replay_status in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="请等待当前赛季后台重算完成后再开启新赛季")
+        # Preserve a reactivated season's original roster. Only manual freeze replaces it.
+        if current.frozen_at is None:
+            freeze_season_leaderboard(db, current)
+        current.is_current = False
+    db.flush()
 
 
 @router.post("/seasons", response_model=SeasonOut, status_code=status.HTTP_201_CREATED)
@@ -238,12 +301,18 @@ def admin_create_or_reset_season(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"不支持的算法 '{payload.algorithm}'，可用: {list_rating_algorithms()}",
         )
+    try:
+        get_rating_algorithm(
+            name=payload.algorithm, initial_rating=payload.initial_rating, config=payload.algorithm_config
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     dup = db.execute(select(Season.id).where(Season.name == payload.name.strip())).scalar_one_or_none()
     if dup is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="赛季名称已存在")
 
     if payload.set_as_current:
-        db.execute(update(Season).values(is_current=False))
+        _clear_current_season(db)
 
     season = Season(
         name=payload.name.strip(),
@@ -255,19 +324,29 @@ def admin_create_or_reset_season(
     db.add(season)
     db.commit()
     db.refresh(season)
-    return SeasonOut(
-        id=season.id,
-        name=season.name,
-        is_current=season.is_current,
-        initial_rating=season.initial_rating,
-        algorithm=season.algorithm,
-        algorithm_config=season.algorithm_config or {},
-        replay_status=season.replay_status,
-        replay_error=season.replay_error,
-        replay_updated_at=season.replay_updated_at,
-        created_at=season.created_at,
-        contests_count=0,
-    )
+    return SeasonOut.model_validate(season)
+
+
+def _season_with_count(db: Session, season: Season) -> SeasonOut:
+    count = db.scalar(select(func.count(Contest.id)).where(Contest.season_id == season.id))
+    return SeasonOut.model_validate(season).model_copy(update={"contests_count": count})
+
+
+@router.post("/seasons/{season_id}/freeze", response_model=SeasonOut)
+def admin_freeze_season(season_id: int, db: Session = Depends(get_db)) -> SeasonOut:
+    """Explicitly rebuild an archive from today's active membership."""
+    season = db.get(Season, season_id, with_for_update=True)
+    if season is None:
+        raise HTTPException(status_code=404, detail="赛季不存在")
+    if season.is_current:
+        raise HTTPException(status_code=409, detail="只能定格非当前赛季")
+    if season.replay_status in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="请等待赛季后台重算完成后再定格")
+    freeze_season_leaderboard(db, season)
+    db.refresh(season)
+    result = _season_with_count(db, season)
+    db.commit()
+    return result
 
 
 @router.post("/seasons/{season_id}/activate", response_model=SeasonOut)
@@ -275,33 +354,33 @@ def admin_activate_season(season_id: int, db: Session = Depends(get_db)) -> Seas
     season = db.get(Season, season_id)
     if season is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="赛季不存在")
-    db.execute(update(Season).values(is_current=False))
+    _clear_current_season(db, season_id)
     season.is_current = True
     db.commit()
     db.refresh(season)
-    cnt = db.execute(select(func.count(Contest.id)).where(Contest.season_id == season.id)).scalar_one()
-    return SeasonOut(
-        id=season.id,
-        name=season.name,
-        is_current=season.is_current,
-        initial_rating=season.initial_rating,
-        algorithm=season.algorithm,
-        algorithm_config=season.algorithm_config or {},
-        replay_status=season.replay_status,
-        replay_error=season.replay_error,
-        replay_updated_at=season.replay_updated_at,
-        created_at=season.created_at,
-        contests_count=int(cnt),
-    )
+    return _season_with_count(db, season)
 
 
-def _mark_seasons_queued(db: Session, season_ids: set[int] | list[int]) -> None:
+def _mark_seasons_queued(db: Session, season_ids: set[int] | list[int]) -> datetime:
+    db.scalars(
+        select(Season.id).where(Season.id.in_(season_ids)).order_by(Season.id).with_for_update()
+    ).all()
     now = datetime.now(timezone.utc)
     db.execute(
         update(Season)
         .where(Season.id.in_(list(season_ids)))
-        .values(replay_status="queued", replay_error=None, replay_updated_at=now)
+        .values(
+            replay_requested_version=Season.replay_requested_version + 1,
+            replay_status="queued", replay_error=None, replay_updated_at=now,
+        )
     )
+    return now
+
+
+def _last_records(season: Season) -> int | None:
+    if season.replay_last_records is not None:
+        return season.replay_last_records
+    return replay_manager.get_last_records(season.id)
 
 
 @router.post(
@@ -313,16 +392,13 @@ def admin_recalculate_season(season_id: int, db: Session = Depends(get_db)) -> S
     season = db.get(Season, season_id)
     if season is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="赛季不存在")
-    now = datetime.now(timezone.utc)
-    season.replay_status = "queued"
-    season.replay_error = None
-    season.replay_updated_at = now
+    now = _mark_seasons_queued(db, {season_id})
     db.commit()
     replay_manager.enqueue(season_id)
     return SeasonReplayStatusOut(
         season_id=season_id,
         status="queued",
-        last_recalculated_records=replay_manager.get_last_records(season_id),
+        last_recalculated_records=_last_records(season),
         last_error=None,
         updated_at=now,
     )
@@ -338,7 +414,7 @@ def admin_get_season_replay_status(
     return SeasonReplayStatusOut(
         season_id=season_id,
         status=season.replay_status,
-        last_recalculated_records=replay_manager.get_last_records(season_id),
+        last_recalculated_records=_last_records(season),
         last_error=season.replay_error,
         updated_at=season.replay_updated_at,
     )
@@ -347,6 +423,16 @@ def admin_get_season_replay_status(
 # ============================================================
 # 3. Contest Preview, Import, Edit, Delete (All trigger Full Replay)
 # ============================================================
+
+
+MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024
+
+
+async def _read_import_file(file: UploadFile) -> bytes:
+    data = await file.read(MAX_IMPORT_FILE_BYTES + 1)
+    if len(data) > MAX_IMPORT_FILE_BYTES:
+        raise HTTPException(status_code=413, detail=f"文件 {file.filename} 超过单文件 10 MB 限制")
+    return data
 
 
 @router.post("/contests/preview", response_model=ContestImportPreviewResponse)
@@ -365,9 +451,9 @@ async def admin_preview_contest_import(
     groups_file: UploadFile | None = File(None),
     db: Session = Depends(get_db),
 ) -> ContestImportPreviewResponse:
-    raw_bytes = await file.read()
-    teams_bytes = await teams_file.read() if teams_file is not None else None
-    groups_bytes = await groups_file.read() if groups_file is not None else None
+    raw_bytes = await _read_import_file(file)
+    teams_bytes = await _read_import_file(teams_file) if teams_file is not None else None
+    groups_bytes = await _read_import_file(groups_file) if groups_file is not None else None
 
     parsed_time: datetime | None = None
     if contest_time and contest_time.strip():
@@ -396,9 +482,12 @@ async def admin_preview_contest_import(
 
     try:
         importer = get_importer(format)
-        canonical = importer.parse(raw_bytes, file.filename or "upload", options)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        canonical = await run_in_threadpool(importer.parse, raw_bytes, file.filename or "upload", options)
+    # UnicodeDecodeError is a ValueError. CSV and XLSX readers also raise format-specific errors.
+    except (ValueError, KeyError, TypeError, OverflowError, csv.Error, BadZipFile, ParseError, OSError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"无法解析导入文件，请检查格式和内容：{exc}"
+        ) from exc
 
     # Cross-check student_ids against users table
     sids = [s.student_id for s in canonical.standings]
@@ -497,7 +586,7 @@ def admin_import_contest(
     try:
         normalized = normalize_canonical_standings(
             payload.standings,
-            use_explicit_rank=(payload.scoring_mode == "award"),
+            use_explicit_rank=(payload.scoring_mode == "award" or payload.rank_mode == "explicit"),
             scoring_mode=payload.scoring_mode,
         )
     except ValueError as exc:
@@ -518,8 +607,11 @@ def admin_import_contest(
         weight=payload.weight,
         is_rated=payload.is_rated,
         raw_import_json=payload.model_dump(mode="json"),
-        extra={"scoring_mode": payload.scoring_mode},
+        extra={"scoring_mode": payload.scoring_mode, "rank_mode": payload.rank_mode},
     )
+    # Lock before inserting the FK, avoiding concurrent KEY SHARE lock upgrades.
+    if contest.is_rated:
+        _mark_seasons_queued(db, {season.id})
     db.add(contest)
     db.flush()
 
@@ -540,12 +632,10 @@ def admin_import_contest(
         for item in normalized
     ]
     db.add_all(entries)
-    _mark_seasons_queued(db, {season.id})
     db.commit()
+    if contest.is_rated:
+        replay_manager.enqueue(season.id)
     db.refresh(contest)
-
-    # Trigger non-blocking background full-season replay after commit.
-    replay_manager.enqueue(season.id)
 
     return ContestSummary(
         id=contest.id,
@@ -567,48 +657,57 @@ def admin_update_contest(
     payload: AdminUpdateContestRequest,
     db: Session = Depends(get_db),
 ) -> ContestSummary:
-    contest = db.get(Contest, contest_id)
+    contest = db.scalar(select(Contest).where(Contest.id == contest_id).with_for_update())
     if contest is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="比赛不存在")
 
-    affected_seasons = {contest.season_id}
-    needs_replay = False
+    old_season_id, old_is_rated = contest.season_id, contest.is_rated
+    old_time, old_weight = contest.contest_time, contest.weight
+    standings_changed = False
 
     if payload.title is not None:
         contest.title = payload.title.strip()
     if payload.contest_time is not None:
         ct = payload.contest_time
         contest.contest_time = ct if ct.tzinfo is not None else ct.replace(tzinfo=timezone.utc)
-        needs_replay = True
     if payload.weight is not None:
         contest.weight = payload.weight
-        needs_replay = True
     if payload.is_rated is not None:
         contest.is_rated = payload.is_rated
-        needs_replay = True
     if payload.season_id is not None and payload.season_id != contest.season_id:
         target = db.get(Season, payload.season_id)
         if target is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标赛季不存在")
         contest.season_id = target.id
-        affected_seasons.add(target.id)
-        needs_replay = True
+        db.execute(delete(RatingHistory).where(RatingHistory.contest_id == contest.id))
+        db.execute(
+            update(SeasonRating).where(SeasonRating.last_contest_id == contest.id)
+            .values(last_contest_id=None)
+        )
 
     if payload.standings is not None:
-        needs_replay = True
+        rank_mode = str((contest.extra or {}).get("rank_mode") or "auto")
         scoring_mode = str((contest.extra or {}).get("scoring_mode") or "icpc")
         try:
             normalized = normalize_canonical_standings(
                 payload.standings,
-                use_explicit_rank=(scoring_mode == "award"),
+                use_explicit_rank=(scoring_mode == "award" or rank_mode == "explicit"),
                 scoring_mode=scoring_mode,
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         user_by_sid = _resolve_contest_users(db, [s.student_id for s in normalized])
 
+        previous = db.execute(
+            select(ContestEntry.user_id, ContestEntry.rank).where(
+                ContestEntry.contest_id == contest.id, ContestEntry.is_rated
+            )
+        ).all()
+        standings_changed = set(previous) != {
+            (user_by_sid[item.student_id].id, item.rank or 1)
+            for item in normalized if item.is_rated
+        }
         db.execute(delete(ContestEntry).where(ContestEntry.contest_id == contest.id))
-        db.flush()
         db.add_all(
             [
                 ContestEntry(
@@ -628,6 +727,11 @@ def admin_update_contest(
             ]
         )
 
+    affected_seasons = {old_season_id, contest.season_id}
+    needs_replay = (old_is_rated or contest.is_rated) and (
+        old_season_id != contest.season_id or old_is_rated != contest.is_rated
+        or old_time != contest.contest_time or old_weight != contest.weight or standings_changed
+    )
     if needs_replay:
         _mark_seasons_queued(db, affected_seasons)
     db.commit()
@@ -653,14 +757,19 @@ def admin_update_contest(
 
 @router.delete("/contests/{contest_id}", status_code=status.HTTP_204_NO_CONTENT)
 def admin_delete_contest(contest_id: int, db: Session = Depends(get_db)) -> None:
-    contest = db.get(Contest, contest_id)
+    contest = db.scalar(select(Contest).where(Contest.id == contest_id).with_for_update())
     if contest is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="比赛不存在")
     season_id = contest.season_id
+    is_rated = contest.is_rated
+    db.execute(delete(RatingHistory).where(RatingHistory.contest_id == contest_id))
     db.delete(contest)
-    _mark_seasons_queued(db, {season_id})
+    db.flush()
+    if is_rated:
+        _mark_seasons_queued(db, {season_id})
     db.commit()
-    replay_manager.enqueue(season_id)
+    if is_rated:
+        replay_manager.enqueue(season_id)
 
 
 # ============================================================

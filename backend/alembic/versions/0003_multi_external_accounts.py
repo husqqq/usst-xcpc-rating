@@ -19,13 +19,18 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.drop_constraint("external_ratings_pkey", "external_ratings", type_="primary")
-    op.execute("ALTER TABLE external_ratings ADD COLUMN id BIGSERIAL PRIMARY KEY")
-    op.add_column(
-        "external_ratings",
-        sa.Column("is_primary", sa.Boolean(), nullable=False, server_default=sa.text("false")),
-    )
-    op.execute("UPDATE external_ratings SET is_primary = true")
+    columns = set()
+    if not op.get_context().as_sql:
+        columns = {col["name"] for col in sa.inspect(op.get_bind()).get_columns("external_ratings")}
+    if "id" not in columns:
+        op.drop_constraint("external_ratings_pkey", "external_ratings", type_="primary")
+        op.execute("ALTER TABLE external_ratings ADD COLUMN id BIGSERIAL PRIMARY KEY")
+    if "is_primary" not in columns:
+        op.add_column(
+            "external_ratings",
+            sa.Column("is_primary", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+        )
+        op.execute("UPDATE external_ratings SET is_primary = true")
 
     # Backfill any user handle bound with verify_online=false that didn't have an external_ratings row yet.
     op.execute(
@@ -36,7 +41,8 @@ def upgrade() -> None:
         WHERE u.cf_handle IS NOT NULL AND btrim(u.cf_handle) <> ''
           AND NOT EXISTS (
             SELECT 1 FROM external_ratings er
-            WHERE er.platform = 'codeforces' AND lower(er.handle) = lower(u.cf_handle)
+            WHERE er.platform = 'codeforces'
+              AND (er.user_id = u.id OR lower(er.handle) = lower(u.cf_handle))
           )
         """
     )
@@ -48,7 +54,8 @@ def upgrade() -> None:
         WHERE u.atcoder_handle IS NOT NULL AND btrim(u.atcoder_handle) <> ''
           AND NOT EXISTS (
             SELECT 1 FROM external_ratings er
-            WHERE er.platform = 'atcoder' AND lower(er.handle) = lower(u.atcoder_handle)
+            WHERE er.platform = 'atcoder'
+              AND (er.user_id = u.id OR lower(er.handle) = lower(u.atcoder_handle))
           )
         """
     )
@@ -58,29 +65,26 @@ def upgrade() -> None:
         "external_ratings",
         ["user_id", "platform"],
         unique=False,
+        if_not_exists=True,
     )
     op.execute(
-        "CREATE UNIQUE INDEX uq_external_ratings_platform_handle_lower "
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_external_ratings_platform_handle_lower "
         "ON external_ratings (platform, lower(handle))"
     )
 
 
 def downgrade() -> None:
+    duplicates = "SELECT 1 FROM external_ratings GROUP BY user_id, platform HAVING count(*) > 1 LIMIT 1"
+    message = (
+        "Refusing lossy downgrade: multiple external accounts exist per (user_id, platform). "
+        "Remove secondary accounts first."
+    )
+    if op.get_context().as_sql:
+        op.execute(f"DO $$ BEGIN IF EXISTS ({duplicates}) THEN RAISE EXCEPTION '{message}'; END IF; END $$")
+    elif op.get_bind().scalar(sa.text(duplicates)):
+        raise RuntimeError(message)
     op.execute("DROP INDEX IF EXISTS uq_external_ratings_platform_handle_lower")
     op.drop_index("idx_external_ratings_user_platform", table_name="external_ratings")
-    # Keep only the primary (or earliest) account per (user_id, platform) before restoring composite PK.
-    op.execute(
-        """
-        DELETE FROM external_ratings a
-        USING external_ratings b
-        WHERE a.user_id = b.user_id
-          AND a.platform = b.platform
-          AND (
-            (b.is_primary AND NOT a.is_primary)
-            OR (a.is_primary = b.is_primary AND a.id > b.id)
-          )
-        """
-    )
     op.drop_column("external_ratings", "is_primary")
     op.drop_column("external_ratings", "id")
     op.create_primary_key("external_ratings_pkey", "external_ratings", ["user_id", "platform"])

@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Award, LogIn, LogOut, Settings, Shield, Trophy, User as UserIcon } from 'lucide-react'
+import { Award, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { UserAvatar } from './UserAvatar'
 
 export function Navbar() {
   const { user, logout } = useAuth()
@@ -39,6 +40,10 @@ export function Navbar() {
               <Trophy className="h-4 w-4" />
               比赛列表
             </Link>
+            <Link to="/honors" className={navLinkClass('/honors')}>
+              <Medal className="h-4 w-4" />
+              荣誉
+            </Link>
             {user?.role === 'admin' && (
               <Link to="/admin" className={navLinkClass('/admin')}>
                 <Shield className="h-4 w-4" />
@@ -54,9 +59,14 @@ export function Navbar() {
               {user.student_id && (
                 <Link
                   to={`/u/${encodeURIComponent(user.student_id)}`}
-                  className="hidden items-center gap-2 rounded-full bg-black/[0.04] px-3.5 py-1.5 text-base font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
+                  className="hidden items-center gap-2 rounded-full bg-black/[0.04] py-1 pr-3.5 pl-1.5 text-base font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
                 >
-                  <UserIcon className="h-4 w-4 text-[#6E6E73]" />
+                  <UserAvatar
+                    name={user.display_name}
+                    avatarUrl={user.avatar_url}
+                    isActive={user.is_active}
+                    size="xs"
+                  />
                   <span>{user.display_name}</span>
                   <span className="font-mono text-sm text-[#6E6E73]">{user.student_id}</span>
                 </Link>

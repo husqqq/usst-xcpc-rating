@@ -1,19 +1,28 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Camera, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
 import { ExternalRatingCard } from '../components/ExternalRatingCard'
+import { HonorSummaryStrip } from '../components/HonorSummaryStrip'
+import { ProfileHonorsSection } from '../components/ProfileHonorsSection'
 import { RatingBadge } from '../components/RatingBadge'
 import { RatingChart } from '../components/RatingChart'
 import { TrainingOverviewModule } from '../components/TrainingOverviewModule'
+import { UserAvatar } from '../components/UserAvatar'
+import { useAuth } from '../context/AuthContext'
 import type { SeasonOut, UserProfileResponse } from '../types'
-import { formatDelta, getCfRatingTier } from '../utils/colors'
+import { prepareAvatarFile } from '../utils/avatar'
+import { formatDelta, getMemberDisplayTier, INACTIVE_TIER } from '../utils/colors'
 
 export function ProfilePage() {
   const { studentId } = useParams<{ studentId: string }>()
+  const { user: authUser, refreshMe } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [seasons, setSeasons] = useState<SeasonOut[]>([])
   const [profile, setProfile] = useState<UserProfileResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarError, setAvatarError] = useState<string | null>(null)
 
   const seasonParam = searchParams.get('season')
   const selectedSeasonId = seasonParam ? Number(seasonParam) : undefined
@@ -42,7 +51,49 @@ export function ProfilePage() {
     return <div className="p-16 text-center text-base text-[#86868B]">正在加载个人主页...</div>
   }
 
-  const tier = getCfRatingTier(profile.current_rating)
+  const isActive = profile.user.is_active
+  const showSeasonRating = profile.season_rating_visible ?? isActive
+  const isHistoricalFrozenView = !isActive && showSeasonRating
+  const tier = getMemberDisplayTier(profile.current_rating, isActive)
+  const seasonRatingTier = getMemberDisplayTier(profile.current_rating, showSeasonRating)
+  const isOwnProfile = Boolean(authUser && authUser.student_id && authUser.student_id === profile.user.student_id)
+  const canEditAvatar = isOwnProfile || authUser?.role === 'admin'
+
+  const handleUploadAvatar = async (file: File) => {
+    if (!profile.user.student_id) return
+    setAvatarError(null)
+    setAvatarBusy(true)
+    try {
+      const prepared = await prepareAvatarFile(file)
+      const updated = isOwnProfile
+        ? await api.uploadMyAvatar(prepared)
+        : await api.adminUploadUserAvatar(profile.user.student_id, prepared)
+      setProfile((prev) => (prev ? { ...prev, user: { ...prev.user, avatar_url: updated.avatar_url } } : prev))
+      if (isOwnProfile) await refreshMe()
+    } catch (e) {
+      setAvatarError(e instanceof Error ? e.message : '上传头像失败')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
+  const handleRemoveAvatar = async () => {
+    if (!profile.user.student_id) return
+    setAvatarError(null)
+    setAvatarBusy(true)
+    try {
+      const updated = isOwnProfile
+        ? await api.deleteMyAvatar()
+        : await api.adminDeleteUserAvatar(profile.user.student_id)
+      setProfile((prev) => (prev ? { ...prev, user: { ...prev.user, avatar_url: updated.avatar_url } } : prev))
+      if (isOwnProfile) await refreshMe()
+    } catch (e) {
+      setAvatarError(e instanceof Error ? e.message : '移除头像失败')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
   const cfAccounts = profile.external_ratings.filter((e) => e.platform === 'codeforces')
   const acAccounts = profile.external_ratings.filter((e) => e.platform === 'atcoder')
   const cfHandles = profile.user.cf_handles?.length
@@ -60,28 +111,94 @@ export function ProfilePage() {
   return (
     <div className="space-y-8">
       <div className="apple-card flex flex-col gap-5 p-7 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl" style={{ color: tier.color }}>
-              {profile.user.display_name}
-            </h1>
-            <span className="rounded-full bg-[#F5F5F7] px-3.5 py-1 font-mono text-sm font-medium text-[#424245]">
-              学号 {profile.user.student_id}
-            </span>
-            {profile.user.grade && (
-              <span className="rounded-full bg-[#0071E3]/10 px-3.5 py-1 text-sm font-medium text-[#0071E3]">
-                {profile.user.grade}
-              </span>
-            )}
-            {!profile.user.is_active && (
-              <span className="rounded-full bg-amber-100 px-3.5 py-1 text-sm font-medium text-amber-800">
-                非活跃（总榜隐藏）
-              </span>
+        <div className="flex items-start gap-5">
+          <div className="flex flex-col items-center gap-1.5">
+            <UserAvatar
+              name={profile.user.display_name}
+              avatarUrl={profile.user.avatar_url}
+              rating={profile.current_rating}
+              isActive={isActive}
+              size="xl"
+              editable={canEditAvatar}
+              uploading={avatarBusy}
+              onSelectFile={handleUploadAvatar}
+            />
+            {canEditAvatar && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <label className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#0071E3] hover:underline">
+                  <Camera className="h-3 w-3" />
+                  <span>{avatarBusy ? '上传中' : profile.user.avatar_url ? '换头像' : '传头像'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={avatarBusy}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      e.target.value = ''
+                      if (f) void handleUploadAvatar(f)
+                    }}
+                  />
+                </label>
+                {profile.user.avatar_url && (
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={handleRemoveAvatar}
+                    title="移除头像"
+                    aria-label="移除头像"
+                    className="text-[#86868B] hover:text-rose-600 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
-          <p className="mt-2.5 text-base text-[#6E6E73]">
-            赛季：{profile.season.name} · 参赛 {profile.contests_count} 场 · 最高 Rating：{profile.max_rating}
-          </p>
+
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl" style={{ color: tier.color }}>
+                {profile.user.display_name}
+              </h1>
+              <span className="rounded-full bg-[#F5F5F7] px-3.5 py-1 font-mono text-sm font-medium text-[#424245]">
+                学号 {profile.user.student_id}
+              </span>
+              {profile.user.grade && (
+                <span className="rounded-full bg-[#0071E3]/10 px-3.5 py-1 text-sm font-medium text-[#0071E3]">
+                  {profile.user.grade}
+                </span>
+              )}
+              {!isActive && (
+                <span
+                  className={`rounded-full px-3.5 py-1 text-sm font-semibold ${INACTIVE_TIER.bgClass}`}
+                  style={{ color: INACTIVE_TIER.color }}
+                >
+                  不活跃
+                </span>
+              )}
+            </div>
+            <p className="mt-2.5 text-base text-[#6E6E73]">
+              {showSeasonRating
+                ? `赛季：${profile.season.name} · 参赛 ${profile.contests_count} 场 · 最高 Rating：${profile.max_rating}${
+                    isHistoricalFrozenView ? '（历史赛季定格战绩）' : ''
+                  }`
+                : `赛季：${profile.season.name} · 参赛 ${profile.contests_count} 场 · 状态：不活跃`}
+            </p>
+            {avatarError && (
+              <p className="mt-2 text-sm text-rose-600">{avatarError}</p>
+            )}
+            <HonorSummaryStrip
+              summary={profile.honor_summary}
+              compact
+              onJumpToDetails={() => {
+                document.getElementById('profile-honors')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'start',
+                })
+              }}
+            />
+          </div>
         </div>
 
         {seasons.length > 0 && (
@@ -102,18 +219,46 @@ export function ProfilePage() {
       {/* Three Rating Cards */}
       <div className="grid gap-5 md:grid-cols-3">
         <div className="apple-card p-6 transition-all duration-200 hover:-translate-y-0.5">
-          <div className="text-sm font-semibold text-[#6E6E73]">校内 Rating</div>
-          <div className="mt-3 flex items-baseline gap-2.5">
-            <span className="text-4xl font-bold tracking-tight tabular-nums" style={{ color: tier.color }}>
-              {profile.current_rating}
-            </span>
-            <span className="text-base font-medium" style={{ color: tier.color }}>
-              {tier.title}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-[#6E6E73]">校内 Rating</span>
+            {isHistoricalFrozenView && (
+              <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-[#6E6E73]">
+                历史定格
+              </span>
+            )}
           </div>
-          <div className="mt-3 text-sm text-[#6E6E73]">
-            最高分：{profile.max_rating} · 初始分：{profile.season.initial_rating}
-          </div>
+          {showSeasonRating ? (
+            <>
+              <div className="mt-3 flex items-baseline gap-2.5">
+                <span
+                  className="text-4xl font-bold tracking-tight tabular-nums"
+                  style={{ color: seasonRatingTier.color }}
+                >
+                  {profile.current_rating}
+                </span>
+                <span className="text-base font-medium" style={{ color: seasonRatingTier.color }}>
+                  {seasonRatingTier.title}
+                </span>
+              </div>
+              <div className="mt-3 text-sm text-[#6E6E73]">
+                最高分：{profile.max_rating} · 初始分：{profile.season.initial_rating}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-3 flex items-center gap-2.5">
+                <span
+                  className={`inline-flex rounded-full px-4 py-1 text-2xl font-bold tracking-tight ${INACTIVE_TIER.bgClass}`}
+                  style={{ color: INACTIVE_TIER.color }}
+                >
+                  不活跃
+                </span>
+              </div>
+              <div className="mt-3 text-sm text-[#6E6E73]">
+                不活跃账号已隐藏本赛季校内 Rating（切换历史已定格赛季可查看往届战绩）
+              </div>
+            </>
+          )}
         </div>
 
         <ExternalRatingCard platform="codeforces" handles={cfHandles} accounts={cfAccounts} />
@@ -127,11 +272,19 @@ export function ProfilePage() {
         hasMultipleAccounts={hasMultipleAccounts}
       />
 
-      {/* ECharts Rating History */}
-      <div className="apple-card p-6 sm:p-7">
-        <h2 className="mb-4 text-xl font-semibold text-[#1D1D1F]">校内 Rating 变化曲线</h2>
-        <RatingChart history={profile.history} initialRating={profile.season.initial_rating} />
-      </div>
+      {/* Honors & Awards */}
+      <ProfileHonorsSection
+        honors={profile.honors ?? []}
+        currentStudentId={profile.user.student_id ?? ''}
+      />
+
+      {/* ECharts Rating History (visible when active or in a frozen historical season snapshot) */}
+      {showSeasonRating && (
+        <div className="apple-card p-6 sm:p-7">
+          <h2 className="mb-4 text-xl font-semibold text-[#1D1D1F]">校内 Rating 变化曲线</h2>
+          <RatingChart history={profile.history} initialRating={profile.season.initial_rating} />
+        </div>
+      )}
 
       {/* Contest History Table */}
       <div className="apple-card overflow-hidden">
@@ -175,15 +328,26 @@ export function ProfilePage() {
                       </td>
                       <td className="px-5 py-4 text-right font-mono tabular-nums">{h.rank}</td>
                       <td className="px-5 py-4 text-right font-mono text-[#424245] tabular-nums">
-                        {h.perf_rating}
+                        {showSeasonRating ? h.perf_rating : '-'}
                       </td>
                       <td className="px-5 py-4 text-right font-mono text-base">
-                        <span className="text-[#86868B]">{h.old_rating}</span>
-                        <span className="mx-2 text-[#C7C7CC]">→</span>
-                        <RatingBadge rating={h.new_rating} />
+                        {showSeasonRating ? (
+                          <>
+                            <span className="text-[#86868B]">{h.old_rating}</span>
+                            <span className="mx-2 text-[#C7C7CC]">→</span>
+                            <RatingBadge rating={h.new_rating} />
+                          </>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full px-3 py-0.5 font-sans text-sm font-semibold ${INACTIVE_TIER.bgClass}`}
+                            style={{ color: INACTIVE_TIER.color }}
+                          >
+                            不活跃
+                          </span>
+                        )}
                       </td>
-                      <td className={`px-5 py-4 text-right font-mono tabular-nums ${d.className}`}>
-                        {d.text}
+                      <td className={`px-5 py-4 text-right font-mono tabular-nums ${showSeasonRating ? d.className : 'text-[#86868B]'}`}>
+                        {showSeasonRating ? d.text : '-'}
                       </td>
                     </tr>
                   )

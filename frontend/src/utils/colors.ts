@@ -5,6 +5,19 @@ export interface RatingTier {
   textClass: string
 }
 
+/** Distinct dignified vintage-rose title color for inactive / retired members. */
+export const INACTIVE_TIER: RatingTier = {
+  title: '不活跃',
+  color: '#8E4A65',
+  bgClass: 'bg-[#F9EFF3] ring-1 ring-[#E7CDD7]',
+  textClass: 'text-[#8E4A65]',
+}
+
+export function getMemberDisplayTier(rating: number | null, isActive = true): RatingTier {
+  if (!isActive) return INACTIVE_TIER
+  return getCfRatingTier(rating)
+}
+
 export function getCfRatingTier(rating: number | null): RatingTier {
   if (rating === null) {
     return { title: 'Unrated', color: '#64748b', bgClass: 'bg-slate-100', textClass: 'text-slate-600' }

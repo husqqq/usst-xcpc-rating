@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import httpx
+import pytest
 
 from app.models import ExternalRating
 from app.platforms.atcoder import AtCoderAdapter
 from app.platforms.codeforces import CodeforcesAdapter
-from app.platforms.sync_service import aggregate_training_summary
+from app.platforms.sync_service import _apply_result, aggregate_training_summary
 
 
 def test_codeforces_batch_and_fallback_with_unrated_and_invalid() -> None:
@@ -279,3 +280,65 @@ def test_aggregate_training_summary_deduplicates_across_multiple_accounts() -> N
     assert hm_by_date[d0].max_diff == 1900
     assert hm_by_date[d15].ac == 1
 
+
+
+@pytest.mark.parametrize("adapter_cls", [CodeforcesAdapter, AtCoderAdapter])
+@pytest.mark.parametrize("failure_page", [0, 1])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_incomplete_submission_pages_preserve_cached_stats(adapter_cls, failure_page, malformed, monkeypatch):
+    monkeypatch.setattr("app.platforms.codeforces.CF_PAGE_SIZE", 1)
+    monkeypatch.setattr("app.platforms.atcoder.ATCODER_PAGE_SIZE", 1)
+    pages = []
+    cf = adapter_cls is CodeforcesAdapter
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/user.info"):
+            return httpx.Response(200, json={"status": "OK", "result": [{"handle": "member"}]})
+        if path.endswith("/history/json"):
+            return httpx.Response(200, json=[{"IsRated": False}])
+        assert path.endswith(("/user.status", "/submissions"))
+        pages.append(path)
+        if len(pages) <= failure_page:
+            rows = [{"id": 1, "epoch_second": 123, "creationTimeSeconds": 123}]
+            return httpx.Response(200, json={"status": "OK", "result": rows} if cf else rows)
+        if malformed:
+            return httpx.Response(200, json={"status": "OK", "result": {}})
+        return httpx.Response(200, json={"status": "FAILED"}) if cf else httpx.Response(429)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with adapter_cls(client=client, min_interval_seconds=0) as adapter:
+            result = adapter.fetch_one("member", include_history=True)
+        assert not client.is_closed
+    assert len(pages) == failure_page + 1
+    assert result.status == "ok" and result.stats is None
+    row = ExternalRating(stats_json={"total_solved": 99})
+    _apply_result(row, result)
+    assert row.stats_json == {"total_solved": 99}
+
+
+@pytest.mark.parametrize("adapter_cls", [CodeforcesAdapter, AtCoderAdapter])
+def test_adapter_closes_owned_client(adapter_cls):
+    with adapter_cls() as adapter:
+        assert not adapter.client.is_closed
+    assert adapter.client.is_closed
+
+
+def test_difficulty_merge_uses_recency_then_primary_then_id():
+    now = datetime.now(timezone.utc)
+
+    def account(idx, primary, synced, rating):
+        return ExternalRating(
+            id=idx, platform="codeforces", is_primary=primary, synced_at=synced,
+            stats_json={"solved_problems": {"1A": [1, rating]}},
+        )
+
+    rows = [
+        account(1, True, now - timedelta(days=1), 800),
+        account(2, False, now, 1200),
+        account(4, True, now, 1600),
+        account(3, True, now, 2000),
+    ]
+    for ordered in (rows, rows[::-1]):
+        summary = aggregate_training_summary(ordered)
+        assert [(d.bucket, d.count) for d in summary.difficulties] == [(2000, 1)]

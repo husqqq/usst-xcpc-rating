@@ -68,6 +68,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
     ) -> None:
         settings = get_settings()
         proxy = settings.outbound_proxy or None
+        self._owns_client = client is None
         self.client = client or httpx.Client(
             timeout=15.0,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json, text/html, */*"},
@@ -77,6 +78,16 @@ class AtCoderAdapter(ExternalPlatformAdapter):
         )
         self.min_interval_seconds = min_interval_seconds
         self._last_request_ts = 0.0
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     def _throttle(self) -> None:
         if self.min_interval_seconds <= 0:
@@ -129,16 +140,18 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                 )
                 resp = self.client.get(url)
                 if resp.status_code != 200:
-                    break
+                    return None
                 rows = resp.json()
-                if not isinstance(rows, list) or not rows:
+                if not isinstance(rows, list):
+                    return None
+                if not rows:
                     break
 
                 new_count = 0
                 page_max_epoch = from_second
                 for row in rows:
                     if not isinstance(row, dict):
-                        continue
+                        return None
                     sid = str(row.get("id", ""))
                     if not sid or sid in seen_ids:
                         continue

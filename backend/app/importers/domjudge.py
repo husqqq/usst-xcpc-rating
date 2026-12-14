@@ -71,12 +71,22 @@ def _has_any_submission(row: dict[str, Any]) -> bool:
     return False
 
 
+def _team_is_rated(team: dict[str, Any], name: str, excluded_groups: set[str]) -> bool:
+    return not (
+        team.get("hidden")
+        or str(name).startswith("*")
+        or any(str(group) in excluded_groups for group in team.get("group_ids") or [])
+    )
+
+
 class DOMjudgeImporter(BaseImporter):
     format_name = "domjudge"
 
     def parse(self, raw_bytes: bytes, filename: str, options: ImportOptions) -> CanonicalContestPayload:
         text = raw_bytes.decode("utf-8-sig")
         stripped = text.lstrip()
+        if not stripped:
+            raise ValueError("文件内容为空")
 
         if stripped.startswith("{") or stripped.startswith("["):
             items = self._parse_api_json(text, options)
@@ -104,6 +114,7 @@ class DOMjudgeImporter(BaseImporter):
             title=title,
             contest_time=contest_time,
             source="domjudge",
+            rank_mode="explicit" if options.use_explicit_rank else "auto",
             weight=options.weight,
             is_rated=options.is_rated,
             season_id=options.season_id,
@@ -176,26 +187,20 @@ class DOMjudgeImporter(BaseImporter):
         for idx, row in enumerate(rows, start=1):
             if not isinstance(row, dict):
                 continue
+            if row.get("score") is not None and not isinstance(row["score"], dict):
+                raise ValueError(f"第 {idx} 行 score 必须是对象")
             if options.exclude_zero_submissions and not _has_any_submission(row):
                 continue
 
             team_id = str(row.get("team_id", f"team_{idx}"))
             team_info = teams_meta.get(team_id, {})
-            team_groups = {str(g) for g in (team_info.get("group_ids") or [])}
-            if excluded_groups and (team_groups & excluded_groups):
-                # Mark as unrated instead of silently dropping? Let's keep as is_rated=False for transparency
-                is_rated = False
-            else:
-                is_rated = True
-
             display_name = (
                 team_info.get("display_name")
                 or team_info.get("name")
                 or row.get("team_name")
                 or f"Team {team_id}"
             )
-            if str(display_name).startswith("*") or bool(team_info.get("hidden", False)):
-                is_rated = False
+            is_rated = _team_is_rated(team_info, display_name, excluded_groups)
 
             student_id = _extract_student_id(team_id, team_info, row)
             score_obj = row.get("score") or {}
@@ -234,9 +239,8 @@ class DOMjudgeImporter(BaseImporter):
             penalty = parse_penalty_minutes(cols[4].strip())
 
             team_info = teams_meta.get(team_id, {})
-            team_groups = {str(g) for g in (team_info.get("group_ids") or [])}
             display_name = team_info.get("display_name") or team_info.get("name") or f"Team {team_id}"
-            is_rated = not (bool(excluded_groups & team_groups) or str(display_name).startswith("*"))
+            is_rated = _team_is_rated(team_info, display_name, excluded_groups)
             student_id = _extract_student_id(team_id, team_info, {})
 
             items.append(

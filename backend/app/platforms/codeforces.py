@@ -74,6 +74,16 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
         self.min_interval_seconds = min_interval_seconds
         self._last_request_ts = 0.0
 
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
     def _throttle(self) -> None:
         if self.min_interval_seconds <= 0:
             return
@@ -204,14 +214,16 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                             raise
 
                 if not data or data.get("status") != "OK":
-                    break
+                    return None
                 rows = data.get("result")
-                if not isinstance(rows, list) or not rows:
+                if not isinstance(rows, list):
+                    return None
+                if not rows:
                     break
 
                 for row in rows:
                     if not isinstance(row, dict):
-                        continue
+                        return None
                     sub_id = row.get("id")
                     if isinstance(sub_id, int):
                         if sub_id in seen_sub_ids:

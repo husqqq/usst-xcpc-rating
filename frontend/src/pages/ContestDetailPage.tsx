@@ -3,8 +3,9 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { api } from '../api/client'
 import { RatingBadge } from '../components/RatingBadge'
+import { UserAvatar } from '../components/UserAvatar'
 import type { ContestDetailResponse } from '../types'
-import { formatDelta, getCfRatingTier } from '../utils/colors'
+import { formatDelta, getMemberDisplayTier, INACTIVE_TIER } from '../utils/colors'
 
 function awardBadgeClass(award: string | null | undefined): string {
   const s = (award || '').toLowerCase()
@@ -106,7 +107,8 @@ export function ContestDetailPage() {
             <tbody className="divide-y divide-black/[0.05] text-base">
               {data.standings.map((row) => {
                 const d = formatDelta(row.delta)
-                const tier = getCfRatingTier(row.new_rating ?? row.old_rating)
+                const showRating = row.rating_visible ?? row.is_active
+                const tier = getMemberDisplayTier(row.new_rating ?? row.old_rating, row.is_active)
                 return (
                   <tr key={row.student_id} className="transition-colors hover:bg-[#F5F5F7]/70">
                     <td className="px-5 py-4 text-center font-mono font-medium text-[#424245] tabular-nums">
@@ -116,23 +118,35 @@ export function ContestDetailPage() {
                       {row.student_id}
                     </td>
                     <td className="px-5 py-4">
-                      <Link
-                        to={`/u/${encodeURIComponent(row.student_id)}?season=${data.contest.season_id}`}
-                        className="text-lg font-semibold hover:underline"
-                        style={{ color: tier.color }}
-                      >
-                        {row.display_name}
-                      </Link>
-                      {!row.is_rated && (
-                        <span className="ml-2 rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-[#6E6E73]">
-                          不计分
-                        </span>
-                      )}
-                      {!row.is_active && (
-                        <span className="ml-2 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
-                          非活跃
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <Link
+                          to={`/u/${encodeURIComponent(row.student_id)}?season=${data.contest.season_id}`}
+                          className="inline-flex items-center gap-2.5 text-lg font-semibold hover:underline"
+                          style={{ color: tier.color }}
+                        >
+                          <UserAvatar
+                            name={row.display_name}
+                            avatarUrl={row.avatar_url}
+                            rating={row.new_rating ?? row.old_rating}
+                            isActive={row.is_active}
+                            size="sm"
+                          />
+                          <span>{row.display_name}</span>
+                        </Link>
+                        {!row.is_rated && (
+                          <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-[#6E6E73]">
+                            不计分
+                          </span>
+                        )}
+                        {!row.is_active && (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${INACTIVE_TIER.bgClass}`}
+                            style={{ color: INACTIVE_TIER.color }}
+                          >
+                            不活跃
+                          </span>
+                        )}
+                      </div>
                     </td>
                     {mode === 'award' ? (
                       <td className="px-5 py-4 text-center">
@@ -162,10 +176,17 @@ export function ContestDetailPage() {
                       </>
                     )}
                     <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
-                      {row.perf_rating !== null ? row.perf_rating : '-'}
+                      {showRating && row.perf_rating !== null ? row.perf_rating : '-'}
                     </td>
                     <td className="px-5 py-4 text-right">
-                      {row.new_rating !== null ? (
+                      {!showRating ? (
+                        <span
+                          className={`inline-flex rounded-full px-3 py-0.5 text-sm font-semibold ${INACTIVE_TIER.bgClass}`}
+                          style={{ color: INACTIVE_TIER.color }}
+                        >
+                          不活跃
+                        </span>
+                      ) : row.new_rating !== null ? (
                         <span className="inline-flex items-center gap-2 font-mono text-base">
                           <span className="text-[#86868B]">{row.old_rating}</span>
                           <span className="text-[#C7C7CC]">→</span>
@@ -175,8 +196,8 @@ export function ContestDetailPage() {
                         <span className="text-[#C7C7CC]">-</span>
                       )}
                     </td>
-                    <td className={`px-5 py-4 text-right font-mono text-base tabular-nums ${d.className}`}>
-                      {d.text}
+                    <td className={`px-5 py-4 text-right font-mono text-base tabular-nums ${showRating ? d.className : 'text-[#86868B]'}`}>
+                      {showRating ? d.text : '-'}
                     </td>
                   </tr>
                 )

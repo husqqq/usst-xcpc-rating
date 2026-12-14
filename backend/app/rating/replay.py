@@ -10,25 +10,31 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Contest, RatingHistory, Season, SeasonRating
+from app.season_snapshot_service import refresh_frozen_season_ratings
 from app.rating import ContestReplayInput, ContestStandingInput, get_rating_algorithm
 
 # Dedicated PostgreSQL advisory lock namespace for per-season replay serialization.
 _REPLAY_ADVISORY_LOCK_NS = 78291
 
 
-def recalculate_season(db: Session, season_id: int) -> int:
+def recalculate_season(
+    db: Session, season_id: int, expected_version: int | None = None
+) -> int | None:
     """Recompute all RatingHistory and SeasonRating rows for a season from scratch.
 
     Computes Elo-MMR without holding a row lock on `seasons` (so concurrent admin
     contest edits never block), then serializes the brief atomic write via a
     transaction-scoped PostgreSQL advisory lock.
 
-    Returns the number of rating_history rows generated.
+    Returns the history count, or None if a newer request invalidated the snapshot.
     Note: Caller controls transaction commit/rollback (flush is performed here).
     """
     season = db.get(Season, season_id)
     if season is None:
         raise ValueError(f"Season {season_id} not found")
+
+    if expected_version is None:
+        expected_version = season.replay_requested_version
 
     contests = (
         db.execute(
@@ -66,14 +72,6 @@ def recalculate_season(db: Session, season_id: int) -> int:
     )
     changes = algorithm.replay_season(replay_inputs)
 
-    # Serialize only the fast atomic write phase without locking the Season row for writers.
-    db.execute(select(func.pg_advisory_xact_lock(_REPLAY_ADVISORY_LOCK_NS, season_id)))
-
-    # Clear derived tables for this season before writing fresh replay results
-    db.execute(delete(RatingHistory).where(RatingHistory.season_id == season_id))
-    db.execute(delete(SeasonRating).where(SeasonRating.season_id == season_id))
-    db.flush()
-
     season_summary: dict[int, dict[str, int]] = {}
     history_rows: list[RatingHistory] = []
 
@@ -106,9 +104,6 @@ def recalculate_season(db: Session, season_id: int) -> int:
             agg["contests_count"] += 1
             agg["last_contest_id"] = ch.contest_id
 
-    if history_rows:
-        db.add_all(history_rows)
-
     rating_rows = [
         SeasonRating(
             season_id=season_id,
@@ -120,8 +115,24 @@ def recalculate_season(db: Session, season_id: int) -> int:
         )
         for uid, agg in season_summary.items()
     ]
-    if rating_rows:
-        db.add_all(rating_rows)
+    db.execute(select(func.pg_advisory_xact_lock(_REPLAY_ADVISORY_LOCK_NS, season_id)))
+    # Take the FK locks in contest-before-season order, like admin edits/deletes.
+    # A concurrent delete can finish before we check the version without a deadlock.
+    db.scalars(
+        select(Contest.id)
+        .where(Contest.season_id == season_id, Contest.is_rated)
+        .order_by(Contest.id)
+        .with_for_update(read=True, key_share=True)
+    ).all()
+    season = db.get(Season, season_id, with_for_update=True, populate_existing=True)
+    if season is None or season.replay_requested_version != expected_version:
+        return None
+
+    db.execute(delete(RatingHistory).where(RatingHistory.season_id == season_id))
+    db.execute(delete(SeasonRating).where(SeasonRating.season_id == season_id))
+    db.add_all(history_rows)
+    db.add_all(rating_rows)
 
     db.flush()
+    refresh_frozen_season_ratings(db, season_id)
     return len(history_rows)

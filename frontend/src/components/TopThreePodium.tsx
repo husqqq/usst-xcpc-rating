@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { ChevronRight, ExternalLink } from 'lucide-react'
+import { UserAvatar } from './UserAvatar'
 import type { LeaderboardRow } from '../types'
 import { formatDelta, getAtCoderRatingTier, getCfRatingTier } from '../utils/colors'
 
@@ -236,10 +237,16 @@ function PodiumCard({
 
         <Link
           to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
-          className={`mt-3 font-semibold tracking-tight transition-opacity hover:opacity-75 ${styleByPlace.nameSize}`}
+          className={`mt-3 inline-flex items-center gap-2.5 font-semibold tracking-tight transition-opacity hover:opacity-75 ${styleByPlace.nameSize}`}
           style={{ color: tier.color }}
         >
-          {row.display_name}
+          <UserAvatar
+            name={row.display_name}
+            avatarUrl={row.avatar_url}
+            rating={row.current_rating}
+            size={place === 1 ? 'md' : 'sm'}
+          />
+          <span>{row.display_name}</span>
         </Link>
 
         <div className="mt-1 flex items-center gap-2 text-base text-[#6E6E73]">

@@ -946,3 +946,466 @@ def test_async_background_replay_nonblocking_coalescing_and_failure_recovery(
     st_recovered = client.get(f"/api/admin/seasons/{season_id}/replay-status", headers=admin).json()
     assert st_recovered["status"] == "idle"
     assert st_recovered["last_error"] is None
+
+
+def _import_replay_round(client, admin, *, rated=True):
+    ids = ["2026110001", "2026110002"]
+    created = client.post(
+        "/api/admin/users/batch", headers=admin,
+        json={"users": [{"student_id": sid, "display_name": sid} for sid in ids]},
+    )
+    assert created.status_code == 201, created.text
+    response = client.post(
+        "/api/admin/contests", headers=admin,
+        json={
+            "contest_id": "replay-round",
+            "title": "Replay round",
+            "contest_time": "2026-11-01T12:00:00+08:00",
+            "is_rated": rated,
+            "standings": [
+                {"student_id": ids[0], "solved": 5},
+                {"student_id": ids[1], "solved": 2},
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    _wait_replay()
+    return response.json()
+
+
+def test_move_rated_contest_target_replays_first(client: TestClient) -> None:
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import RatingHistory, Season, SeasonRating
+
+    admin = _login(client, "admin", "test-admin-secret")
+    target = client.get("/api/leaderboard").json()["season"]["id"]
+    source = client.post("/api/admin/seasons", headers=admin, json={"name": "S2"}).json()["id"]
+    contest = _import_replay_round(client, admin)
+    assert contest["season_id"] == source > target
+    with SessionLocal() as db:
+        assert list(db.scalars(select(RatingHistory.season_id))) == [source, source]
+    moved = client.patch(
+        f"/api/admin/contests/{contest['id']}", headers=admin, json={"season_id": target}
+    )
+    assert moved.status_code == 200, moved.text
+    _wait_replay()
+    with SessionLocal() as db:
+        assert list(db.scalars(select(RatingHistory.season_id))) == [target, target]
+        assert list(db.scalars(select(SeasonRating.season_id))) == [target, target]
+        for sid in (source, target):
+            season = db.get(Season, sid)
+            assert season.replay_status == "idle"
+            assert season.replay_requested_version == season.replay_applied_version
+
+
+def test_slow_replay_cannot_overwrite_new_weight(client: TestClient, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import RatingHistory, Season, SeasonRating
+    from app.rating import EloMMRAlgorithm
+    from app.rating.replay import recalculate_season
+
+    admin = _login(client, "admin", "test-admin-secret")
+    contest = _import_replay_round(client, admin)
+    sid = contest["season_id"]
+    with SessionLocal() as db:
+        version = db.get(Season, sid).replay_requested_version
+
+    ready, release = Event(), Event()
+    original = EloMMRAlgorithm.replay_season
+
+    def slow_snapshot(self, rounds):
+        if rounds[0].weight == 1:
+            ready.set()
+            assert release.wait(10)
+        return original(self, rounds)
+
+    def stale_worker():
+        with SessionLocal.begin() as db:
+            return recalculate_season(db, sid, expected_version=version)
+
+    def snapshot():
+        with SessionLocal() as db:
+            history = db.execute(
+                select(RatingHistory.id, RatingHistory.new_rating).order_by(RatingHistory.id)
+            ).all()
+            ratings = db.execute(
+                select(SeasonRating.user_id, SeasonRating.current_rating).order_by(SeasonRating.user_id)
+            ).all()
+            return history, ratings
+
+    monkeypatch.setattr(EloMMRAlgorithm, "replay_season", slow_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(stale_worker)
+        try:
+            assert ready.wait(5)
+            response = client.patch(
+                f"/api/admin/contests/{contest['id']}", headers=admin, json={"weight": 2.0}
+            )
+            assert response.status_code == 200
+            _wait_replay()
+            with SessionLocal() as db:
+                assert db.get(Season, sid).replay_applied_version == version + 1
+            latest = snapshot()
+            assert all(latest)
+        finally:
+            release.set()
+        assert future.result(timeout=5) is None
+        assert snapshot() == latest
+
+
+def test_recover_idle_version_gap_and_persist_zero_records(client: TestClient) -> None:
+    from app.database import SessionLocal
+    from app.models import Season
+
+    admin = _login(client, "admin", "test-admin-secret")
+    sid = client.get("/api/leaderboard").json()["season"]["id"]
+    replay_manager.stop()
+    try:
+        with SessionLocal.begin() as db:
+            season = db.get(Season, sid)
+            assert season.replay_status == "idle"
+            season.replay_requested_version += 1
+        assert replay_manager.recover_pending() == [sid]
+    finally:
+        replay_manager.start()
+    _wait_replay()
+    replay_manager.reset_state()
+    with SessionLocal() as db:
+        season = db.get(Season, sid)
+        assert season.replay_applied_version == season.replay_requested_version == 1
+    url = f"/api/admin/seasons/{sid}"
+    assert client.get(url + "/replay-status", headers=admin).json()["last_recalculated_records"] == 0
+    assert client.post(url + "/recalculate", headers=admin).json()["last_recalculated_records"] == 0
+    _wait_replay()
+
+
+def test_unrated_contest_does_not_request_replay(client: TestClient) -> None:
+    from app.database import SessionLocal
+    from app.models import Season
+
+    admin = _login(client, "admin", "test-admin-secret")
+    contest = _import_replay_round(client, admin, rated=False)
+    url = f"/api/admin/contests/{contest['id']}"
+    assert client.patch(url, headers=admin, json={"weight": 2.0}).status_code == 200
+    assert client.delete(url, headers=admin).status_code == 204
+    with SessionLocal() as db:
+        assert db.get(Season, contest["season_id"]).replay_requested_version == 0
+
+
+def test_invalid_algorithm_config_rejected(client: TestClient) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    for key, value in (
+        ("history_len", 0), ("sig_0", "NaN"), ("beta", 0), ("sig_limit", -1),
+        ("weight_limit", "inf"), ("drift_per_day", -1), ("history_len", None),
+    ):
+        response = client.post(
+            "/api/admin/seasons", headers=admin,
+            json={"name": "invalid", "algorithm_config": {key: value}},
+        )
+        assert response.status_code == 422, response.text
+
+
+def _external_members(client):
+    admin = _login(client, "admin", "test-admin-secret")
+    users = [
+        {"student_id": sid, "display_name": sid, "password": "pass123"}
+        for sid in ("2026010001", "2026010002")
+    ]
+    response = client.post("/api/admin/users/batch", headers=admin, json={"users": users})
+    assert response.status_code == 201, response.text
+    return admin, _login(client, users[0]["student_id"], "pass123")
+
+
+def test_exact_handle_and_canonical_conflicts(client, monkeypatch):
+    admin, member = _external_members(client)
+    assert client.patch("/api/admin/users/2026010002", headers=admin, json={"cf_handle": "abcXdef"}).is_success
+    url = "/api/profile/handles"
+    assert client.put(url, headers=member, json={"cf_handle": "abc_def", "verify_online": False}).is_success
+
+    closed = []
+
+    class Adapter:
+        def fetch_one(self, handle, include_history):
+            canonical = {"alias": "Canonical", "second": "CANONICAL", "taken": "ABCXDEF"}[handle]
+            return PlatformRatingResult("codeforces", handle, "ok", canonical_handle=canonical)
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr("app.platforms.sync_service.get_platform_adapter", lambda _: Adapter())
+    response = client.put(url, headers=member, json={"cf_handles": ["alias", "second"]})
+    assert [(r["handle"], r["is_primary"]) for r in response.json()] == [("Canonical", True)]
+    assert client.put(url, headers=member, json={"cf_handle": "taken"}).status_code == 409
+    assert len(closed) == 2
+    assert client.get("/api/auth/me", headers=member).json()["cf_handles"] == ["Canonical"]
+
+
+def test_admin_promote_preserves_secondary_and_list_precedence(client):
+    admin, _ = _external_members(client)
+    url = "/api/admin/users/2026010001"
+    response = client.patch(url, headers=admin, json={
+        "cf_handles": [" first ", "second", "FIRST"], "cf_handle": "ignored",
+        "atcoder_handles": ["one", "two"],
+    })
+    assert response.json()["cf_handles"] == ["first", "second"]
+    response = client.patch(url, headers=admin, json={"cf_handle": "third", "atcoder_handle": "two"})
+    assert response.json()["cf_handles"] == ["third", "first", "second"]
+    assert response.json()["atcoder_handles"] == ["two", "one"]
+    assert client.patch("/api/admin/users/2026010002", headers=admin, json={"cf_handle": "SECOND"}).status_code == 409
+    response = client.patch(url, headers=admin, json={
+        "clear_cf_handle": True, "cf_handles": ["ignored"], "atcoder_handle": " ",
+    })
+    assert response.json()["cf_handles"] == response.json()["atcoder_handles"] == []
+
+
+def test_manual_refresh_keeps_failed_account_and_continues(client, monkeypatch):
+    _, member = _external_members(client)
+
+    class Adapter:
+        refreshing = False
+
+        def fetch_one(self, handle, include_history):
+            if not self.refreshing:
+                return PlatformRatingResult("codeforces", handle, "ok", current_rating=1200, stats={"total_solved": 40})
+            if handle == "gone":
+                return PlatformRatingResult("codeforces", handle, "not_found", error="missing")
+            return PlatformRatingResult("codeforces", handle, "ok", current_rating=1800)
+
+    adapter = Adapter()
+    monkeypatch.setattr("app.platforms.sync_service.get_platform_adapter", lambda _: adapter)
+    assert client.put("/api/profile/handles", headers=member, json={"cf_handles": ["gone", "live"]}).is_success
+    adapter.refreshing = True
+    response = client.post("/api/profile/refresh-external", headers=member)
+    gone, live = response.json()
+    assert (gone["handle"], gone["sync_status"], gone["last_error"]) == ("gone", "not_found", "missing")
+    assert gone["is_primary"] and gone["current_rating"] == 1200
+    assert live["handle"] == "live" and live["current_rating"] == 1800
+    assert gone["stats_json"] == live["stats_json"] == {"total_solved": 40}
+
+
+def test_batch_sync_rechecks_identity_and_primary_after_http(client, monkeypatch):
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import ExternalRating, User
+    from app.platforms.sync_service import sync_all_bound_users
+
+    admin, member = _external_members(client)
+    url = "/api/admin/users/2026010001"
+    assert client.patch(url, headers=admin, json={"cf_handles": ["first", "drop", "promote"]}).is_success
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.student_id == "2026010002"))
+        user.cf_handle = "legacy"
+        db.commit()
+        stale = list(db.scalars(select(ExternalRating)))
+        assert len(stale) == 3
+
+        class Adapter:
+            def fetch_many(self, handles, include_history):
+                assert include_history and not db.in_transaction()
+                assert set(handles) == {"first", "drop", "promote", "legacy"}
+                assert client.patch(url, headers=admin, json={"cf_handles": ["promote", "first"]}).is_success
+                return {h: PlatformRatingResult("codeforces", h, "ok", current_rating=1700) for h in handles}
+
+        monkeypatch.setattr("app.platforms.sync_service.get_platform_adapter", lambda _: Adapter())
+        summary = sync_all_bound_users(db)
+        assert summary["codeforces"] == {"total": 4, "ok": 3, "failed": 1}
+        assert not db.in_transaction()
+    me = client.get("/api/auth/me", headers=member).json()
+    assert me["cf_handles"] == ["promote", "first"]
+    assert me["cf_handle"] == "promote"
+    with SessionLocal() as db:
+        assert {r.handle: (r.current_rating, r.is_primary) for r in db.scalars(select(ExternalRating))} == {
+            "first": (1700, False), "promote": (1700, True), "legacy": (1700, True),
+        }
+
+
+def test_periodic_sync_lock_survives_commit_and_releases(client, monkeypatch):
+    from app import main
+
+    calls = []
+
+    def sync(db, include_history, only_active):
+        calls.append((include_history, only_active))
+        db.commit()
+        if len(calls) == 1:
+            main._run_external_sync()
+
+    monkeypatch.setattr(main, "sync_all_bound_users", sync)
+    main._run_external_sync()
+    assert calls == [(True, True)]
+    main._run_external_sync()
+    assert calls == [(True, True), (True, True)]
+
+
+def test_batch_write_failure_isolated_per_account(client, monkeypatch):
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import ExternalRating
+    from app.platforms.sync_service import sync_all_bound_users
+
+    admin, _ = _external_members(client)
+    assert client.patch("/api/admin/users/2026010001", headers=admin, json={
+        "cf_handles": ["before", "bad", "after"],
+    }).is_success
+
+    class Adapter:
+        def fetch_many(self, handles, include_history):
+            return {
+                h: PlatformRatingResult("codeforces", h, "ok", current_rating=1600,
+                                        rank_title="x" * 65 if h == "bad" else "expert")
+                for h in handles
+            }
+
+    monkeypatch.setattr("app.platforms.sync_service.get_platform_adapter", lambda _: Adapter())
+    with SessionLocal() as db:
+        assert sync_all_bound_users(db)["codeforces"] == {"total": 3, "ok": 2, "failed": 1}
+        assert {r.handle: r.current_rating for r in db.scalars(select(ExternalRating))} == {
+            "before": 1600, "bad": None, "after": 1600,
+        }
+
+
+def test_multi_account_migration_repeat_and_downgrade_guard(client):
+    from pathlib import Path
+    import pytest
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import ExternalRating
+
+    admin, _ = _external_members(client)
+    assert client.patch("/api/admin/users/2026010001", headers=admin, json={
+        "cf_handles": ["first", "second"],
+    }).is_success
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    migration = ScriptDirectory.from_config(cfg).get_revision("0003_multi_external_accounts").module
+    with SessionLocal() as db, Operations.context(MigrationContext.configure(db.connection())):
+        migration.upgrade()
+        with pytest.raises(RuntimeError, match="Refusing lossy downgrade"):
+            migration.downgrade()
+        assert {r.handle: r.is_primary for r in db.scalars(select(ExternalRating))} == {
+            "first": True, "second": False,
+        }
+
+
+def test_explicit_rank_preview_import_and_edit(client):
+    admin, _ = _external_members(client)
+    url = "/api/admin/contests"
+    preview = client.post(
+        url + "/preview", headers=admin, data={"format": "csv", "use_explicit_rank": "true"},
+        files={"file": ("rank-only.csv", b"student_id,rank\n2026010001,2\n2026010002,1\n")},
+    )
+    assert preview.status_code == 200, preview.text
+    canonical = preview.json()["canonical"]
+    assert canonical["rank_mode"] == "explicit"
+    assert [r["rank"] for r in canonical["standings"]] == [1, 2]
+    created = client.post(url, headers=admin, json=canonical)
+    assert created.status_code == 201, created.text
+    _wait_replay()
+    rows = client.get("/api/contests/rank-only").json()["standings"]
+    assert [r["rank"] for r in rows] == [1, 2]
+    assert rows[0]["student_id"] == "2026010002"
+    assert rows[0]["delta"] > 0 > rows[1]["delta"]
+
+    edited = client.patch(
+        f"{url}/{created.json()['id']}", headers=admin,
+        json={"standings": [{"student_id": r["student_id"], "rank": 3 - r["rank"]} for r in rows]},
+    )
+    assert edited.status_code == 200, edited.text
+    _wait_replay()
+    rows = client.get("/api/contests/rank-only").json()["standings"]
+    assert [r["rank"] for r in rows] == [1, 2]
+    assert rows[0]["student_id"] == "2026010001"
+    assert rows[0]["delta"] > 0 > rows[1]["delta"]
+
+
+def test_preview_malformed_and_oversized_uploads(client, monkeypatch):
+    admin = _login(client, "admin", "test-admin-secret")
+    url = "/api/admin/contests/preview"
+    for fmt, filename, content, message in [
+        ("canonical_json", "x.json", b'{"standings":[{"student_id":"a","solved":null}]}', "solved"),
+        ("domjudge", "x.tsv", b"", "文件内容为空"),
+        ("domjudge", "x.tsv", b" \n\t", "文件内容为空"),
+        ("excel", "x.xlsx", b"invalid", "无法解析"),
+        ("csv", "x.csv", b"student_id\n" + b"x" * 150_000, "无法解析"),
+    ]:
+        response = client.post(url, headers=admin, data={"format": fmt}, files={"file": (filename, content)})
+        assert response.status_code == 400, response.text
+        assert message in response.json()["detail"]
+
+    monkeypatch.setattr("app.routers.admin.MAX_IMPORT_FILE_BYTES", 16)
+    for key in ("file", "teams_file", "groups_file"):
+        files = {"file": ("x.json", b"{}"), key: ("large.json", b"x" * 17)}
+        response = client.post(url, headers=admin, files=files)
+        assert response.status_code == 413, response.text
+
+
+def test_public_queries_omit_blobs_and_return_last_delta(client):
+    from sqlalchemy import event, select
+    from app.database import SessionLocal
+    from app.models import ExternalRating, User
+
+    admin = _login(client, "admin", "test-admin-secret")
+    _import_replay_round(client, admin)
+    sid = "2026110001"
+    with SessionLocal() as db:
+        engine = db.get_bind()
+        uid = db.scalar(select(User.id).where(User.student_id == sid))
+        for platform, rating in [("codeforces", 1800), ("atcoder", 1600)]:
+            db.add(ExternalRating(
+                user_id=uid, platform=platform, handle="test", current_rating=rating,
+                is_primary=True, stats_json={"solved": 10}, history_json=[{"rating": rating}],
+            ))
+        db.commit()
+
+    expected = client.get("/api/contests/replay-round").json()["standings"][0]["delta"]
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement.lower())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        rows = client.get("/api/leaderboard").json()["rows"]
+        contests = client.get("/api/contests").json()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    row = next(r for r in rows if r["student_id"] == sid)
+    assert row["last_delta"] == expected > 0
+    assert (row["cf_rating"], row["atcoder_rating"]) == (1800, 1600)
+    assert contests[0]["participants_count"] == 2
+    sql = " ".join(statements)
+    assert "external_ratings" in sql and "rating_history" in sql
+    assert all(column not in sql for column in ("stats_json", "history_json", "raw_import_json"))
+
+
+def test_preview_parser_runs_outside_event_loop(client, monkeypatch):
+    import asyncio
+    from app.importers import ExcelCSVImporter
+
+    original = ExcelCSVImporter.parse
+    calls = []
+
+    def checked_parse(self, *args):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        calls.append(loop)
+        return original(self, *args)
+
+    monkeypatch.setattr(ExcelCSVImporter, "parse", checked_parse)
+    admin = _login(client, "admin", "test-admin-secret")
+    response = client.post(
+        "/api/admin/contests/preview", headers=admin, data={"format": "csv"},
+        files={"file": ("x.csv", b"student_id,solved\n2026010001,1\n")},
+    )
+    assert response.status_code == 200, response.text
+    assert calls == [None]

@@ -4,30 +4,33 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
+from app import honors_service
 from app.database import get_db
 from app.models import (
     Contest,
     ContestEntry,
-    ExternalRating,
+    SeasonLeaderboardSnapshot,
     RatingHistory,
     Season,
     SeasonRating,
     User,
+    UserAvatar,
 )
 from app.platforms.sync_service import (
     aggregate_training_summary,
-    pick_primary_external,
     sort_external_ratings,
 )
+from app.season_snapshot_service import leaderboard_items
 from app.schemas import (
     ContestDetailResponse,
     ContestStandingRow,
     ContestSummary,
     ExternalRatingOut,
+    HonorsResponse,
     LeaderboardResponse,
     LeaderboardRow,
     ProfileRatingPoint,
@@ -57,19 +60,7 @@ def _to_season_out(db: Session, season: Season) -> SeasonOut:
     cnt = db.execute(
         select(func.count(Contest.id)).where(Contest.season_id == season.id)
     ).scalar_one()
-    return SeasonOut(
-        id=season.id,
-        name=season.name,
-        is_current=season.is_current,
-        initial_rating=season.initial_rating,
-        algorithm=season.algorithm,
-        algorithm_config=season.algorithm_config or {},
-        replay_status=season.replay_status,
-        replay_error=season.replay_error,
-        replay_updated_at=season.replay_updated_at,
-        created_at=season.created_at,
-        contests_count=int(cnt),
-    )
+    return SeasonOut.model_validate(season).model_copy(update={"contests_count": int(cnt)})
 
 
 @router.get("/seasons", response_model=list[SeasonOut])
@@ -79,19 +70,7 @@ def list_seasons(db: Session = Depends(get_db)) -> list[SeasonOut]:
         db.execute(select(Contest.season_id, func.count(Contest.id)).group_by(Contest.season_id)).all()
     )
     return [
-        SeasonOut(
-            id=s.id,
-            name=s.name,
-            is_current=s.is_current,
-            initial_rating=s.initial_rating,
-            algorithm=s.algorithm,
-            algorithm_config=s.algorithm_config or {},
-            replay_status=s.replay_status,
-            replay_error=s.replay_error,
-            replay_updated_at=s.replay_updated_at,
-            created_at=s.created_at,
-            contests_count=int(counts.get(s.id, 0)),
-        )
+        SeasonOut.model_validate(s).model_copy(update={"contests_count": int(counts.get(s.id, 0))})
         for s in seasons
     ]
 
@@ -114,81 +93,9 @@ def get_leaderboard(
 ) -> LeaderboardResponse:
     season = _resolve_season(db, season_id)
 
-    # Active members only (inactive accounts are hidden from public leaderboard).
-    # Load the full active pool first so overall_rank and grade_counts stay accurate
-    # even when filtering by grade or searching by keyword.
-    user_stmt = (
-        select(User)
-        .where(User.role == "member", User.is_active.is_(True))
-        .options(selectinload(User.external_ratings))
-    )
-    users = db.execute(user_stmt).scalars().all()
-
-    sr_rows = (
-        db.execute(select(SeasonRating).where(SeasonRating.season_id == season.id))
-        .scalars()
-        .all()
-    )
-    sr_by_uid = {sr.user_id: sr for sr in sr_rows}
-
-    # Fetch last delta per user for this season
-    last_contest_pairs = {
-        (sr.last_contest_id, sr.user_id)
-        for sr in sr_rows
-        if sr.last_contest_id is not None
-    }
-    last_deltas: dict[int, int] = {}
-    if last_contest_pairs:
-        hist_rows = (
-            db.execute(select(RatingHistory).where(RatingHistory.season_id == season.id))
-            .scalars()
-            .all()
-        )
-        for h in hist_rows:
-            if (h.contest_id, h.user_id) in last_contest_pairs:
-                last_deltas[h.user_id] = h.delta
-
-    all_items: list[dict] = []
-    for u in users:
-        if not u.student_id:
-            continue
-        sr = sr_by_uid.get(u.id)
-        if only_played and (sr is None or sr.contests_count == 0):
-            continue
-        cf_ext = pick_primary_external(u.external_ratings, "codeforces")
-        ac_ext = pick_primary_external(u.external_ratings, "atcoder")
-        cf_handles = u.cf_handles
-        atcoder_handles = u.atcoder_handles
-        all_items.append(
-            {
-                "student_id": u.student_id,
-                "display_name": u.display_name,
-                "grade": u.grade,
-                "current_rating": sr.current_rating if sr else season.initial_rating,
-                "max_rating": sr.max_rating if sr else season.initial_rating,
-                "contests_count": sr.contests_count if sr else 0,
-                "last_delta": last_deltas.get(u.id),
-                "cf_handle": cf_ext.handle if cf_ext else u.cf_handle,
-                "cf_handles": cf_handles,
-                "cf_rating": cf_ext.current_rating if cf_ext else None,
-                "cf_max_rating": cf_ext.max_rating if cf_ext else None,
-                "cf_rank_title": cf_ext.rank_title if cf_ext else None,
-                "atcoder_handle": ac_ext.handle if ac_ext else u.atcoder_handle,
-                "atcoder_handles": atcoder_handles,
-                "atcoder_rating": ac_ext.current_rating if ac_ext else None,
-                "atcoder_max_rating": ac_ext.max_rating if ac_ext else None,
-                "atcoder_rank_title": ac_ext.rank_title if ac_ext else None,
-            }
-        )
-
-    all_items.sort(
-        key=lambda r: (
-            -r["current_rating"],
-            -r["contests_count"],
-            -r["max_rating"],
-            r["student_id"],
-        )
-    )
+    all_items = leaderboard_items(db, season)
+    if only_played:
+        all_items = [item for item in all_items if item["contests_count"] > 0]
 
     grade_counts: dict[str, int] = {}
     for overall_idx, item in enumerate(all_items, start=1):
@@ -226,6 +133,8 @@ def get_leaderboard(
 
     rows = [LeaderboardRow(**item) for item in final_items]
     return LeaderboardResponse(
+        is_frozen=season.is_frozen,
+        frozen_at=season.frozen_at,
         season=_to_season_out(db, season),
         rows=rows,
         available_grades=available_grades,
@@ -243,6 +152,7 @@ def list_contests(
     contests = (
         db.execute(
             select(Contest)
+            .options(defer(Contest.raw_import_json))
             .where(Contest.season_id == season.id)
             .order_by(Contest.contest_time.desc(), Contest.id.desc())
         )
@@ -251,9 +161,10 @@ def list_contests(
     )
     entry_counts = dict(
         db.execute(
-            select(ContestEntry.contest_id, func.count(ContestEntry.id)).group_by(
-                ContestEntry.contest_id
-            )
+            select(ContestEntry.contest_id, func.count(ContestEntry.id))
+            .join(Contest, Contest.id == ContestEntry.contest_id)
+            .where(Contest.season_id == season.id)
+            .group_by(ContestEntry.contest_id)
         ).all()
     )
     return [
@@ -295,6 +206,12 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
         key=lambda e: (not e.is_rated, e.rank, -e.solved, e.penalty, e.user.student_id or ""),
     )
 
+    frozen_ids = set()
+    if contest.season.is_frozen:
+        frozen_ids = set(db.scalars(
+            select(SeasonLeaderboardSnapshot.user_id)
+            .where(SeasonLeaderboardSnapshot.season_id == contest.season_id)
+        ))
     standings: list[ContestStandingRow] = []
     for entry in ordered_entries:
         u = entry.user
@@ -306,7 +223,9 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
                 student_id=u.student_id or u.username,
                 display_name=u.display_name,
                 grade=u.grade,
+                avatar_url=u.avatar_url,
                 is_active=u.is_active,
+                rating_visible=u.is_active or u.id in frozen_ids,
                 solved=entry.solved,
                 penalty=entry.penalty,
                 score=extra.get("score"),
@@ -352,7 +271,12 @@ def get_user_profile(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
 
     season = _resolve_season(db, season_id)
-    sr = db.get(SeasonRating, (season.id, user.id))
+    if season.is_frozen:
+        sr = db.get(SeasonLeaderboardSnapshot, (season.id, user.id))
+        visible = sr is not None
+    else:
+        sr = db.get(SeasonRating, (season.id, user.id))
+        visible = user.is_active
 
     history_rows = (
         db.execute(
@@ -385,7 +309,11 @@ def get_user_profile(
         for er in sort_external_ratings(user.external_ratings)
     ]
 
+    honors = honors_service.user_honors(db, user.id)
     return UserProfileResponse(
+        season_rating_visible=visible,
+        honors=honors,
+        honor_summary=honors_service.build_user_honor_summary(honors),
         user=UserSummary.model_validate(user),
         season=_to_season_out(db, season),
         current_rating=sr.current_rating if sr else season.initial_rating,
@@ -394,4 +322,55 @@ def get_user_profile(
         history=history,
         external_ratings=ext_list,
         training_summary=aggregate_training_summary(user.external_ratings),
+    )
+
+
+
+@router.get("/avatars/{user_id}")
+def get_user_avatar(
+    user_id: int,
+    request: Request,
+    v: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> Response:
+    row = db.execute(
+        select(User.avatar_version, UserAvatar.content_type, UserAvatar.data)
+        .join(UserAvatar, UserAvatar.user_id == User.id)
+        .where(User.id == user_id)
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found")
+    avatar_version, content_type, data = row
+    etag = f'"avatar-{user_id}-{avatar_version}"'
+    cache_control = (
+        "public, max-age=31536000, immutable"
+        if v is not None and v == avatar_version
+        else "public, max-age=60"
+    )
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "X-Content-Type-Options": "nosniff",
+    }
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(content=data, media_type=content_type, headers=headers)
+
+
+@router.get("/honors")
+def get_honors(
+    category: str | None = None,
+    contest_id: int | None = None,
+    award_level: str | None = None,
+    year: int | None = None,
+    search: str | None = None,
+    db: Session = Depends(get_db),
+) -> HonorsResponse:
+    contests = honors_service.list_contests(db, category, contest_id, award_level, year, search)
+    options = honors_service.contest_options(db)
+    return HonorsResponse(
+        summary=honors_service.build_honor_summary(contests),
+        available_contests=options,
+        available_years=sorted({o.year for o in options}, reverse=True),
+        contests=contests,
     )

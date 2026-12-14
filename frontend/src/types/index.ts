@@ -10,6 +10,7 @@ export interface UserSummary {
   atcoder_handle: string | null
   cf_handles?: string[]
   atcoder_handles?: string[]
+  avatar_url?: string | null
   created_at: string
 }
 
@@ -36,6 +37,8 @@ export interface SeasonOut {
   replay_status?: ReplayStatus
   replay_error?: string | null
   replay_updated_at?: string | null
+  is_frozen?: boolean
+  frozen_at?: string | null
   created_at: string
   contests_count: number
 }
@@ -103,6 +106,7 @@ export interface LeaderboardRow {
   student_id: string
   display_name: string
   grade: string | null
+  avatar_url?: string | null
   current_rating: number
   max_rating: number
   contests_count: number
@@ -125,6 +129,8 @@ export interface LeaderboardResponse {
   available_grades?: string[]
   grade_counts?: Record<string, number>
   total_count?: number
+  is_frozen?: boolean
+  frozen_at?: string | null
 }
 
 export interface ContestSummary {
@@ -145,7 +151,9 @@ export interface ContestStandingRow {
   student_id: string
   display_name: string
   grade: string | null
+  avatar_url?: string | null
   is_active: boolean
+  rating_visible?: boolean
   solved: number
   penalty: number
   score?: number | null
@@ -175,15 +183,193 @@ export interface ProfileRatingPoint {
   sig_after: number
 }
 
+export type HonorCategory = 'xcpc' | 'gplt' | 'lanqiao'
+export type HonorDivision =
+  | 'C/C++ A组'
+  | 'C/C++ B组'
+  | 'Java A组'
+  | 'Java B组'
+  | 'Python A组'
+  | 'Python B组'
+
+export interface HonorMemberRef {
+  student_id: string
+  display_name: string
+  grade: string | null
+  is_active?: boolean
+  avatar_url?: string | null
+  current_rating: number | null
+}
+
+export interface HonorAwardOut {
+  id: number
+  honor_contest_id: number
+  award_level: string
+  award_label: string
+  podium_title: string | null
+  team_name: string | null
+  solved_count: number | null
+  total_problems: number | null
+  overall_rank: number | null
+  total_teams: number | null
+  official_rank: number | null
+  official_teams: number | null
+  score: number | null
+  division: HonorDivision | null
+  members: HonorMemberRef[]
+}
+
+export interface HonorContestOut {
+  id: number
+  category: HonorCategory
+  subtype: string
+  subtype_label: string
+  title: string
+  contest_month: string
+  year: number
+  gplt_cutoff_nat1: number | null
+  gplt_cutoff_nat2: number | null
+  gplt_cutoff_nat3: number | null
+  awards: HonorAwardOut[]
+}
+
+export interface HonorContestOption {
+  id: number
+  category: HonorCategory
+  subtype: string
+  subtype_label: string
+  title: string
+  contest_month: string
+  year: number
+  gplt_cutoff_nat1: number | null
+  gplt_cutoff_nat2: number | null
+  gplt_cutoff_nat3: number | null
+  awards_count: number
+}
+
+export interface HonorXcpcSummary {
+  gold: number
+  silver: number
+  bronze: number
+  total: number
+}
+
+export interface HonorGpltSummary {
+  nat1: number
+  nat2: number
+  nat3: number
+  total: number
+}
+
+export interface HonorLanqiaoSummary extends HonorGpltSummary {
+  prov1: number
+  prov2: number
+  prov3: number
+  national_total: number
+  provincial_total: number
+}
+
+export interface UserHonorSummaryOut {
+  total: number
+  xcpc_regional: HonorXcpcSummary
+  xcpc_inv_city: HonorXcpcSummary
+  gplt: HonorGpltSummary
+  lanqiao: HonorLanqiaoSummary
+}
+
+export interface HonorSummaryOut extends UserHonorSummaryOut {
+  contests_count: number
+  members_count: number
+}
+
+export interface HonorsResponse {
+  summary: HonorSummaryOut
+  available_contests: HonorContestOption[]
+  available_years: number[]
+  contests: HonorContestOut[]
+}
+
+export interface UserHonorOut {
+  award_id: number
+  contest_id: number
+  category: HonorCategory
+  subtype: string
+  subtype_label: string
+  title: string
+  contest_month: string
+  year: number
+  gplt_cutoff_nat1: number | null
+  gplt_cutoff_nat2: number | null
+  gplt_cutoff_nat3: number | null
+  award_level: string
+  award_label: string
+  podium_title: string | null
+  team_name: string | null
+  solved_count: number | null
+  total_problems: number | null
+  overall_rank: number | null
+  total_teams: number | null
+  official_rank: number | null
+  official_teams: number | null
+  score: number | null
+  division: HonorDivision | null
+  members: HonorMemberRef[]
+}
+
+export interface AdminHonorAwardCreate {
+  category: HonorCategory
+  subtype: string
+  title: string
+  contest_month: string
+  award_level: string
+  member_student_ids: string[]
+  gplt_cutoff_nat1?: number | null
+  gplt_cutoff_nat2?: number | null
+  gplt_cutoff_nat3?: number | null
+  team_name?: string | null
+  solved_count?: number | null
+  total_problems?: number | null
+  overall_rank?: number | null
+  total_teams?: number | null
+  official_rank?: number | null
+  official_teams?: number | null
+  score?: number | null
+  division?: HonorDivision | null
+}
+
+export interface AdminHonorImportPreviewRow {
+  row: number
+  ok: boolean
+  error: string | null
+  item: AdminHonorAwardCreate | null
+  matched_members: HonorMemberRef[]
+  podium_title: string | null
+}
+
+export interface AdminHonorImportPreviewResponse {
+  category: string
+  rows: AdminHonorImportPreviewRow[]
+  valid_items: AdminHonorAwardCreate[]
+  errors: string[]
+}
+
+export interface AdminHonorBatchImportResponse {
+  created_count: number
+  contests_touched: number
+}
+
 export interface UserProfileResponse {
   user: UserSummary
   season: SeasonOut
+  season_rating_visible?: boolean
   current_rating: number
   max_rating: number
   contests_count: number
   history: ProfileRatingPoint[]
   external_ratings: ExternalRatingOut[]
   training_summary: TrainingSummaryOut
+  honors?: UserHonorOut[]
+  honor_summary?: UserHonorSummaryOut
 }
 
 export interface CanonicalStandingItem {
@@ -204,6 +390,7 @@ export interface CanonicalContestPayload {
   contest_time: string
   source: string
   scoring_mode?: 'icpc' | 'ioi' | 'award' | string
+  rank_mode?: 'auto' | 'explicit'
   weight: number
   is_rated: boolean
   season_id: number | null

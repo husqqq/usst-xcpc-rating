@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import {
   CheckCircle2,
@@ -10,9 +10,11 @@ import {
 import { api } from '../api/client'
 import { ImportHelpGuide, type ImportFormatType } from '../components/ImportHelpGuide'
 import { AdminContestList } from '../components/AdminContestList'
+import { AdminHonorsPanel } from '../components/AdminHonorsPanel'
 import { MemberImportGuide } from '../components/MemberImportGuide'
 import { MemberDirectory } from '../components/MemberDirectory'
 import { useAuth } from '../context/AuthContext'
+import { prepareAvatarFile } from '../utils/avatar'
 import type {
   AdminMember,
   ContestImportPreviewResponse,
@@ -21,7 +23,7 @@ import type {
   SeasonOut,
 } from '../types'
 
-type AdminTab = 'contests' | 'users' | 'seasons'
+type AdminTab = 'contests' | 'users' | 'seasons' | 'honors'
 const studentIdPattern = /^[0-9]{10}$/
 
 function nameMismatch(row: PreviewStandingRow) {
@@ -112,10 +114,15 @@ export function AdminPage() {
   if (loading) return <div className="p-16 text-center text-base text-[#86868B]">加载中...</div>
   if (!user || user.role !== 'admin') return <Navigate to="/login" replace />
 
-  const flash = (msg: string) => {
+  const flash = useCallback((msg: string) => {
     setError(null)
     setNotice(msg)
-  }
+  }, [])
+
+  const showError = useCallback((msg: string) => {
+    setNotice(null)
+    setError(msg)
+  }, [])
 
   const existingIds = new Set(users.map((u) => u.student_id))
   const idError = (sid: string) => {
@@ -325,6 +332,21 @@ export function AdminPage() {
     }
   }
 
+  const handleUploadMemberAvatar = async (member: AdminMember, file: File) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const prepared = await prepareAvatarFile(file)
+      await api.adminUploadUserAvatar(member.student_id, prepared)
+      flash(`已更新 ${member.display_name}（${member.student_id}）的头像`)
+      await loadAll()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '上传头像失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleBatchSync = async () => {
     setBusy(true)
     setError(null)
@@ -425,6 +447,7 @@ export function AdminPage() {
           { id: 'contests', short: '比赛管理', label: '比赛导入与管理' },
           { id: 'users', short: '队员账号', label: `队员账号 (${users.length})` },
           { id: 'seasons', short: '赛季管理', label: `赛季与重置 (${seasons.length})` },
+          { id: 'honors', short: '荣誉管理', label: '荣誉管理' },
         ].map((t) => (
           <button
             key={t.id}
@@ -766,6 +789,7 @@ export function AdminPage() {
             busy={busy}
             onToggleActive={handleToggleActive}
             onUpdateGrade={handleUpdateGrade}
+            onUploadAvatar={handleUploadMemberAvatar}
             onResetPassword={handleResetPwd}
             onDelete={handleDeleteMember}
           />
@@ -830,9 +854,19 @@ export function AdminPage() {
                             当前赛季
                           </span>
                         ) : (
-                          <span className="rounded-full bg-black/[0.05] px-3 py-1 text-sm text-[#6E6E73]">
-                            已归档
-                          </span>
+                          <>
+                            <span className="rounded-full bg-black/[0.05] px-3 py-1 text-sm text-[#6E6E73]">
+                              已归档
+                            </span>
+                            {s.is_frozen && (
+                              <span
+                                title={s.frozen_at ? `定格于 ${new Date(s.frozen_at).toLocaleString('zh-CN')}` : undefined}
+                                className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
+                              >
+                                已定格快照
+                              </span>
+                            )}
+                          </>
                         )}
                         {(s.replay_status === 'queued' || s.replay_status === 'running') && (
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-[#0071E3]">
@@ -849,16 +883,37 @@ export function AdminPage() {
                     </td>
                     <td className="px-5 py-4 text-right space-x-2">
                       {!s.is_current && (
-                        <button
-                          onClick={async () => {
-                            await api.adminActivateSeason(s.id)
-                            flash(`已切换「${s.name}」为当前赛季`)
-                            await loadAll()
-                          }}
-                          className="rounded-full px-3.5 py-1.5 text-sm font-medium text-[#0071E3] hover:bg-[#0071E3]/10"
-                        >
-                          设为当前
-                        </button>
+                        <>
+                          <button
+                            onClick={async () => {
+                              try {
+                                await api.adminActivateSeason(s.id)
+                                flash(`已切换「${s.name}」为当前赛季`)
+                                await loadAll()
+                              } catch (e) {
+                                showError(e instanceof Error ? e.message : '切换失败')
+                              }
+                            }}
+                            className="rounded-full px-3.5 py-1.5 text-sm font-medium text-[#0071E3] hover:bg-[#0071E3]/10"
+                          >
+                            设为当前
+                          </button>
+                          <button
+                            disabled={s.replay_status === 'queued' || s.replay_status === 'running'}
+                            onClick={async () => {
+                              try {
+                                await api.adminFreezeSeason(s.id)
+                                flash(`已为「${s.name}」${s.is_frozen ? '刷新' : '生成'}定格榜单快照`)
+                                await loadSeasons()
+                              } catch (e) {
+                                showError(e instanceof Error ? e.message : '定格失败')
+                              }
+                            }}
+                            className="rounded-full px-3.5 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                          >
+                            {s.is_frozen ? '刷新快照' : '定格快照'}
+                          </button>
+                        </>
                       )}
                       <button
                         disabled={s.replay_status === 'queued' || s.replay_status === 'running'}
@@ -880,6 +935,11 @@ export function AdminPage() {
             </table>
           </div>
         </div>
+      )}
+
+      {/* TAB 4: HONORS */}
+      {tab === 'honors' && (
+        <AdminHonorsPanel users={users} onFlash={flash} onError={showError} />
       )}
     </div>
   )

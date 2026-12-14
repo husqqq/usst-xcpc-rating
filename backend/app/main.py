@@ -8,14 +8,14 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Season, User
 from app.platforms.sync_service import sync_all_bound_users
 from app.rating.replay_worker import replay_manager
-from app.routers import admin, auth, profile, public
+from app.routers import admin, auth, honors_admin, profile, public
 from app.security import hash_password
 
 logger = logging.getLogger(__name__)
@@ -59,17 +59,29 @@ def bootstrap_initial_data() -> None:
         db.commit()
 
 
+def _run_external_sync() -> None:
+    # A session-level advisory lock must stay on one connection across commits.
+    with SessionLocal() as db, db.get_bind().connect() as conn:
+        if not conn.scalar(select(func.pg_try_advisory_lock(78293, 0))):
+            return
+        try:
+            conn.commit()
+            sync_all_bound_users(db, include_history=True, only_active=True)
+        finally:
+            try:
+                conn.execute(select(func.pg_advisory_unlock(78293, 0)))
+            except Exception:
+                conn.invalidate()
+                raise
+
+
 async def _periodic_external_sync() -> None:
     settings = get_settings()
     interval = max(1, settings.sync_interval_hours) * 3600
     while True:
         await asyncio.sleep(interval)
         try:
-            def _run() -> None:
-                with SessionLocal() as db:
-                    sync_all_bound_users(db, include_history=False, only_active=True)
-
-            await asyncio.to_thread(_run)
+            await asyncio.to_thread(_run_external_sync)
         except Exception:
             logger.exception("Periodic external OJ rating sync failed")
 
@@ -114,6 +126,7 @@ def create_app() -> FastAPI:
     application.include_router(public.router)
     application.include_router(profile.router)
     application.include_router(admin.router)
+    application.include_router(honors_admin.router)
 
     @application.get("/api/health", tags=["system"])
     def health() -> dict[str, str]:

@@ -18,6 +18,12 @@ frontend/.vite/
 .env.local
 .env.*.local
 .local/
+*.dump
+*.sql
+*.sqlite
+*.sqlite3
+*.db
+*.xlsx
 
 # OS / Editor
 .DS_Store

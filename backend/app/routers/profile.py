@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.avatar_service import delete_user_avatar, read_validated_avatar, save_user_avatar
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import ExternalRating, User
 from app.platforms.sync_service import (
+    HandleConflict,
     check_manual_sync_cooldown,
+    handle_taken,
+    refresh_accounts,
+    resolve_handles,
     sort_external_ratings,
     sync_user_platform_handles,
 )
-from app.schemas import BindHandlesRequest, ExternalRatingOut
+from app.schemas import BindHandlesRequest, ExternalRatingOut, UserSummary
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
@@ -29,27 +35,7 @@ def _check_handle_conflicts(
         return
     label = "Codeforces" if platform == "codeforces" else "AtCoder"
     for h in handles:
-        low = h.lower()
-        conflict_ext = db.execute(
-            select(ExternalRating.user_id).where(
-                ExternalRating.platform == platform,
-                func.lower(ExternalRating.handle) == low,
-                ExternalRating.user_id != current_user_id,
-            )
-        ).scalar_one_or_none()
-        if conflict_ext is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"{label} 账号 '{h}' 已被其他队员绑定",
-            )
-        col = User.cf_handle if platform == "codeforces" else User.atcoder_handle
-        conflict_user = db.execute(
-            select(User.id).where(
-                col.ilike(h),
-                User.id != current_user_id,
-            )
-        ).scalar_one_or_none()
-        if conflict_user is not None:
+        if handle_taken(db, current_user_id, platform, h):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"{label} 账号 '{h}' 已被其他队员绑定",
@@ -62,46 +48,43 @@ def bind_external_handles(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ExternalRatingOut]:
-    cf_handles = payload.resolved_cf_handles()
-    ac_handles = payload.resolved_atcoder_handles()
+    user_id = current_user.id
+    requested = {
+        "codeforces": payload.resolved_cf_handles(),
+        "atcoder": payload.resolved_atcoder_handles(),
+    }
+    for platform, handles in requested.items():
+        _check_handle_conflicts(db, user_id, platform, handles)
 
-    # Enforce global uniqueness across all members without leaking who owns the handle
-    _check_handle_conflicts(db, current_user.id, "codeforces", cf_handles)
-    _check_handle_conflicts(db, current_user.id, "atcoder", ac_handles)
+    resolved = {}
+    if payload.verify_online:
+        db.commit()
+        for platform, handles in requested.items():
+            resolved[platform], missing = resolve_handles(platform, handles)
+            if missing is not None:
+                label = "Codeforces" if platform == "codeforces" else "AtCoder"
+                raise HTTPException(status_code=400, detail=f"{label} 账号 '{missing}' 不存在，请检查拼写")
 
-    cf_rows, cf_missing = sync_user_platform_handles(
-        db,
-        current_user,
-        "codeforces",
-        cf_handles,
-        include_history=True,
-        verify_online=payload.verify_online,
-    )
-    if cf_missing is not None:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Codeforces 账号 '{cf_missing}' 不存在，请检查拼写",
+    rows = []
+    try:
+        user = db.scalar(
+            select(User).where(User.id == user_id).with_for_update()
+            .execution_options(populate_existing=True)
         )
-
-    ac_rows, ac_missing = sync_user_platform_handles(
-        db,
-        current_user,
-        "atcoder",
-        ac_handles,
-        include_history=True,
-        verify_online=payload.verify_online,
-    )
-    if ac_missing is not None:
+        if user is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        for platform, handles in requested.items():
+            synced, _ = sync_user_platform_handles(
+                db, user, platform, handles, verify_online=payload.verify_online,
+                resolved=resolved.get(platform),
+            )
+            rows.extend(synced)
+        db.commit()
+    except (IntegrityError, HandleConflict) as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"AtCoder 账号 '{ac_missing}' 不存在，请检查拼写",
-        )
+        raise HTTPException(status_code=409, detail="该平台账号已被其他队员绑定或发生并发冲突，请重试") from exc
 
-    db.commit()
-    ordered = sort_external_ratings([*cf_rows, *ac_rows])
-    return [ExternalRatingOut.model_validate(r) for r in ordered]
+    return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(rows)]
 
 
 @router.post("/refresh-external", response_model=list[ExternalRatingOut])
@@ -116,30 +99,32 @@ def refresh_my_external_ratings(
             detail=f"刷新过于频繁，请在 {remaining} 秒后再试",
         )
 
-    cf_handles = current_user.cf_handles
-    ac_handles = current_user.atcoder_handles
-
-    out_rows: list[ExternalRating] = []
-    if cf_handles:
-        cf_rows, _ = sync_user_platform_handles(
-            db,
-            current_user,
-            "codeforces",
-            cf_handles,
-            include_history=True,
-            verify_online=True,
-        )
-        out_rows.extend(cf_rows)
-    if ac_handles:
-        ac_rows, _ = sync_user_platform_handles(
-            db,
-            current_user,
-            "atcoder",
-            ac_handles,
-            include_history=True,
-            verify_online=True,
-        )
-        out_rows.extend(ac_rows)
-
+    user_id = current_user.id
+    query = select(ExternalRating).where(ExternalRating.user_id == user_id).execution_options(
+        populate_existing=True
+    )
+    rows = sort_external_ratings(list(db.scalars(query)))
+    accounts = [(r.id, user_id, r.platform, r.handle) for r in rows]
     db.commit()
-    return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(out_rows)]
+    refresh_accounts(db, accounts, include_history=True, batch=False)
+    return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(list(db.scalars(query)))]
+
+
+@router.post("/avatar", response_model=UserSummary)
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserSummary:
+    data, content_type = await read_validated_avatar(file)
+    user = save_user_avatar(db, current_user.id, data, content_type)
+    return UserSummary.model_validate(user)
+
+
+@router.delete("/avatar", response_model=UserSummary)
+def remove_my_avatar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserSummary:
+    user = delete_user_avatar(db, current_user.id)
+    return UserSummary.model_validate(user)

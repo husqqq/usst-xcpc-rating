@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from app.importers.award import resolve_award_tier
@@ -14,6 +15,32 @@ from app.importers.base import (
     sanitize_slug,
 )
 from app.schemas import CanonicalContestPayload, CanonicalStandingItem
+
+
+def _parse_bool(value: Any, field: str) -> bool:
+    token = str(value).strip().lower()
+    if token in {"true", "1", "yes", "on"}:
+        return True
+    if token in {"false", "0", "no", "off", ""}:
+        return False
+    raise ValueError(f"{field} 不是有效的布尔值")
+
+
+def _number(value: Any, field: str, idx: int) -> int | float:
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        if field == "score":
+            score = float(value)
+            if math.isfinite(score) and score >= 0:
+                return score
+        else:
+            number = int(value)
+            if number >= (1 if field == "rank" else 0) and (not isinstance(value, float) or value == number):
+                return number
+    except (TypeError, ValueError, OverflowError):
+        pass
+    raise ValueError(f"第 {idx} 行 {field} 数值无效")
 
 
 class CanonicalJSONImporter(BaseImporter):
@@ -36,6 +63,11 @@ class CanonicalJSONImporter(BaseImporter):
         if scoring_mode not in ("icpc", "ioi", "award"):
             raise ValueError(f"Unsupported scoring_mode '{scoring_mode}'. Expected icpc, ioi, or award.")
 
+        rank_mode = data.get("rank_mode", "auto")
+        if rank_mode not in ("auto", "explicit"):
+            raise ValueError("rank_mode 必须是 auto 或 explicit")
+        explicit = options.use_explicit_rank or rank_mode == "explicit" or scoring_mode == "award"
+
         items: list[CanonicalStandingItem] = []
         for idx, row in enumerate(raw_standings, start=1):
             if not isinstance(row, dict):
@@ -44,33 +76,31 @@ class CanonicalJSONImporter(BaseImporter):
             if not sid:
                 raise ValueError(f"Standing row #{idx} is missing 'student_id'")
 
-            raw_rank = row.get("rank")
             raw_award = row.get("award")
             award_str = str(raw_award).strip() if raw_award is not None and str(raw_award).strip() else None
-            rank_val = int(raw_rank) if raw_rank is not None else None
+            rank_val = _number(row["rank"], "rank", idx) if "rank" in row else None
 
             if scoring_mode == "award" and rank_val is None and award_str is not None:
                 rank_val, award_str = resolve_award_tier(award_str)
 
-            raw_score = row.get("score")
-            score_val = float(raw_score) if raw_score is not None else None
+            score_val = _number(row["score"], "score", idx) if "score" in row else None
 
             items.append(
                 CanonicalStandingItem(
                     student_id=sid,
                     name=row.get("name"),
                     rank=rank_val,
-                    solved=int(row.get("solved", 0)),
-                    penalty=int(row.get("penalty", 0)),
+                    solved=_number(row.get("solved", 0), "solved", idx),
+                    penalty=_number(row.get("penalty", 0), "penalty", idx),
                     score=score_val,
                     award=award_str,
-                    is_rated=bool(row.get("is_rated", True)),
+                    is_rated=_parse_bool(row.get("is_rated", True), f"第 {idx} 行 is_rated"),
                 )
             )
 
         normalized = normalize_canonical_standings(
             items,
-            use_explicit_rank=options.use_explicit_rank or scoring_mode == "award",
+            use_explicit_rank=explicit,
             scoring_mode=scoring_mode,
         )
 
@@ -87,8 +117,9 @@ class CanonicalJSONImporter(BaseImporter):
             contest_time=contest_time,
             source=str(data.get("source") or "canonical_json"),
             scoring_mode=scoring_mode,
+            rank_mode="explicit" if explicit else "auto",
             weight=float(options.weight if options.weight != 1.0 else data.get("weight", 1.0)),
-            is_rated=bool(data.get("is_rated", options.is_rated)),
+            is_rated=_parse_bool(data.get("is_rated", options.is_rated), "is_rated"),
             season_id=options.season_id if options.season_id is not None else data.get("season_id"),
             standings=normalized,
         )

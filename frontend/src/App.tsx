@@ -4,6 +4,7 @@ import { AuthProvider } from './context/AuthContext'
 import { AdminPage } from './pages/AdminPage'
 import { ContestDetailPage } from './pages/ContestDetailPage'
 import { ContestsPage } from './pages/ContestsPage'
+import { HonorsPage } from './pages/HonorsPage'
 import { LeaderboardPage } from './pages/LeaderboardPage'
 import { LoginPage } from './pages/LoginPage'
 import { ProfilePage } from './pages/ProfilePage'
@@ -22,6 +23,7 @@ export function App() {
               <Route path="/" element={<LeaderboardPage />} />
               <Route path="/contests" element={<ContestsPage />} />
               <Route path="/contests/:slug" element={<ContestDetailPage />} />
+              <Route path="/honors" element={<HonorsPage />} />
               <Route path="/u/:studentId" element={<ProfilePage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/settings" element={<SettingsPage />} />

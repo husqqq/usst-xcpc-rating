@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound, Pencil, Search, Trash2, UserCheck, UserX } from 'lucide-react'
 import type { AdminMember } from '../types'
+import { INACTIVE_TIER } from '../utils/colors'
+import { UserAvatar } from './UserAvatar'
 
 interface Props {
   users: AdminMember[]
   busy: boolean
   onToggleActive: (member: AdminMember) => void
   onUpdateGrade: (member: AdminMember, grade: string) => Promise<void>
+  onUploadAvatar: (member: AdminMember, file: File) => Promise<void>
   onResetPassword: (studentId: string) => void
   onDelete: (member: AdminMember) => Promise<void>
 }
@@ -15,7 +18,7 @@ const field = 'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAF
 const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50'
 const emptyFilters = { query: '', grade: '', status: '', participation: '' }
 
-export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, onResetPassword, onDelete }: Props) {
+export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, onUploadAvatar, onResetPassword, onDelete }: Props) {
   const [filters, setFilters] = useState(emptyFilters)
   const [target, setTarget] = useState<AdminMember | null>(null)
   const [gradeTarget, setGradeTarget] = useState<AdminMember | null>(null)
@@ -143,7 +146,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
           </select>
         </div>
         <p className="text-sm text-[#6E6E73]">
-          点击年级可单独调整（如降转变更），不影响任何赛季的 Rating；只可删除从未参赛的账号。
+          点击头像可为队员上传或更换照片，点击年级可单独调整（不影响 Rating）；只可删除从未参赛的账号。
         </p>
       </div>
       <table className="block w-full text-left md:table">
@@ -161,8 +164,26 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
           {matches.map((u) => (
             <tr key={u.id} className="grid grid-cols-2 items-center gap-2 border-black/[0.06] p-4 hover:bg-[#FAFAFC] md:table-row">
               <td className="md:px-5 md:py-3">
-                <div className="font-semibold break-all">{u.display_name}</div>
-                <div className="font-mono text-base text-[#6E6E73]">{u.student_id}</div>
+                <div className="flex items-center gap-3">
+                  <UserAvatar
+                    name={u.display_name}
+                    avatarUrl={u.avatar_url}
+                    isActive={u.is_active}
+                    size="sm"
+                    editable
+                    uploading={busy}
+                    onSelectFile={(file) => void onUploadAvatar(u, file)}
+                  />
+                  <div className="min-w-0">
+                    <div
+                      className="font-semibold break-all"
+                      style={u.is_active ? undefined : { color: INACTIVE_TIER.color }}
+                    >
+                      {u.display_name}
+                    </div>
+                    <div className="font-mono text-base text-[#6E6E73]">{u.student_id}</div>
+                  </div>
+                </div>
               </td>
               <td className="text-right text-base text-[#424245] md:px-3 md:text-left">
                 <button
@@ -178,8 +199,13 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
                 </button>
               </td>
               <td className="md:px-3">
-                <span className={'rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap ' +
-                  (u.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800')}>
+                <span
+                  className={
+                    'rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap ' +
+                    (u.is_active ? 'bg-emerald-50 text-emerald-700' : INACTIVE_TIER.bgClass)
+                  }
+                  style={u.is_active ? undefined : { color: INACTIVE_TIER.color }}
+                >
                   {u.is_active ? '活跃' : '不活跃'}
                 </span>
               </td>

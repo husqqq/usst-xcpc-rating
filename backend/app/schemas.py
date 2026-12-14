@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 # --- Auth ---
@@ -34,6 +34,7 @@ class UserSummary(BaseModel):
     atcoder_handle: str | None
     cf_handles: list[str] = Field(default_factory=list)
     atcoder_handles: list[str] = Field(default_factory=list)
+    avatar_url: str | None = None
     created_at: datetime
 
 
@@ -50,6 +51,8 @@ class SeasonOut(BaseModel):
     id: int
     name: str
     is_current: bool
+    is_frozen: bool = False
+    frozen_at: datetime | None = None
     initial_rating: int
     algorithm: str
     algorithm_config: dict[str, Any]
@@ -131,20 +134,9 @@ class TrainingSummaryOut(BaseModel):
     difficulties: list[DifficultyStatOut] = Field(default_factory=list)
 
 
-class BindHandlesRequest(BaseModel):
-    cf_handle: str | None = Field(default=None, max_length=64)
-    atcoder_handle: str | None = Field(default=None, max_length=64)
+class ExternalHandleLists(BaseModel):
     cf_handles: list[str] | None = None
     atcoder_handles: list[str] | None = None
-    verify_online: bool = True
-
-    @field_validator("cf_handle", "atcoder_handle", mode="before")
-    @classmethod
-    def strip_empty(cls, v: Any) -> str | None:
-        if v is None:
-            return None
-        s = str(v).strip()
-        return s if s else None
 
     @field_validator("cf_handles", "atcoder_handles", mode="before")
     @classmethod
@@ -170,6 +162,20 @@ class BindHandlesRequest(BaseModel):
             raise ValueError(f"单个平台最多关联 {MAX_EXTERNAL_HANDLES_PER_PLATFORM} 个账号")
         return cleaned
 
+
+class BindHandlesRequest(ExternalHandleLists):
+    cf_handle: str | None = Field(default=None, max_length=64)
+    atcoder_handle: str | None = Field(default=None, max_length=64)
+    verify_online: bool = True
+
+    @field_validator("cf_handle", "atcoder_handle", mode="before")
+    @classmethod
+    def strip_empty(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        s = str(v).strip()
+        return s if s else None
+
     def resolved_cf_handles(self) -> list[str]:
         if self.cf_handles is not None:
             return self.cf_handles
@@ -188,6 +194,7 @@ class LeaderboardRow(BaseModel):
     student_id: str
     display_name: str
     grade: str | None
+    avatar_url: str | None = None
     current_rating: int
     max_rating: int
     contests_count: int
@@ -205,6 +212,8 @@ class LeaderboardRow(BaseModel):
 
 
 class LeaderboardResponse(BaseModel):
+    is_frozen: bool = False
+    frozen_at: datetime | None = None
     season: SeasonOut
     rows: list[LeaderboardRow]
     available_grades: list[str] = Field(default_factory=list)
@@ -226,10 +235,12 @@ class ContestSummary(BaseModel):
 
 
 class ContestStandingRow(BaseModel):
+    rating_visible: bool = True
     rank: int
     student_id: str
     display_name: str
     grade: str | None
+    avatar_url: str | None = None
     is_active: bool
     solved: int
     penalty: int
@@ -260,7 +271,217 @@ class ProfileRatingPoint(BaseModel):
     sig_after: float
 
 
+# --- Honors ---
+HonorCategory = Literal["xcpc", "gplt", "lanqiao"]
+HonorDivision = Literal["C/C++ A组", "C/C++ B组", "Java A组", "Java B组", "Python A组", "Python B组"]
+HonorTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256, pattern=r"^[^\x00]+$")
+]
+HonorStudentId = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\x00]+$")
+]
+HonorMonth = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+HonorCount = Annotated[int, Field(strict=True, ge=0, le=2147483647)]
+HonorPositive = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
+HONOR_SUBTYPES = {
+    "xcpc": {"regional": "区域赛", "invitational": "邀请赛", "city": "市赛"},
+    "gplt": {"national": "国赛"},
+    "lanqiao": {"national": "国赛", "provincial": "省赛"},
+}
+MEDALS = {"gold": "金奖", "silver": "银奖", "bronze": "铜奖"}
+NATIONAL = {"nat1": "国一", "nat2": "国二", "nat3": "国三"}
+PROVINCIAL = {"prov1": "省一", "prov2": "省二", "prov3": "省三"}
+HONOR_LEVELS = MEDALS | NATIONAL | PROVINCIAL
+
+
+class HonorMemberRef(BaseModel):
+    student_id: str
+    display_name: str
+    grade: str | None
+    is_active: bool = True
+    avatar_url: str | None = None
+    current_rating: int | None = None
+
+
+class HonorResult(BaseModel):
+    award_level: str
+    team_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128, pattern=r"^[^\x00]+$")
+    ] | None = None
+    solved_count: HonorCount | None = None
+    total_problems: HonorPositive | None = None
+    overall_rank: HonorPositive | None = None
+    total_teams: HonorPositive | None = None
+    official_rank: HonorPositive | None = None
+    official_teams: HonorPositive | None = None
+    score: Annotated[int, Field(strict=True, ge=0, le=500)] | None = None
+    division: HonorDivision | None = None
+
+
+class HonorResultOut(HonorResult):
+    award_label: str
+    podium_title: str | None
+    members: list[HonorMemberRef]
+
+
+class HonorAwardOut(HonorResultOut):
+    id: int
+    honor_contest_id: int
+
+
+class HonorCutoffs(BaseModel):
+    gplt_cutoff_nat1: HonorCount | None = None
+    gplt_cutoff_nat2: HonorCount | None = None
+    gplt_cutoff_nat3: HonorCount | None = None
+
+    def validate_cutoffs(self, category: str) -> None:
+        a, b, c = self.gplt_cutoff_nat1, self.gplt_cutoff_nat2, self.gplt_cutoff_nat3
+        if category == "gplt":
+            if a is None or b is None or c is None or not a >= b >= c:
+                raise ValueError("天梯赛须填写分数线，且国一 ≥ 国二 ≥ 国三")
+        elif any(x is not None for x in (a, b, c)):
+            raise ValueError("仅天梯赛可填写分数线")
+
+
+class HonorContestInfo(HonorCutoffs):
+    category: HonorCategory
+    subtype: str
+    subtype_label: str
+    title: str
+    contest_month: str
+    year: int
+
+
+class HonorContestOut(HonorContestInfo):
+    id: int
+    awards: list[HonorAwardOut]
+
+
+class HonorContestOption(HonorContestInfo):
+    id: int
+    awards_count: int
+
+
+class UserHonorOut(HonorContestInfo, HonorResultOut):
+    award_id: int
+    contest_id: int
+
+
+class HonorXcpcSummary(BaseModel):
+    gold: int = 0
+    silver: int = 0
+    bronze: int = 0
+    total: int = 0
+
+
+class HonorGpltSummary(BaseModel):
+    nat1: int = 0
+    nat2: int = 0
+    nat3: int = 0
+    total: int = 0
+
+
+class HonorLanqiaoSummary(HonorGpltSummary):
+    prov1: int = 0
+    prov2: int = 0
+    prov3: int = 0
+    national_total: int = 0
+    provincial_total: int = 0
+
+
+class UserHonorSummaryOut(BaseModel):
+    total: int = 0
+    xcpc_regional: HonorXcpcSummary = Field(default_factory=HonorXcpcSummary)
+    xcpc_inv_city: HonorXcpcSummary = Field(default_factory=HonorXcpcSummary)
+    gplt: HonorGpltSummary = Field(default_factory=HonorGpltSummary)
+    lanqiao: HonorLanqiaoSummary = Field(default_factory=HonorLanqiaoSummary)
+
+
+class HonorSummaryOut(UserHonorSummaryOut):
+    contests_count: int = 0
+    members_count: int = 0
+
+
+class HonorsResponse(BaseModel):
+    summary: HonorSummaryOut
+    available_contests: list[HonorContestOption]
+    available_years: list[int]
+    contests: list[HonorContestOut]
+
+
+class AdminHonorAwardCreate(HonorCutoffs, HonorResult):
+    model_config = ConfigDict(extra="forbid")
+    category: HonorCategory
+    subtype: str
+    title: HonorTitle
+    contest_month: HonorMonth
+    member_student_ids: list[HonorStudentId] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def validate_award(self) -> AdminHonorAwardCreate:
+        if self.subtype not in HONOR_SUBTYPES[self.category]:
+            raise ValueError("赛事类型与类别不匹配")
+        self.validate_cutoffs(self.category)
+        levels = MEDALS if self.category == "xcpc" else (
+            NATIONAL if self.subtype == "national" else PROVINCIAL
+        )
+        if self.award_level not in levels:
+            raise ValueError("奖项须为" + "、".join(levels.values()))
+        if len(set(self.member_student_ids)) != len(self.member_student_ids):
+            raise ValueError("队员学号重复")
+        if self.category != "xcpc" and len(self.member_student_ids) != 1:
+            raise ValueError("个人奖项只能填写一名队员")
+        for field in HonorResult.model_fields:
+            if field == "award_level":
+                continue
+            category = {"score": "gplt", "division": "lanqiao"}.get(field, "xcpc")
+            if category == self.category and getattr(self, field) is None:
+                raise ValueError(f"缺少必填字段 {field}")
+            if category != self.category and getattr(self, field) is not None:
+                raise ValueError(f"此类别不允许填写 {field}")
+        if self.category == "xcpc":
+            if self.solved_count > self.total_problems:
+                raise ValueError("过题数不能超过总题数")
+            if self.overall_rank > self.total_teams or self.official_rank > self.official_teams:
+                raise ValueError("排名不能超过对应队数")
+        return self
+
+
+class AdminHonorContestUpdate(HonorCutoffs):
+    model_config = ConfigDict(extra="forbid")
+    title: HonorTitle | None = None
+    contest_month: HonorMonth | None = None
+
+
+class AdminHonorImportPreviewRow(BaseModel):
+    row: int
+    ok: bool
+    error: str | None = None
+    item: AdminHonorAwardCreate | None = None
+    matched_members: list[HonorMemberRef] = Field(default_factory=list)
+    podium_title: str | None = None
+
+
+class AdminHonorImportPreviewResponse(BaseModel):
+    category: str
+    rows: list[AdminHonorImportPreviewRow]
+    valid_items: list[AdminHonorAwardCreate]
+    errors: list[str]
+
+
+class AdminHonorBatchImportRequest(BaseModel):
+    items: list[AdminHonorAwardCreate] = Field(min_length=1)
+
+
+class AdminHonorBatchImportResponse(BaseModel):
+    created_count: int
+    contests_touched: int
+
+
 class UserProfileResponse(BaseModel):
+    season_rating_visible: bool = True
+    honors: list[UserHonorOut] = Field(default_factory=list)
+    honor_summary: UserHonorSummaryOut = Field(default_factory=UserHonorSummaryOut)
     user: UserSummary
     season: SeasonOut
     current_rating: int
@@ -322,7 +543,7 @@ class AdminBatchCreateUsersResponse(BaseModel):
     skipped: list[AdminSkippedUser]
 
 
-class AdminUpdateUserRequest(BaseModel):
+class AdminUpdateUserRequest(ExternalHandleLists):
     display_name: str | None = Field(default=None, min_length=1, max_length=128)
     grade: str | None = Field(default=None, max_length=32)
     is_active: bool | None = None
@@ -360,6 +581,7 @@ class CanonicalContestPayload(BaseModel):
     contest_time: datetime
     source: str = Field(default="canonical_json", max_length=32)
     scoring_mode: str = Field(default="icpc", pattern=r"^(icpc|ioi|award)$")
+    rank_mode: str = Field(default="auto", pattern=r"^(auto|explicit)$")
     weight: float = Field(default=1.0, ge=0.1, le=5.0)
     is_rated: bool = True
     season_id: int | None = None

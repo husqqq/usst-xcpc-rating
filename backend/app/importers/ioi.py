@@ -135,6 +135,7 @@ class IOIImporter(BaseImporter):
             contest_time=contest_time,
             source="ioi",
             scoring_mode="ioi",
+            rank_mode="explicit" if options.use_explicit_rank else "auto",
             weight=options.weight,
             is_rated=options.is_rated,
             season_id=options.season_id,

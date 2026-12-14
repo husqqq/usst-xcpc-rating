@@ -163,3 +163,49 @@ def test_award_importer_orders_national_provincial_and_gold_silver_bronze_tiers(
     assert by_sid["202601004"].rank == 4
     assert by_sid["202601005"].rank == 5
 
+
+
+@pytest.mark.parametrize("token", ["false", "0", "no", "off", "", "true", "1", "yes", "on"])
+def test_canonical_boolean_flags_and_explicit_rank(token):
+    data = {
+        "contest_time": "2026-01-01T00:00:00Z", "is_rated": token, "rank_mode": "explicit",
+        "standings": [
+            {"student_id": "a", "rank": 2}, {"student_id": "b", "rank": 1},
+            {"student_id": "c", "rank": 3, "is_rated": token},
+        ],
+    }
+    result = get_importer("canonical_json").parse(json.dumps(data).encode(), "x.json", ImportOptions())
+    expected = token in {"true", "1", "yes", "on"}
+    assert result.is_rated is expected
+    assert result.standings[-1].is_rated is expected
+    assert result.rank_mode == "explicit"
+    assert [(r.student_id, r.rank) for r in result.standings[:2]] == [("b", 1), ("a", 2)]
+
+
+@pytest.mark.parametrize("field", ["solved", "penalty", "rank", "score", "is_rated"])
+@pytest.mark.parametrize("value", [None, "invalid"])
+def test_canonical_rejects_invalid_values_with_row_and_field(field, value):
+    data = {"standings": [{"student_id": "a", field: value}]}
+    with pytest.raises(ValueError, match=f"第 1 行 {field}"):
+        get_importer("canonical_json").parse(json.dumps(data).encode(), "x.json", ImportOptions())
+
+
+def test_award_specific_aliases_precede_generic_prizes():
+    labels = ["国家级一等奖", "省级一等奖", "蓝桥杯省级一等奖", "省一", "市一", "校一", "比赛校级一等奖"]
+    csv = "student_id,award\n" + "".join(f"{i},{label}\n" for i, label in enumerate(labels, 1))
+    result = get_importer("award").parse(csv.encode(), "award.csv", ImportOptions())
+    assert result.rank_mode == "explicit"
+    assert {r.award: r.rank for r in result.standings} == dict(zip(labels, [1, 2, 2, 2, 2, 6, 6]))
+
+
+def test_domjudge_tsv_hidden_and_excluded_teams():
+    teams = [{"id": "1"}, {"id": "2", "hidden": True}, {"id": "3", "group_ids": [7]},
+             {"id": "4", "group_ids": ["8"]}, {"id": "5", "name": "*star"}]
+    options = ImportOptions(
+        teams_bytes=json.dumps(teams).encode(), groups_bytes=b'[{"id":"7","hidden":true}]',
+        exclude_groups={"8"}, use_explicit_rank=True,
+    )
+    raw = "".join(f"{i}\t{i}\t-\t1\t5\n" for i in range(1, 6))
+    result = get_importer("domjudge").parse(raw.encode(), "results.tsv", options)
+    assert result.rank_mode == "explicit"
+    assert [r.is_rated for r in result.standings] == [True, False, False, False, False]

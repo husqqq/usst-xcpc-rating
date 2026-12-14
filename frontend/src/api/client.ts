@@ -1,10 +1,17 @@
 import type {
+  AdminHonorAwardCreate,
+  AdminHonorBatchImportResponse,
+  AdminHonorImportPreviewResponse,
   AdminMember,
   CanonicalContestPayload,
   ContestDetailResponse,
   ContestImportPreviewResponse,
   ContestSummary,
   ExternalRatingOut,
+  HonorAwardOut,
+  HonorContestOption,
+  HonorContestOut,
+  HonorsResponse,
   LeaderboardResponse,
   SeasonOut,
   SeasonReplayStatusOut,
@@ -92,6 +99,22 @@ export const api = {
     request<UserProfileResponse>(
       `/api/users/${encodeURIComponent(studentId)}${season_id ? `?season_id=${season_id}` : ''}`
     ),
+  getHonors: (params?: {
+    category?: string
+    contest_id?: number
+    award_level?: string
+    year?: number
+    search?: string
+  }) => {
+    const q = new URLSearchParams()
+    if (params?.category) q.set('category', params.category)
+    if (params?.contest_id) q.set('contest_id', String(params.contest_id))
+    if (params?.award_level) q.set('award_level', params.award_level)
+    if (params?.year) q.set('year', String(params.year))
+    if (params?.search) q.set('search', params.search)
+    const qs = q.toString()
+    return request<HonorsResponse>(`/api/honors${qs ? `?${qs}` : ''}`)
+  },
 
   // Member Profile
   bindHandles: (payload: {
@@ -107,6 +130,12 @@ export const api = {
     }),
   refreshExternal: () =>
     request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
+  uploadMyAvatar: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<UserSummary>('/api/profile/avatar', { method: 'POST', body: fd })
+  },
+  deleteMyAvatar: () => request<UserSummary>('/api/profile/avatar', { method: 'DELETE' }),
 
   // Admin
   adminListUsers: () => request<AdminMember[]>('/api/admin/users'),
@@ -157,6 +186,18 @@ export const api = {
         body: JSON.stringify({ new_password: new_password || null }),
       }
     ),
+  adminUploadUserAvatar: (studentId: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}/avatar`, {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  adminDeleteUserAvatar: (studentId: string) =>
+    request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}/avatar`, {
+      method: 'DELETE',
+    }),
   adminResetSeason: (payload: { name: string; initial_rating: number }) =>
     request<SeasonOut>('/api/admin/seasons/reset', {
       method: 'POST',
@@ -164,6 +205,8 @@ export const api = {
     }),
   adminActivateSeason: (seasonId: number) =>
     request<SeasonOut>(`/api/admin/seasons/${seasonId}/activate`, { method: 'POST' }),
+  adminFreezeSeason: (seasonId: number) =>
+    request<SeasonOut>(`/api/admin/seasons/${seasonId}/freeze`, { method: 'POST' }),
   adminRecalculateSeason: (seasonId: number) =>
     request<SeasonReplayStatusOut>(
       `/api/admin/seasons/${seasonId}/recalculate`,
@@ -191,5 +234,39 @@ export const api = {
   adminSyncExternal: () =>
     request<Record<string, { total: number; ok: number; failed: number }>>('/api/admin/sync-external', {
       method: 'POST',
+    }),
+
+  // Admin Honors
+  adminListHonorContests: () => request<HonorContestOption[]>('/api/admin/honors/contests'),
+  adminCreateHonorAward: (payload: AdminHonorAwardCreate) =>
+    request<HonorAwardOut>('/api/admin/honors/awards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminUpdateHonorContest: (
+    contestId: number,
+    payload: {
+      title?: string
+      contest_month?: string
+      gplt_cutoff_nat1?: number | null
+      gplt_cutoff_nat2?: number | null
+      gplt_cutoff_nat3?: number | null
+    }
+  ) =>
+    request<HonorContestOut>(`/api/admin/honors/contests/${contestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminDeleteHonorAward: (awardId: number) =>
+    request<void>(`/api/admin/honors/awards/${awardId}`, { method: 'DELETE' }),
+  adminPreviewHonorImport: (formData: FormData) =>
+    request<AdminHonorImportPreviewResponse>('/api/admin/honors/import/preview', {
+      method: 'POST',
+      body: formData,
+    }),
+  adminCommitHonorImport: (items: AdminHonorAwardCreate[]) =>
+    request<AdminHonorBatchImportResponse>('/api/admin/honors/import/commit', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
     }),
 }

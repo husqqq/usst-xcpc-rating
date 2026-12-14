@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import ExternalRating, User
 from app.platforms import PlatformRatingResult, get_platform_adapter
 from app.schemas import DifficultyStatOut, HeatmapCellOut, TagStatOut, TrainingSummaryOut
 
+logger = logging.getLogger(__name__)
 CN_TZ = timezone(timedelta(hours=8))
 
 
@@ -53,6 +57,74 @@ def pick_primary_external(rows: list[ExternalRating], platform: str) -> External
     return candidates[0]
 
 
+class HandleConflict(Exception):
+    pass
+
+
+def handle_taken(db: Session, user_id: int, platform: str, handle: str, record_id: int | None = None) -> bool:
+    col = User.cf_handle if platform == "codeforces" else User.atcoder_handle
+    other = ExternalRating.id != record_id if record_id is not None else ExternalRating.user_id != user_id
+    external = select(ExternalRating.id).where(
+        ExternalRating.platform == platform, other, func.lower(ExternalRating.handle) == handle.lower()
+    )
+    legacy = select(User.id).where(User.id != user_id, func.lower(col) == handle.lower())
+    return bool(db.scalar(select(external.exists() | legacy.exists())))
+
+
+@contextmanager
+def _adapter(platform: str, override: Any = None):
+    adapter = override if override is not None else get_platform_adapter(platform)
+    try:
+        yield adapter
+    finally:
+        if override is None and hasattr(adapter, "close"):
+            adapter.close()
+
+
+def _apply_result(record: ExternalRating, result: PlatformRatingResult) -> None:
+    record.sync_status = result.status
+    record.last_error = result.error
+    record.synced_at = datetime.now(timezone.utc)
+
+    if result.status == "ok":
+        record.current_rating = result.current_rating
+        record.max_rating = result.max_rating
+        record.rank_title = result.rank_title
+        if result.history is not None:
+            record.history_json = result.history
+        if result.stats is not None:
+            record.stats_json = result.stats
+
+
+def _update_existing_external_rating(
+    db: Session, record_id: int, user_id: int, result: PlatformRatingResult
+) -> ExternalRating | None:
+    # Use the same lock order as binding. The snapshot may be stale after HTTP.
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
+    if user is None:
+        return None
+    record = db.scalar(
+        select(ExternalRating)
+        .where(ExternalRating.id == record_id, ExternalRating.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if record is None or record.platform != result.platform:
+        return None
+    _apply_result(record, result)
+    if result.status == "ok":
+        canonical = result.canonical_handle or result.handle
+        if canonical != record.handle and not handle_taken(db, user_id, record.platform, canonical, record_id):
+            record.handle = canonical
+        if record.is_primary:
+            if record.platform == "codeforces":
+                user.cf_handle = record.handle
+            elif record.platform == "atcoder":
+                user.atcoder_handle = record.handle
+    db.flush()
+    return record
+
+
 def _find_user_external_row(
     db: Session,
     user_id: int,
@@ -83,7 +155,6 @@ def _upsert_external_rating(
     is_primary: bool | None = None,
     match_handle: str | None = None,
 ) -> ExternalRating:
-    now = datetime.now(timezone.utc)
     canonical = result.canonical_handle or result.handle
     record = _find_user_external_row(
         db,
@@ -103,18 +174,7 @@ def _upsert_external_rating(
     record.handle = canonical
     if is_primary is not None:
         record.is_primary = is_primary
-    record.sync_status = result.status
-    record.last_error = result.error
-    record.synced_at = now
-
-    if result.status == "ok":
-        record.current_rating = result.current_rating
-        record.max_rating = result.max_rating
-        record.rank_title = result.rank_title
-        if result.history is not None:
-            record.history_json = result.history
-        if result.stats is not None:
-            record.stats_json = result.stats
+    _apply_result(record, result)
     db.flush()
     return record
 
@@ -139,8 +199,8 @@ def sync_user_platform(
         db.flush()
         return None
 
-    adapter = adapter_override or get_platform_adapter(platform)
-    res = adapter.fetch_one(handle, include_history=include_history)
+    with _adapter(platform, adapter_override) as adapter:
+        res = adapter.fetch_one(handle, include_history=include_history)
     return _upsert_external_rating(
         db,
         user.id,
@@ -148,6 +208,21 @@ def sync_user_platform(
         is_primary=is_primary,
         match_handle=handle,
     )
+
+
+def resolve_handles(
+    platform: str, handles: list[str], include_history: bool = True, adapter_override: Any = None,
+) -> tuple[list[PlatformRatingResult], str | None]:
+    resolved: dict[str, PlatformRatingResult] = {}
+    if handles:
+        with _adapter(platform, adapter_override) as adapter:
+            for handle in handles:
+                result = adapter.fetch_one(handle, include_history=include_history)
+                if result.status == "not_found":
+                    return [], handle
+                canonical = result.canonical_handle or result.handle
+                resolved.setdefault(canonical.lower(), result)
+    return list(resolved.values()), None
 
 
 def sync_user_platform_handles(
@@ -158,69 +233,48 @@ def sync_user_platform_handles(
     *,
     include_history: bool = True,
     verify_online: bool = True,
+    resolved: list[PlatformRatingResult] | None = None,
     adapter_override: Any | None = None,
 ) -> tuple[list[ExternalRating], str | None]:
-    """Reconcile a user's full list of handles on one platform.
+    """Reconcile a full list, optionally using results fetched before taking the user lock."""
+    results = {}
+    if verify_online:
+        if resolved is None:
+            resolved, missing = resolve_handles(platform, handles, include_history, adapter_override)
+            if missing:
+                return [], missing
+        results = {(r.canonical_handle or r.handle): r for r in resolved}
+        handles = list(results)
 
-    Index 0 is marked primary. Returns (ordered_records, not_found_handle_or_none).
-    """
-    existing_rows = (
-        db.execute(
-            select(ExternalRating).where(
-                ExternalRating.user_id == user.id,
-                ExternalRating.platform == platform,
-            )
-        )
-        .scalars()
-        .all()
-    )
-    wanted_lowers = {h.lower() for h in handles}
+    for handle in handles:
+        if handle_taken(db, user.id, platform, handle):
+            raise HandleConflict(handle)
 
-    # Delete removed accounts first so handle changes / re-casings never collide.
-    for row in existing_rows:
-        if row.handle.lower() not in wanted_lowers:
+    existing = db.scalars(
+        select(ExternalRating)
+        .where(ExternalRating.user_id == user.id, ExternalRating.platform == platform)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    wanted = {h.lower() for h in handles}
+    by_handle = {row.handle.lower(): row for row in existing}
+    for row in existing:
+        if row.handle.lower() not in wanted:
             db.delete(row)
+        else:
+            row.is_primary = False
     db.flush()
 
-    if not handles:
-        if platform == "codeforces":
-            user.cf_handle = None
-        elif platform == "atcoder":
-            user.atcoder_handle = None
-        db.flush()
-        return ([], None)
-
-    adapter = adapter_override or (get_platform_adapter(platform) if verify_online else None)
-    synced_rows: list[ExternalRating] = []
-
+    synced_rows = []
     for idx, handle in enumerate(handles):
-        is_primary = idx == 0
-        if verify_online and adapter is not None:
-            res = adapter.fetch_one(handle, include_history=include_history)
-            if res.status == "not_found":
-                return ([], handle)
-            rec = _upsert_external_rating(
-                db,
-                user.id,
-                res,
-                is_primary=is_primary,
-                match_handle=handle,
-            )
-        else:
-            rec = _find_user_external_row(db, user.id, platform, [handle])
-            if rec is None:
-                rec = ExternalRating(
-                    user_id=user.id,
-                    platform=platform,
-                    handle=handle,
-                    is_primary=is_primary,
-                    sync_status="pending",
-                )
-                db.add(rec)
-            else:
-                rec.handle = handle
-                rec.is_primary = is_primary
-            db.flush()
+        rec = by_handle.get(handle.lower())
+        if rec is None:
+            rec = ExternalRating(user_id=user.id, platform=platform, sync_status="pending")
+            db.add(rec)
+        rec.handle = handle
+        rec.is_primary = idx == 0
+        if verify_online:
+            _apply_result(rec, results[handle])
         synced_rows.append(rec)
 
     primary_handle = synced_rows[0].handle if synced_rows else None
@@ -285,7 +339,13 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
     daily_sub: dict[str, int] = {}
     daily_max_diff: dict[str, int] = {}
 
-    for er in external_ratings:
+    def merge_order(row: ExternalRating):
+        synced = row.synced_at
+        if synced and synced.tzinfo is None:
+            synced = synced.replace(tzinfo=timezone.utc)
+        return (-synced.timestamp() if synced else float("inf"), not row.is_primary, row.id or 0)
+
+    for er in sorted(external_ratings, key=merge_order):
         if er.platform not in ("codeforces", "atcoder"):
             continue
         stats = er.stats_json
@@ -486,72 +546,75 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
     )
 
 
+def refresh_accounts(
+    db: Session, accounts: list[tuple[int, int, str, str]], include_history: bool, *, batch: bool,
+) -> dict[str, Any]:
+    """Fetch outside transactions and isolate each account's write failure."""
+    summary = {}
+    for platform in ("codeforces", "atcoder"):
+        rows = [row for row in accounts if row[2] == platform]
+        counts = summary[platform] = {"total": len(rows), "ok": 0, "failed": 0}
+        if not rows:
+            continue
+        with _adapter(platform) as adapter:
+            results = None
+            if batch and platform == "codeforces":
+                results = adapter.fetch_many([r[3] for r in rows], include_history=include_history)
+            for record_id, user_id, _, handle in rows:
+                result = (
+                    results.get(handle) if results is not None
+                    else adapter.fetch_one(handle, include_history=include_history)
+                )
+                if result is None:
+                    counts["failed"] += 1
+                    continue
+                try:
+                    record = _update_existing_external_rating(db, record_id, user_id, result)
+                    db.commit()
+                except SQLAlchemyError:
+                    db.rollback()
+                    logger.exception("Failed to sync external account %s", record_id)
+                    counts["failed"] += 1
+                    continue
+                counts["ok" if record is not None and result.status == "ok" else "failed"] += 1
+    return summary
+
+
 def sync_all_bound_users(
     db: Session,
     include_history: bool = True,
     only_active: bool = True,
 ) -> dict[str, Any]:
-    """Batch sync ALL bound Codeforces and AtCoder accounts across users."""
-    stmt = (
-        select(User)
-        .where(User.role == "member")
-        .options(selectinload(User.external_ratings))
-    )
+    filters = [User.role == "member"]
     if only_active:
-        stmt = stmt.where(User.is_active.is_(True))
-    users = db.execute(stmt).scalars().all()
+        filters.append(User.is_active.is_(True))
 
-    summary: dict[str, Any] = {
-        "codeforces": {"total": 0, "ok": 0, "failed": 0},
-        "atcoder": {"total": 0, "ok": 0, "failed": 0},
-    }
+    for platform, col in (("codeforces", User.cf_handle), ("atcoder", User.atcoder_handle)):
+        bound = select(ExternalRating.id).where(
+            ExternalRating.user_id == User.id, ExternalRating.platform == platform
+        ).exists()
+        legacy = db.scalars(
+            select(User.id).where(*filters, col.is_not(None), ~bound).order_by(User.id)
+        ).all()
+        for user_id in legacy:
+            try:
+                # Recheck after acquiring the same user lock as bind/unbind.
+                handle = db.scalar(select(col).where(User.id == user_id, *filters).with_for_update())
+                already_bound = db.scalar(select(bound).select_from(User).where(User.id == user_id))
+                if handle and handle.strip() and not already_bound:
+                    db.add(ExternalRating(
+                        user_id=user_id, platform=platform, handle=handle,
+                        is_primary=True, sync_status="pending",
+                    ))
+                db.commit()
+            except SQLAlchemyError:
+                db.rollback()
+                logger.exception("Legacy account backfill failed for user %s", user_id)
 
-    cf_pairs: list[tuple[User, str, bool]] = []
-    ac_pairs: list[tuple[User, str, bool]] = []
-    for u in users:
-        cf_rows = [e for e in u.external_ratings if e.platform == "codeforces"]
-        if cf_rows:
-            for e in sort_external_ratings(cf_rows):
-                cf_pairs.append((u, e.handle, e.is_primary))
-        elif u.cf_handle:
-            cf_pairs.append((u, u.cf_handle, True))
-
-        ac_rows = [e for e in u.external_ratings if e.platform == "atcoder"]
-        if ac_rows:
-            for e in sort_external_ratings(ac_rows):
-                ac_pairs.append((u, e.handle, e.is_primary))
-        elif u.atcoder_handle:
-            ac_pairs.append((u, u.atcoder_handle, True))
-
-    if cf_pairs:
-        cf_adapter = get_platform_adapter("codeforces")
-        handle_map = {h: (u, is_p) for u, h, is_p in cf_pairs}
-        cf_results = cf_adapter.fetch_many(list(handle_map.keys()), include_history=include_history)
-        for handle, (u, is_p) in handle_map.items():
-            summary["codeforces"]["total"] += 1
-            res = cf_results.get(handle)
-            if res is None:
-                continue
-            rec = _upsert_external_rating(db, u.id, res, is_primary=is_p, match_handle=handle)
-            if is_p and res.status == "ok":
-                u.cf_handle = rec.handle
-            if res.status == "ok":
-                summary["codeforces"]["ok"] += 1
-            else:
-                summary["codeforces"]["failed"] += 1
-
-    if ac_pairs:
-        ac_adapter = get_platform_adapter("atcoder")
-        for u, handle, is_p in ac_pairs:
-            summary["atcoder"]["total"] += 1
-            res = ac_adapter.fetch_one(handle, include_history=include_history)
-            rec = _upsert_external_rating(db, u.id, res, is_primary=is_p, match_handle=handle)
-            if is_p and res.status == "ok":
-                u.atcoder_handle = rec.handle
-            if res.status == "ok":
-                summary["atcoder"]["ok"] += 1
-            else:
-                summary["atcoder"]["failed"] += 1
-
+    rows = db.execute(
+        select(ExternalRating.id, ExternalRating.user_id, ExternalRating.platform, ExternalRating.handle)
+        .join(User).where(*filters).order_by(ExternalRating.id)
+    )
+    accounts = [tuple(row) for row in rows]
     db.commit()
-    return summary
+    return refresh_accounts(db, accounts, include_history, batch=True)

@@ -14,6 +14,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -50,6 +51,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     cf_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     atcoder_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    avatar_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -76,9 +78,29 @@ class User(Base):
     def atcoder_handles(self) -> list[str]:
         return self._ordered_platform_handles("atcoder", self.atcoder_handle)
 
+    @property
+    def avatar_url(self) -> str | None:
+        if not self.avatar_version:
+            return None
+        return f"/api/avatars/{self.id}?v={self.avatar_version}"
+
+
+class UserAvatar(Base):
+    __tablename__ = "user_avatars"
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    content_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
 
 class Season(Base):
     __tablename__ = "seasons"
+    __table_args__ = (
+        Index("uq_seasons_single_current", "is_current", unique=True, postgresql_where=text("is_current")),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
@@ -86,12 +108,46 @@ class Season(Base):
     initial_rating: Mapped[int] = mapped_column(Integer, nullable=False, default=1400)
     algorithm: Mapped[str] = mapped_column(String(32), nullable=False, default="elo_mmr")
     algorithm_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replay_requested_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    replay_applied_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    replay_last_records: Mapped[int | None] = mapped_column(Integer, nullable=True)
     replay_status: Mapped[str] = mapped_column(String(16), nullable=False, default="idle")
     replay_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     replay_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     contests: Mapped[list[Contest]] = relationship(back_populates="season")
+
+    @property
+    def is_frozen(self) -> bool:
+        # Reactivation keeps the archive but serves live results until switched out.
+        return not self.is_current and self.frozen_at is not None
+
+
+class SeasonLeaderboardSnapshot(Base):
+    __tablename__ = "season_leaderboard_snapshots"
+
+    season_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("seasons.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    student_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    grade: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    current_rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    contests_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_delta: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cf_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cf_handles: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    cf_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cf_max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cf_rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    atcoder_handle: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    atcoder_handles: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    atcoder_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    atcoder_max_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    atcoder_rank_title: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    overall_rank: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Contest(Base):
@@ -193,6 +249,10 @@ class SeasonRating(Base):
 class ExternalRating(Base):
     __tablename__ = "external_ratings"
     __table_args__ = (
+        Index(
+            "uq_external_primary_per_platform", "user_id", "platform",
+            unique=True, postgresql_where=text("is_primary"),
+        ),
         Index("idx_external_ratings_user_platform", "user_id", "platform"),
         Index(
             "uq_external_ratings_platform_handle_lower",
@@ -219,3 +279,90 @@ class ExternalRating(Base):
     synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="external_ratings")
+
+
+class HonorContest(Base):
+    __tablename__ = "honor_contests"
+    __table_args__ = (
+        UniqueConstraint("category", "subtype", "title", "contest_month", name="uq_honor_contest_identity"),
+        CheckConstraint(
+            "(category = 'xcpc' AND subtype IN ('regional','invitational','city')) OR "
+            "(category = 'gplt' AND subtype = 'national') OR "
+            "(category = 'lanqiao' AND subtype IN ('national','provincial'))",
+            name="chk_honor_category",
+        ),
+        CheckConstraint(
+            "(category = 'gplt' AND gplt_cutoff_nat1 IS NOT NULL AND gplt_cutoff_nat2 IS NOT NULL "
+            "AND gplt_cutoff_nat3 IS NOT NULL AND gplt_cutoff_nat1 >= gplt_cutoff_nat2 "
+            "AND gplt_cutoff_nat2 >= gplt_cutoff_nat3 AND gplt_cutoff_nat3 >= 0) OR "
+            "(category <> 'gplt' AND gplt_cutoff_nat1 IS NULL AND gplt_cutoff_nat2 IS NULL "
+            "AND gplt_cutoff_nat3 IS NULL)", name="chk_honor_cutoffs",
+        ),
+        Index("idx_honor_contests_cat_year", "category", "subtype", "year"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    category: Mapped[str] = mapped_column(String(16))
+    subtype: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(256))
+    contest_month: Mapped[str] = mapped_column(String(7))
+    year: Mapped[int]
+    gplt_cutoff_nat1: Mapped[int | None]
+    gplt_cutoff_nat2: Mapped[int | None]
+    gplt_cutoff_nat3: Mapped[int | None]
+    extra: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+    awards: Mapped[list[HonorAward]] = relationship(
+        back_populates="contest", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class HonorAward(Base):
+    __tablename__ = "honor_awards"
+    __table_args__ = (
+        CheckConstraint(
+            "award_level IN ('gold','silver','bronze','nat1','nat2','nat3','prov1','prov2','prov3')",
+            name="chk_honor_level",
+        ),
+        CheckConstraint(
+            "division IN ('C/C++ A组','C/C++ B组','Java A组','Java B组','Python A组','Python B组')",
+            name="chk_honor_division",
+        ),
+        CheckConstraint(
+            "solved_count >= 0 AND total_problems >= 1 AND solved_count <= total_problems "
+            "AND overall_rank >= 1 AND total_teams >= 1 AND overall_rank <= total_teams "
+            "AND official_rank >= 1 AND official_teams >= 1 AND official_rank <= official_teams "
+            "AND score BETWEEN 0 AND 500", name="chk_honor_results",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    honor_contest_id: Mapped[int] = mapped_column(ForeignKey("honor_contests.id", ondelete="CASCADE"), index=True)
+    award_level: Mapped[str] = mapped_column(String(16))
+    team_name: Mapped[str | None] = mapped_column(String(128))
+    solved_count: Mapped[int | None]
+    total_problems: Mapped[int | None]
+    overall_rank: Mapped[int | None]
+    total_teams: Mapped[int | None]
+    official_rank: Mapped[int | None]
+    official_teams: Mapped[int | None]
+    score: Mapped[int | None]
+    division: Mapped[str | None] = mapped_column(String(32))
+    extra: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+    contest: Mapped[HonorContest] = relationship(back_populates="awards")
+    members: Mapped[list[HonorAwardMember]] = relationship(
+        back_populates="award", order_by="HonorAwardMember.seat_order",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class HonorAwardMember(Base):
+    __tablename__ = "honor_award_members"
+    __table_args__ = (Index("idx_honor_award_members_user", "user_id"),)
+
+    award_id: Mapped[int] = mapped_column(ForeignKey("honor_awards.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True)
+    seat_order: Mapped[int] = mapped_column(default=0, server_default="0")
+    award: Mapped[HonorAward] = relationship(back_populates="members")
+    user: Mapped[User] = relationship()
