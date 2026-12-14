@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, ExternalLink } from 'lucide-react'
 import type { LeaderboardRow } from '../types'
-import { formatDelta, getCfRatingTier } from '../utils/colors'
+import { formatDelta, getAtCoderRatingTier, getCfRatingTier } from '../utils/colors'
 
 interface TopThreePodiumProps {
   topThree: LeaderboardRow[]
   seasonId: number
+  selectedGrade?: string | null
 }
 
 function MedalEmblem({ place }: { place: 1 | 2 | 3 }) {
@@ -78,14 +79,93 @@ function MedalEmblem({ place }: { place: 1 | 2 | 3 }) {
   )
 }
 
+function ExternalPlatformRow({
+  platform,
+  handle,
+  rating,
+  maxRating,
+  rankTitle,
+}: {
+  platform: 'codeforces' | 'atcoder'
+  handle: string | null
+  rating: number | null
+  maxRating?: number | null
+  rankTitle?: string | null
+}) {
+  const isCF = platform === 'codeforces'
+  const shortLabel = isCF ? 'CF' : 'ATC'
+  const fullLabel = isCF ? 'Codeforces' : 'AtCoder'
+  const profileUrl = handle
+    ? isCF
+      ? `https://codeforces.com/profile/${encodeURIComponent(handle)}`
+      : `https://atcoder.jp/users/${encodeURIComponent(handle)}`
+    : null
+  const tier = isCF ? getCfRatingTier(rating) : getAtCoderRatingTier(rating)
+
+  const tooltip = handle
+    ? [
+        `${fullLabel}: ${handle}`,
+        rating !== null ? `当前 ${rating}${rankTitle ? ` (${rankTitle})` : ''}` : 'Unrated',
+        maxRating !== null && maxRating !== undefined ? `最高 ${maxRating}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : `暂未绑定 ${fullLabel}`
+
+  return (
+    <div className="flex items-center justify-between gap-2 py-2.5" title={tooltip}>
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          className={`inline-flex w-10 shrink-0 items-center justify-center rounded-lg px-1.5 py-0.5 text-xs font-bold tracking-tight ring-1 ${
+            isCF
+              ? 'bg-blue-50/90 text-[#0071E3] ring-blue-200/70'
+              : 'bg-slate-100/90 text-[#1D1D1F] ring-black/[0.08]'
+          }`}
+        >
+          {shortLabel}
+        </span>
+
+        {handle && profileUrl ? (
+          <a
+            href={profileUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="group/ext inline-flex min-w-0 items-center gap-1 text-sm font-medium text-[#1D1D1F] transition-colors hover:text-[#0071E3]"
+          >
+            <span className="truncate">{handle}</span>
+            <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#86868B] transition-colors group-hover/ext:text-[#0071E3]" />
+          </a>
+        ) : (
+          <span className="text-sm text-[#86868B]">未绑定</span>
+        )}
+      </div>
+
+      <div className="shrink-0">
+        {handle ? (
+          <span
+            className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-mono text-sm font-semibold tabular-nums ${tier.bgClass}`}
+            style={{ color: tier.color }}
+          >
+            {rating ?? 'Unrated'}
+          </span>
+        ) : (
+          <span className="px-1 font-mono text-sm text-[#C7C7CC]">-</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function PodiumCard({
   row,
   place,
   seasonId,
+  selectedGrade,
 }: {
   row: LeaderboardRow
   place: 1 | 2 | 3
   seasonId: number
+  selectedGrade?: string | null
 }) {
   const tier = getCfRatingTier(row.current_rating)
   const deltaFmt = formatDelta(row.last_delta)
@@ -94,7 +174,7 @@ function PodiumCard({
     1: {
       wrapper: 'md:order-2 md:-mt-2',
       card: 'border-amber-300/80 bg-gradient-to-b from-amber-50/55 via-white to-white shadow-[0_12px_40px_rgba(245,158,11,0.12)] pt-14 pb-7',
-      rankLabel: '第 1 名 · Champion',
+      rankLabel: selectedGrade ? `${selectedGrade} · 第 1 名` : '第 1 名 · Champion',
       rankLabelColor: 'text-amber-700 bg-amber-100/80',
       pedestalBar: 'from-amber-400 via-yellow-400 to-amber-500',
       nameSize: 'text-2xl sm:text-3xl',
@@ -103,7 +183,7 @@ function PodiumCard({
     2: {
       wrapper: 'md:order-1 md:mt-10',
       card: 'border-slate-200/90 bg-gradient-to-b from-slate-50/70 via-white to-white shadow-[0_8px_30px_rgba(15,23,42,0.06)] pt-12 pb-6',
-      rankLabel: '第 2 名 · Runner-Up',
+      rankLabel: selectedGrade ? `${selectedGrade} · 第 2 名` : '第 2 名 · Runner-Up',
       rankLabelColor: 'text-slate-600 bg-slate-100',
       pedestalBar: 'from-slate-300 via-slate-400 to-slate-300',
       nameSize: 'text-2xl',
@@ -112,7 +192,7 @@ function PodiumCard({
     3: {
       wrapper: 'md:order-3 md:mt-14',
       card: 'border-orange-200/80 bg-gradient-to-b from-orange-50/50 via-white to-white shadow-[0_8px_30px_rgba(194,65,12,0.06)] pt-12 pb-6',
-      rankLabel: '第 3 名 · Third Place',
+      rankLabel: selectedGrade ? `${selectedGrade} · 第 3 名` : '第 3 名 · Third Place',
       rankLabelColor: 'text-orange-800 bg-orange-100/80',
       pedestalBar: 'from-orange-300 via-amber-500 to-orange-400',
       nameSize: 'text-2xl',
@@ -130,11 +210,18 @@ function PodiumCard({
           <MedalEmblem place={place} />
         </div>
 
-        <span
-          className={`mt-2 inline-flex rounded-full px-3.5 py-1 text-xs font-semibold tracking-wide ${styleByPlace.rankLabelColor}`}
-        >
-          {styleByPlace.rankLabel}
-        </span>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+          <span
+            className={`inline-flex rounded-full px-3.5 py-1 text-xs font-semibold tracking-wide ${styleByPlace.rankLabelColor}`}
+          >
+            {styleByPlace.rankLabel}
+          </span>
+          {selectedGrade && row.overall_rank != null && (
+            <span className="inline-flex rounded-full bg-black/[0.05] px-2.5 py-1 font-mono text-xs font-semibold text-[#424245] tabular-nums">
+              总榜 #{row.overall_rank}
+            </span>
+          )}
+        </div>
 
         <Link
           to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
@@ -187,6 +274,24 @@ function PodiumCard({
           </div>
         </div>
 
+        {/* Codeforces & AtCoder profile details */}
+        <div className="mt-3 w-full divide-y divide-black/[0.06] rounded-2xl border border-black/[0.05] bg-[#F5F5F7]/70 px-3.5 text-left">
+          <ExternalPlatformRow
+            platform="codeforces"
+            handle={row.cf_handle}
+            rating={row.cf_rating}
+            maxRating={row.cf_max_rating}
+            rankTitle={row.cf_rank_title}
+          />
+          <ExternalPlatformRow
+            platform="atcoder"
+            handle={row.atcoder_handle}
+            rating={row.atcoder_rating}
+            maxRating={row.atcoder_max_rating}
+            rankTitle={row.atcoder_rank_title}
+          />
+        </div>
+
         <Link
           to={`/u/${encodeURIComponent(row.student_id)}?season=${seasonId}`}
           className="mt-5 inline-flex items-center gap-1 rounded-full bg-[#0071E3] px-5 py-2.5 text-base font-medium text-white shadow-xs transition-all hover:bg-[#0077ED] active:scale-[0.98]"
@@ -204,15 +309,21 @@ function PodiumCard({
   )
 }
 
-export function TopThreePodium({ topThree, seasonId }: TopThreePodiumProps) {
+export function TopThreePodium({ topThree, seasonId, selectedGrade }: TopThreePodiumProps) {
   if (topThree.length === 0) return null
 
   return (
-    <section aria-label="前三领奖台" className="pt-10 pb-2">
+    <section aria-label={selectedGrade ? `${selectedGrade} 前三领奖台` : '前三领奖台'} className="pt-10 pb-2">
       <div className="grid grid-cols-1 gap-12 md:grid-cols-3 md:items-end md:gap-6">
-        {topThree[0] && <PodiumCard row={topThree[0]} place={1} seasonId={seasonId} />}
-        {topThree[1] && <PodiumCard row={topThree[1]} place={2} seasonId={seasonId} />}
-        {topThree[2] && <PodiumCard row={topThree[2]} place={3} seasonId={seasonId} />}
+        {topThree[0] && (
+          <PodiumCard row={topThree[0]} place={1} seasonId={seasonId} selectedGrade={selectedGrade} />
+        )}
+        {topThree[1] && (
+          <PodiumCard row={topThree[1]} place={2} seasonId={seasonId} selectedGrade={selectedGrade} />
+        )}
+        {topThree[2] && (
+          <PodiumCard row={topThree[2]} place={3} seasonId={seasonId} selectedGrade={selectedGrade} />
+        )}
       </div>
     </section>
   )

@@ -130,6 +130,7 @@ class BindHandlesRequest(BaseModel):
 # --- Public Leaderboard & Profile ---
 class LeaderboardRow(BaseModel):
     rank: int
+    overall_rank: int | None = None
     student_id: str
     display_name: str
     grade: str | None
@@ -139,13 +140,20 @@ class LeaderboardRow(BaseModel):
     last_delta: int | None = None
     cf_handle: str | None = None
     cf_rating: int | None = None
+    cf_max_rating: int | None = None
+    cf_rank_title: str | None = None
     atcoder_handle: str | None = None
     atcoder_rating: int | None = None
+    atcoder_max_rating: int | None = None
+    atcoder_rank_title: str | None = None
 
 
 class LeaderboardResponse(BaseModel):
     season: SeasonOut
     rows: list[LeaderboardRow]
+    available_grades: list[str] = Field(default_factory=list)
+    grade_counts: dict[str, int] = Field(default_factory=dict)
+    total_count: int = 0
 
 
 class ContestSummary(BaseModel):

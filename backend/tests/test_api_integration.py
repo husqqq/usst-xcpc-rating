@@ -521,3 +521,117 @@ def test_update_member_grade_does_not_affect_rating(client: TestClient) -> None:
     assert clear_res.status_code == 200
     assert clear_res.json()["grade"] is None
     assert client.get(f"/api/users/{sids[0]}").json()["current_rating"] == before_profile["current_rating"]
+
+
+def test_leaderboard_grade_filter_overall_rank_and_external_metadata(
+    client: TestClient, monkeypatch
+) -> None:
+    admin = _login(client, "admin", "test-admin-secret")
+    batch = client.post(
+        "/api/admin/users/batch",
+        headers=admin,
+        json={
+            "users": [
+                {"student_id": "2026010001", "display_name": "新生甲", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2025010002", "display_name": "老生乙", "grade": "2025级", "password": "pass123"},
+                {"student_id": "2026010003", "display_name": "新生丙", "grade": "2026级", "password": "pass123"},
+                {"student_id": "2025010004", "display_name": "老生丁", "grade": "2025级", "password": "pass123"},
+            ]
+        },
+    )
+    assert batch.status_code == 201
+
+    contest = client.post(
+        "/api/admin/contests",
+        headers=admin,
+        json={
+            "contest_id": "grade-filter-round",
+            "title": "年级筛选测试赛",
+            "contest_time": "2026-10-15T14:00:00+08:00",
+            "standings": [
+                {"student_id": "2026010001", "solved": 7, "penalty": 200},
+                {"student_id": "2025010002", "solved": 6, "penalty": 220},
+                {"student_id": "2026010003", "solved": 5, "penalty": 240},
+                {"student_id": "2025010004", "solved": 3, "penalty": 180},
+            ],
+        },
+    )
+    assert contest.status_code == 201
+
+    class FakeAdapter:
+        def __init__(self, platform: str):
+            self.platform = platform
+
+        def fetch_one(self, handle: str, include_history: bool = True) -> PlatformRatingResult:
+            if self.platform == "codeforces":
+                return PlatformRatingResult(
+                    platform="codeforces",
+                    handle=handle,
+                    canonical_handle="fresh_cf",
+                    status="ok",
+                    current_rating=1520,
+                    max_rating=1610,
+                    rank_title="specialist",
+                    history=[],
+                )
+            return PlatformRatingResult(
+                platform="atcoder",
+                handle=handle,
+                canonical_handle="fresh_ac",
+                status="ok",
+                current_rating=980,
+                max_rating=1050,
+                rank_title="Green",
+                history=[],
+            )
+
+    monkeypatch.setattr(
+        "app.platforms.sync_service.get_platform_adapter",
+        lambda name, **kw: FakeAdapter(name),
+    )
+
+    member1 = _login(client, "2026010001", "pass123")
+    bind_resp = client.put(
+        "/api/profile/handles",
+        headers=member1,
+        json={"cf_handle": "fresh_cf", "atcoder_handle": "fresh_ac", "verify_online": True},
+    )
+    assert bind_resp.status_code == 200
+
+    # Full leaderboard exposes grades sorted newest-first, counts, and CF/AtCoder metadata.
+    full = client.get("/api/leaderboard").json()
+    assert full["available_grades"] == ["2026级", "2025级"]
+    assert full["grade_counts"] == {"2026级": 2, "2025级": 2}
+    assert full["total_count"] == 4
+    top1 = full["rows"][0]
+    assert top1["student_id"] == "2026010001"
+    assert top1["rank"] == 1
+    assert top1["overall_rank"] == 1
+    assert top1["cf_handle"] == "fresh_cf"
+    assert top1["cf_rating"] == 1520
+    assert top1["cf_max_rating"] == 1610
+    assert top1["cf_rank_title"] == "specialist"
+    assert top1["atcoder_handle"] == "fresh_ac"
+    assert top1["atcoder_rating"] == 980
+    assert top1["atcoder_max_rating"] == 1050
+    assert top1["atcoder_rank_title"] == "Green"
+
+    # Filtering by grade preserves available_grades / total_count and exposes both grade rank & overall_rank.
+    g25 = client.get("/api/leaderboard?grade=2025级").json()
+    assert g25["available_grades"] == ["2026级", "2025级"]
+    assert g25["total_count"] == 4
+    assert [(r["student_id"], r["rank"], r["overall_rank"]) for r in g25["rows"]] == [
+        ("2025010002", 1, 2),
+        ("2025010004", 2, 4),
+    ]
+
+    # Searching preserves true rank and overall_rank instead of resetting to 1.
+    searched = client.get("/api/leaderboard?search=老生丁").json()
+    assert len(searched["rows"]) == 1
+    assert searched["rows"][0]["rank"] == 4
+    assert searched["rows"][0]["overall_rank"] == 4
+
+    searched_in_grade = client.get("/api/leaderboard?grade=2025级&search=老生丁").json()
+    assert len(searched_in_grade["rows"]) == 1
+    assert searched_in_grade["rows"][0]["rank"] == 2
+    assert searched_in_grade["rows"][0]["overall_rank"] == 4

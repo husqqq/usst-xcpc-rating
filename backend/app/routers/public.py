@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -84,6 +86,14 @@ def list_seasons(db: Session = Depends(get_db)) -> list[SeasonOut]:
     ]
 
 
+def _grade_sort_key(grade: str) -> tuple[int, int, str]:
+    """Sort grades with newest numeric year first (e.g. 2026级 before 2025级)."""
+    match = re.search(r"\d+", grade)
+    if match:
+        return (0, -int(match.group()), grade)
+    return (1, 0, grade)
+
+
 @router.get("/leaderboard", response_model=LeaderboardResponse)
 def get_leaderboard(
     season_id: int | None = Query(default=None),
@@ -94,22 +104,14 @@ def get_leaderboard(
 ) -> LeaderboardResponse:
     season = _resolve_season(db, season_id)
 
-    # Active members only (inactive accounts are hidden from public leaderboard)
+    # Active members only (inactive accounts are hidden from public leaderboard).
+    # Load the full active pool first so overall_rank and grade_counts stay accurate
+    # even when filtering by grade or searching by keyword.
     user_stmt = (
         select(User)
         .where(User.role == "member", User.is_active.is_(True))
         .options(selectinload(User.external_ratings))
     )
-    if grade:
-        user_stmt = user_stmt.where(User.grade == grade.strip())
-    if search:
-        kw = f"%{search.strip()}%"
-        user_stmt = user_stmt.where(
-            (User.student_id.ilike(kw))
-            | (User.display_name.ilike(kw))
-            | (User.cf_handle.ilike(kw))
-            | (User.atcoder_handle.ilike(kw))
-        )
     users = db.execute(user_stmt).scalars().all()
 
     sr_rows = (
@@ -136,7 +138,7 @@ def get_leaderboard(
             if (h.contest_id, h.user_id) in last_contest_pairs:
                 last_deltas[h.user_id] = h.delta
 
-    items: list[dict] = []
+    all_items: list[dict] = []
     for u in users:
         if not u.student_id:
             continue
@@ -146,7 +148,7 @@ def get_leaderboard(
         ext_map = {e.platform: e for e in u.external_ratings}
         cf_ext = ext_map.get("codeforces")
         ac_ext = ext_map.get("atcoder")
-        items.append(
+        all_items.append(
             {
                 "student_id": u.student_id,
                 "display_name": u.display_name,
@@ -157,12 +159,16 @@ def get_leaderboard(
                 "last_delta": last_deltas.get(u.id),
                 "cf_handle": u.cf_handle,
                 "cf_rating": cf_ext.current_rating if cf_ext else None,
+                "cf_max_rating": cf_ext.max_rating if cf_ext else None,
+                "cf_rank_title": cf_ext.rank_title if cf_ext else None,
                 "atcoder_handle": u.atcoder_handle,
                 "atcoder_rating": ac_ext.current_rating if ac_ext else None,
+                "atcoder_max_rating": ac_ext.max_rating if ac_ext else None,
+                "atcoder_rank_title": ac_ext.rank_title if ac_ext else None,
             }
         )
 
-    items.sort(
+    all_items.sort(
         key=lambda r: (
             -r["current_rating"],
             -r["contests_count"],
@@ -171,8 +177,48 @@ def get_leaderboard(
         )
     )
 
-    rows = [LeaderboardRow(rank=idx, **item) for idx, item in enumerate(items, start=1)]
-    return LeaderboardResponse(season=_to_season_out(db, season), rows=rows)
+    grade_counts: dict[str, int] = {}
+    for overall_idx, item in enumerate(all_items, start=1):
+        item["overall_rank"] = overall_idx
+        g = (item["grade"] or "").strip()
+        if g:
+            grade_counts[g] = grade_counts.get(g, 0) + 1
+
+    available_grades = sorted(grade_counts.keys(), key=_grade_sort_key)
+    ordered_grade_counts = {g: grade_counts[g] for g in available_grades}
+
+    # Filter by grade first so rank reflects within-grade standing (or overall standing if no grade).
+    grade_kw = grade.strip() if grade else None
+    scoped_items = (
+        [item for item in all_items if (item["grade"] or "").strip() == grade_kw]
+        if grade_kw
+        else all_items
+    )
+    for scoped_idx, item in enumerate(scoped_items, start=1):
+        item["rank"] = scoped_idx
+
+    # Apply keyword search while preserving true rank & overall_rank.
+    search_kw = search.strip().lower() if search else None
+    if search_kw:
+        final_items = [
+            item
+            for item in scoped_items
+            if search_kw in item["student_id"].lower()
+            or search_kw in item["display_name"].lower()
+            or (item["cf_handle"] and search_kw in item["cf_handle"].lower())
+            or (item["atcoder_handle"] and search_kw in item["atcoder_handle"].lower())
+        ]
+    else:
+        final_items = scoped_items
+
+    rows = [LeaderboardRow(**item) for item in final_items]
+    return LeaderboardResponse(
+        season=_to_season_out(db, season),
+        rows=rows,
+        available_grades=available_grades,
+        grade_counts=ordered_grade_counts,
+        total_count=len(all_items),
+    )
 
 
 @router.get("/contests", response_model=list[ContestSummary])

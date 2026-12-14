@@ -82,6 +82,7 @@ export interface TrainingSummaryOut {
 
 export interface LeaderboardRow {
   rank: number
+  overall_rank?: number | null
   student_id: string
   display_name: string
   grade: string | null
@@ -91,13 +92,20 @@ export interface LeaderboardRow {
   last_delta: number | null
   cf_handle: string | null
   cf_rating: number | null
+  cf_max_rating?: number | null
+  cf_rank_title?: string | null
   atcoder_handle: string | null
   atcoder_rating: number | null
+  atcoder_max_rating?: number | null
+  atcoder_rank_title?: string | null
 }
 
 export interface LeaderboardResponse {
   season: SeasonOut
   rows: LeaderboardRow[]
+  available_grades?: string[]
+  grade_counts?: Record<string, number>
+  total_count?: number
 }
 
 export interface ContestSummary {
