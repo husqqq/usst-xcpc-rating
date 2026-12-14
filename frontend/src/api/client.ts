@@ -11,6 +11,7 @@ import type {
 } from '../types'
 
 const TOKEN_KEY = 'usst_rating_token'
+const BASE_PREFIX = import.meta.env.BASE_URL.replace(/\/+$/, '')
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY)
@@ -34,7 +35,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json')
   }
 
-  const res = await fetch(path, { ...options, headers })
+  const url = path.startsWith('/') ? `${BASE_PREFIX}${path}` : path
+  const res = await fetch(url, { ...options, headers })
   if (!res.ok) {
     let message = `HTTP ${res.status}`
     try {

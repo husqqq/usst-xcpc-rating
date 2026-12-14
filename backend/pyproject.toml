@@ -2,7 +2,7 @@
 name = "usst-xcpc-rating-backend"
 version = "0.1.0"
 description = "USST XCPC Training Team Rating System Backend (FastAPI + PostgreSQL + Elo-MMR)"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
