@@ -209,3 +209,38 @@ def test_domjudge_tsv_hidden_and_excluded_teams():
     result = get_importer("domjudge").parse(raw.encode(), "results.tsv", options)
     assert result.rank_mode == "explicit"
     assert [r.is_rated for r in result.standings] == [True, False, False, False, False]
+
+
+@pytest.mark.parametrize("fmt,column,value", [
+    ("csv", "solved", "4"), ("ioi", "score", "91.5"), ("award", "award", "金奖"),
+])
+def test_mixed_name_and_id_rows(fmt, column, value):
+    csv = f"学号,姓名,{column}\n,小明,{value}\n  ,小明,{value}\n123,,{value}\n,总计,0\n合计,小明,0\n,,0"
+    result = get_importer(fmt).parse(csv.encode(), "mixed.csv", ImportOptions())
+    assert [(r.row_key, r.student_id) for r in result.standings] == [
+        ("row:1", None), ("row:2", None), ("sid:123", "123"),
+    ]
+    assert all(r.rank == 1 for r in result.standings)
+
+
+def test_canonical_name_only_keys_and_bindings():
+    data = {
+        "contest_time": "2026-09-01T12:00:00Z",
+        "standings": [{"name": "A", "student_id": " "}, {"name": "B", "row_key": "row:1"}],
+        "row_bindings": {"row:1": None},
+    }
+
+    def parse():
+        return get_importer("canonical_json").parse(json.dumps(data).encode(), "test.json", ImportOptions())
+
+    result = parse()
+    assert result.standings[0].student_id is None
+    assert result.standings[0].row_key != "row:1"
+    assert result.standings[1].row_key == "row:1"
+    assert result.row_bindings == data["row_bindings"]
+    data["standings"][0]["row_key"] = "row:1"
+    with pytest.raises(ValueError, match="Duplicate row_key"):
+        parse()
+    data["standings"] = [{"name": "  ", "student_id": " "}]
+    with pytest.raises(ValueError):
+        parse()

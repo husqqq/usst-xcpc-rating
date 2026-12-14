@@ -52,11 +52,10 @@ class IOIImporter(BaseImporter):
                 "id",
             )
             sid = clean_student_id(raw_sid)
-            if not sid or sid.lower() in SUMMARY_MARKERS:
-                continue
-
             raw_name = get_val(row, "name", "display_name", "姓名", "昵称", "选手", "队名")
             name = str(raw_name).strip() if raw_name is not None else None
+            if not (sid or name) or (sid or name).lower() in SUMMARY_MARKERS:
+                continue
 
             raw_score = get_val(
                 row,
@@ -104,7 +103,7 @@ class IOIImporter(BaseImporter):
 
             items.append(
                 CanonicalStandingItem(
-                    student_id=sid,
+                    student_id=sid or None,
                     name=name,
                     rank=rank_val,
                     solved=solved,
@@ -116,7 +115,7 @@ class IOIImporter(BaseImporter):
 
         if not items:
             raise ValueError(
-                f"No valid IOI rows found in '{filename}'. Ensure columns include 'student_id'/'学号' and 'score'/'总分'."
+                f"No valid IOI rows found in '{filename}'. Ensure columns include 'student_id'/'学号' 或 'name'/'姓名' and 'score'/'总分'."
             )
 
         normalized = normalize_canonical_standings(

@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session, contains_eager, selectinload
 from app import schemas as dto
 from app.models import HonorAward, HonorAwardMember, HonorContest, Season, SeasonRating, User
 
-PODIUM = {1: "冠军", 2: "亚军", 3: "季军"}
 TIER = {level: i for levels in (dto.MEDALS, dto.NATIONAL, dto.PROVINCIAL)
         for i, level in enumerate(levels)}
 CUTOFFS = tuple(dto.HonorCutoffs.model_fields)
@@ -95,7 +94,7 @@ def _member(user: User, ratings: dict[int, int]) -> dto.HonorMemberRef:
 
 def _result(a: HonorAward, ratings: dict[int, int]):
     return dict(**_fields(a, dto.HonorResult.model_fields), award_label=dto.HONOR_LEVELS[a.award_level],
-                podium_title=PODIUM.get(a.official_rank), members=[_member(m.user, ratings) for m in a.members])
+                members=[_member(m.user, ratings) for m in a.members])
 
 
 def award_out(db: Session, a: HonorAward) -> dto.HonorAwardOut:
@@ -222,11 +221,28 @@ _COLUMNS = {
 }
 
 
+_PODIUM_ALIASES = {
+    "": None, "无": None, "-": None, "none": None,
+    "冠军": "冠军", "1": "冠军", "champion": "冠军",
+    "亚军": "亚军", "2": "亚军", "runner-up": "亚军", "runnerup": "亚军",
+    "季军": "季军", "3": "季军", "second runner-up": "季军",
+}
+
+
 def _csv_item(category, cells):
     columns = _COLUMNS[category]
-    if len(cells) != len(columns):
+    if category == "xcpc" and len(cells) == len(columns) + 1:
+        columns = (*columns, "podium_title")
+    elif category == "xcpc" and len(cells) != len(columns):
+        raise ValueError(f"应有 12 或 13 列，实际 {len(cells)} 列")
+    elif len(cells) != len(columns):
         raise ValueError(f"应有 {len(columns)} 列，实际 {len(cells)} 列")
     data = dict(zip(columns, cells))
+    if "podium_title" in data:
+        title = data["podium_title"].lower()
+        if title not in _PODIUM_ALIASES:
+            raise ValueError("冠亚季军仅支持留空、无、冠军、亚军、季军")
+        data["podium_title"] = _PODIUM_ALIASES[title]
     data["category"] = category
     data["member_student_ids"] = data["member_student_ids"].split("|")
     data.setdefault("subtype", "national")
@@ -255,7 +271,7 @@ def parse_honors_csv(category: str, csv_text: str, db: Session) -> dto.AdminHono
                 first = False
                 continue
             row.item = _csv_item(category, cells)
-            row.podium_title = PODIUM.get(row.item.official_rank)
+            row.podium_title = row.item.podium_title
         except ValidationError as exc:
             row.error = "；".join(".".join(map(str, e["loc"])) + " " + e["msg"] for e in exc.errors()).strip()
         except (ValueError, csv.Error) as exc:

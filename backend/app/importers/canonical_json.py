@@ -73,8 +73,6 @@ class CanonicalJSONImporter(BaseImporter):
             if not isinstance(row, dict):
                 raise ValueError(f"Standing row #{idx} must be a JSON object")
             sid = clean_student_id(row.get("student_id") or row.get("identifier") or row.get("username"))
-            if not sid:
-                raise ValueError(f"Standing row #{idx} is missing 'student_id'")
 
             raw_award = row.get("award")
             award_str = str(raw_award).strip() if raw_award is not None and str(raw_award).strip() else None
@@ -87,7 +85,8 @@ class CanonicalJSONImporter(BaseImporter):
 
             items.append(
                 CanonicalStandingItem(
-                    student_id=sid,
+                    row_key=row.get("row_key"),
+                    student_id=sid or None,
                     name=row.get("name"),
                     rank=rank_val,
                     solved=_number(row.get("solved", 0), "solved", idx),
@@ -122,4 +121,5 @@ class CanonicalJSONImporter(BaseImporter):
             is_rated=_parse_bool(data.get("is_rated", options.is_rated), "is_rated"),
             season_id=options.season_id if options.season_id is not None else data.get("season_id"),
             standings=normalized,
+            row_bindings=data.get("row_bindings", {}),
         )

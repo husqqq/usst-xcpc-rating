@@ -43,9 +43,10 @@ def test_lifecycle_and_profile(admin):
         db.commit()
 
     awards = []
-    for rank, subtype, podium in [(1, "regional", "冠军"), (2, "invitational", "亚军"),
-                                  (3, "city", "季军"), (4, "regional", None)]:
-        item = dict(XCPC, subtype=subtype, official_rank=rank, award_level="silver" if rank == 4 else "gold")
+    for rank, subtype, podium in [(1, "regional", None), (2, "invitational", "亚军"),
+                                  (5, "city", "季军"), (4, "regional", None)]:
+        item = dict(XCPC, subtype=subtype, official_rank=rank, podium_title=podium,
+                    award_level="silver" if rank == 4 else "gold")
         award = create(admin, item)
         assert award["podium_title"] == podium
         assert [m["student_id"] for m in award["members"]] == [B, A]
@@ -71,6 +72,9 @@ def test_lifecycle_and_profile(admin):
     profile = admin.get("/api/users/" + A).json()
     assert profile["honor_summary"] == summary
     assert len(profile["honors"]) == 7
+    assert {a["official_rank"]: a["podium_title"] for a in profile["honors"] if a["category"] == "xcpc"} == {
+        1: None, 2: "亚军", 5: "季军", 4: None,
+    }
     assert profile["honors"][0]["category"] == "lanqiao"
     assert profile["honors"][1]["members"][0]["student_id"] == B
     assert admin.get("/api/users/" + B).json()["honor_summary"]["total"] == 4
@@ -96,6 +100,7 @@ def test_lifecycle_and_profile(admin):
 
 def test_validation_and_access(client, admin):
     for item in (
+        dict(GPLT, podium_title="冠军"), dict(LAN, podium_title="亚军"), dict(XCPC, podium_title="第四"),
         dict(LAN, division="C++ A组"), dict(LAN, division="C/C++ C组"), dict(LAN, subtype="provincial"),
         dict(GPLT, gplt_cutoff_nat1=200), dict(GPLT, gplt_cutoff_nat3=None), dict(GPLT, score=501),
         dict(GPLT, score=True), dict(GPLT, member_student_ids=[A, B]), dict(GPLT, team_name="team"),
@@ -127,12 +132,55 @@ def test_csv(admin, category, header, line):
     assert len(preview["errors"]) == 2
     assert "9999999999" in preview["rows"][1]["error"]
     assert preview["rows"][0]["matched_members"][0]["student_id"] == A
-    assert preview["rows"][0]["podium_title"] == ("季军" if category == "xcpc" else None)
+    assert preview["rows"][0]["podium_title"] is None
     assert admin.get(PUBLIC).json()["summary"]["total"] == 0
     result = admin.post(ADMIN + "/import/commit", json={"items": preview["valid_items"]})
     assert result.status_code == 201
     assert result.json() == {"created_count": 1, "contests_touched": 1}
-    assert admin.get(PUBLIC).json()["contests"][0]["category"] == category
+    contest = admin.get(PUBLIC).json()["contests"][0]
+    assert contest["category"] == category
+    assert contest["awards"][0]["podium_title"] is None
+
+
+def test_mock_podium_and_backfill_examples(client):
+    from app.models import Contest, HonorAward
+    from scripts.seed_mock_data import seed_mock_data
+
+    seed_mock_data()
+    with SessionLocal() as db:
+        podium = db.execute(select(HonorAward.official_rank, HonorAward.podium_title)
+                            .where(HonorAward.podium_title.is_not(None))).all()
+        assert dict(podium) == {1: "冠军", 2: "亚军", 4: "季军"}
+        contests = db.scalars(select(Contest).where(Contest.slug.like("mock-2026-%"))).all()
+        assert len(contests) == 8
+        prospects = {"2026000901": "陈未录", "2026000902": "林待补"}
+        assert not db.scalar(select(User.id).where(User.student_id.in_(prospects.keys())))
+        for contest in contests:
+            raw = contest.raw_import_json["standings"]
+            extra = {r["student_id"]: r["name"] for r in raw if r["student_id"] in prospects}
+            assert extra == (prospects if contest.slug in {"mock-2026-r1", "mock-2026-r2"} else {})
+            names = [r["name"] for r in raw if r["student_id"] is None]
+            assert names == (["赵新星"] if contest.slug == "mock-2026-r3" else [])
+            assert len(raw) == len(contest.entries) + len(extra) + len(names)
+
+
+def test_xcpc_csv_podium_titles(admin):
+    values = ["冠军", "亚军", "季军", "无", "", "-", "NONE", "1", "2", "3",
+              "Champion", "Runner-Up", "runnerup", "Second Runner-Up"]
+    expected = ["冠军", "亚军", "季军", None, None, None, None, "冠军", "亚军", "季军",
+                "冠军", "亚军", "亚军", "季军"]
+    lines = [f"regional,测试赛,2026-01,gold,{A},team{i},8,10,5,100,5,80,{value}"
+             for i, value in enumerate([*values, "第四"])]
+    preview = admin.post(ADMIN + "/import/preview",
+                         data={"category": "xcpc", "csv_text": "\n".join(lines)}).json()
+    assert [row["podium_title"] for row in preview["rows"][:-1]] == expected
+    assert preview["rows"][-1]["error"] == "冠亚季军仅支持留空、无、冠军、亚军、季军"
+    assert [item["podium_title"] for item in preview["valid_items"]] == expected
+    assert admin.post(ADMIN + "/import/commit", json={"items": preview["valid_items"]}).status_code == 201
+    awards = admin.get(PUBLIC).json()["contests"][0]["awards"]
+    assert {a["team_name"]: a["podium_title"] for a in awards} == {
+        f"team{i}": title for i, title in enumerate(expected)
+    }
 
 
 def test_cutoffs_and_atomicity(admin):

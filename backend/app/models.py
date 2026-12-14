@@ -320,6 +320,7 @@ class HonorContest(Base):
 class HonorAward(Base):
     __tablename__ = "honor_awards"
     __table_args__ = (
+        CheckConstraint("podium_title IN ('冠军','亚军','季军')", name="chk_honor_podium_title"),
         CheckConstraint(
             "award_level IN ('gold','silver','bronze','nat1','nat2','nat3','prov1','prov2','prov3')",
             name="chk_honor_level",
@@ -345,6 +346,7 @@ class HonorAward(Base):
     overall_rank: Mapped[int | None]
     total_teams: Mapped[int | None]
     official_rank: Mapped[int | None]
+    podium_title: Mapped[str | None] = mapped_column(String(16), nullable=True)
     official_teams: Mapped[int | None]
     score: Mapped[int | None]
     division: Mapped[str | None] = mapped_column(String(32))

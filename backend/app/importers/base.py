@@ -100,15 +100,31 @@ def normalize_canonical_standings(
     seen: set[str] = set()
     cleaned: list[CanonicalStandingItem] = []
 
-    for item in items:
-        sid = clean_student_id(item.student_id)
-        if not sid:
-            raise ValueError("Standings contains an entry with empty student_id")
-        if sid in seen:
-            raise ValueError(f"Duplicate student_id '{sid}' in standings")
-        seen.add(sid)
+    keys = [item.row_key for item in items if item.row_key]
+    reserved = set(keys)
+    if len(reserved) != len(keys):
+        raise ValueError("Duplicate row_key in standings")
+
+    for idx, item in enumerate(items, start=1):
+        sid = clean_student_id(item.student_id) or None
+        if not sid and not (item.name or "").strip():
+            raise ValueError("Missing student_id and name in standings")
+        if sid:
+            if sid in seen:
+                raise ValueError(f"Duplicate student_id '{sid}' in standings")
+            seen.add(sid)
+        key = item.row_key
+        if not key:
+            base = f"sid:{sid}" if sid else f"row:{idx}"
+            key = base
+            suffix = 1
+            while key in reserved:
+                key = f"{base}:{suffix}"
+                suffix += 1
+            reserved.add(key)
         cleaned.append(
             CanonicalStandingItem(
+                row_key=key,
                 student_id=sid,
                 name=item.name.strip() if item.name else None,
                 rank=item.rank,
@@ -120,12 +136,15 @@ def normalize_canonical_standings(
             )
         )
 
+    def identity(item: CanonicalStandingItem) -> tuple[str, str, str]:
+        return item.student_id or "", item.name or "", item.row_key or ""
+
     if (use_explicit_rank or scoring_mode == "award") and all(
         item.rank is not None for item in cleaned if item.is_rated
     ):
         rated = [x for x in cleaned if x.is_rated]
         unrated = [x for x in cleaned if not x.is_rated]
-        rated.sort(key=lambda x: (x.rank or 10**9, -(x.score or 0.0), -x.solved, x.penalty, x.student_id))
+        rated.sort(key=lambda x: (x.rank or 10**9, -(x.score or 0.0), -x.solved, x.penalty, identity(x)))
         # Normalize competition tie ranks (1, 1, 3, 3, 3, 6...) from relative order of explicit ranks
         prev_r: int | None = None
         curr_rank = 0
@@ -136,7 +155,7 @@ def normalize_canonical_standings(
                 prev_r = item.rank
             norm_rated.append(item.model_copy(update={"rank": curr_rank}))
 
-        unrated.sort(key=lambda x: (x.rank or 10**9, x.student_id))
+        unrated.sort(key=lambda x: (x.rank or 10**9, identity(x)))
         next_rank = len(norm_rated) + 1
         norm_unrated = [
             item.model_copy(update={"rank": item.rank if item.rank is not None else next_rank + i})
@@ -152,7 +171,7 @@ def normalize_canonical_standings(
             key=lambda x: (
                 -(x.score if x.score is not None else float(x.solved)),
                 x.penalty,
-                x.student_id,
+                identity(x),
             )
         )
         prev_key_ioi: tuple[float, int] | None = None
@@ -170,7 +189,7 @@ def normalize_canonical_standings(
             key=lambda x: (
                 -(x.score if x.score is not None else float(x.solved)),
                 x.penalty,
-                x.student_id,
+                identity(x),
             )
         )
         next_rank = len(normalized_rated) + 1
@@ -186,7 +205,7 @@ def normalize_canonical_standings(
         return normalized_rated + normalized_unrated
 
     # Default ICPC mode: (solved DESC, penalty ASC)
-    rated.sort(key=lambda x: (-x.solved, x.penalty, x.student_id))
+    rated.sort(key=lambda x: (-x.solved, x.penalty, identity(x)))
     prev_key: tuple[int, int] | None = None
     curr_rank = 0
     normalized_rated = []
@@ -197,7 +216,7 @@ def normalize_canonical_standings(
             prev_key = key
         normalized_rated.append(item.model_copy(update={"rank": curr_rank}))
 
-    unrated.sort(key=lambda x: (-x.solved, x.penalty, x.student_id))
+    unrated.sort(key=lambda x: (-x.solved, x.penalty, identity(x)))
     next_rank = len(normalized_rated) + 1
     normalized_unrated = [
         item.model_copy(update={"rank": item.rank if item.rank is not None else next_rank + i})

@@ -25,7 +25,7 @@ function buildRosterBlock(users: UserSummary[]): string {
 
 function buildAiPrompt(format: ImportFormatType, users: UserSummary[], includeRoster: boolean): string {
   const rosterSection = includeRoster
-    ? `\n\n## 系统当前已建号队员花名册（必须严格匹配这里的 student_id 学号）\n\`\`\`tsv\n${buildRosterBlock(users)}\n\`\`\`\n匹配规则：\n- 必须根据姓名/昵称/原表信息对应到花名册中的准确「学号」，禁止编造学号。\n- 如果原始榜单中某人不在花名册内，请在代码块外单独列出「未匹配名单」，不要写入最终导入数据中（或由我确认后再补建号）。`
+    ? `\n\n## 系统当前已建号队员花名册（优先匹配这里的 student_id 学号）\n\`\`\`tsv\n${buildRosterBlock(users)}\n\`\`\`\n匹配规则：\n- 优先根据姓名/昵称/原表信息对应到花名册中的准确「学号」，禁止编造学号。\n- 若原始榜单中某人暂未在花名册内但原表带有明确学号，请保留该行一起写入导入数据（系统会自动匹配当前已建号队员并留存完整原表，后续建号后可随时一键补录）；仅在既不在花名册又缺少学号时，在代码块外列出「待核对名单」。`
     : '\n\n（提示：如果原始数据只有姓名没有学号，请向我索要队员学号花名册后再进行匹配。）'
 
   if (format === 'excel') {

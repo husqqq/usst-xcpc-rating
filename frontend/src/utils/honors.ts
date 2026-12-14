@@ -1,4 +1,11 @@
-import type { HonorCategory, HonorDivision, HonorXcpcSummary } from '../types'
+import type { HonorCategory, HonorDivision, HonorPodium, HonorXcpcSummary } from '../types'
+
+export const HONOR_PODIUM_OPTIONS: { value: '' | HonorPodium; label: string }[] = [
+  { value: '', label: '无（非冠亚季军）' },
+  { value: '冠军', label: '冠军' },
+  { value: '亚军', label: '亚军' },
+  { value: '季军', label: '季军' },
+]
 
 export const LANQIAO_DIVISIONS: HonorDivision[] = [
   'C/C++ A组',
@@ -81,11 +88,4 @@ export function formatXcpcMedals(summary: HonorXcpcSummary): string {
   if (summary.silver > 0) parts.push(`${summary.silver}银`)
   if (summary.bronze > 0) parts.push(`${summary.bronze}铜`)
   return parts.join('')
-}
-
-export function getPodiumLabel(officialRank: number | null | undefined): string | null {
-  if (officialRank === 1) return '冠军'
-  if (officialRank === 2) return '亚军'
-  if (officialRank === 3) return '季军'
-  return null
 }

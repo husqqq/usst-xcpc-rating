@@ -404,7 +404,138 @@ def test_preview_flags_malformed_ids_but_keeps_existing_legacy_members(client: T
     preview = response.json()
     assert preview["unmatched_student_ids"] == ["202601002"]
     assert any("10 位数字" in message for message in preview["warnings"])
-    assert client.post("/api/admin/contests", headers=admin, json=preview["canonical"]).status_code == 400
+    assert any("当前已匹配的计分人数少于 2 人" in message for message in preview["warnings"])
+    result = client.post("/api/admin/contests", headers=admin, json=preview["canonical"])
+    assert result.status_code == 201
+    assert result.json()["participants_count"] == 1
+    _wait_replay()
+    from app.models import Contest
+
+    with SessionLocal() as db:
+        raw = db.get(Contest, result.json()["id"]).raw_import_json
+        assert raw["standings"] == preview["canonical"]["standings"]
+
+
+def test_full_scoreboard_backfill_and_roster_replay(client: TestClient) -> None:
+    from app.database import SessionLocal
+    from app.models import Contest
+
+    client.headers.update(_login(client, "admin", "test-admin-secret"))
+    a, b, c, d, e, outside = [f"202600090{i}" for i in range(1, 7)]
+    users = "/api/admin/users"
+    assert client.post(users + "/batch", json={
+        "users": [{"student_id": sid, "display_name": sid} for sid in (a, b, c, outside)],
+    }).status_code == 201
+    result = client.post("/api/admin/contests", json={
+        "contest_id": "full", "title": "Full", "contest_time": "2026-10-01T12:00:00Z",
+        "standings": [{"student_id": sid, "name": "Raw " + sid, "solved": solved}
+                      for sid, solved in zip([a, b, c, d, e], [6, 4, 2, 7, 5])],
+    })
+    assert result.status_code == 201, result.text
+    contest = result.json()
+    assert contest["participants_count"] == 3
+    cid = contest["id"]
+    season = f"/api/admin/seasons/{contest['season_id']}"
+    pending = season + "/pending-backfills"
+    backfill = season + "/backfill-members"
+    roster = f"/api/admin/contests/{cid}/roster"
+
+    def ranks():
+        _wait_replay()
+        with SessionLocal() as db:
+            obj = db.get(Contest, cid)
+            assert [(r["student_id"], r["rank"]) for r in obj.raw_import_json["standings"]] == [
+                (d, 1), (a, 2), (e, 3), (b, 4), (c, 5),
+            ]
+            return {row.user.student_id: row.rank for row in obj.entries}
+
+    def rating(sid):
+        return client.get("/api/users/" + sid).json()["current_rating"]
+
+    assert ranks() == {a: 1, b: 2, c: 3}
+    original = rating(a)
+    assert client.get(pending).json()["members"] == []
+    assert client.post(users, json={"student_id": d, "display_name": "New"}).status_code == 201
+    assert rating(d) == 1400
+    waiting = client.get(pending).json()
+    assert waiting["contest_pending_counts"] == {str(cid): 1}
+    assert [m["student_id"] for m in waiting["members"]] == [d]
+    assert waiting["members"][0]["contests"][0]["solved"] == 7
+    assert client.post(backfill, json={"student_ids": [d, e]}).status_code == 400
+    assert client.post(backfill, json={"student_ids": [d]}).json() == {
+        "season_id": contest["season_id"], "updated_contests_count": 1,
+        "added_entries_count": 1, "replay_queued": True,
+    }
+    assert ranks() == {d: 1, a: 2, b: 3, c: 4}
+    assert rating(d) > 1400 and rating(a) < original
+    assert client.get(pending).json()["members"] == []
+    assert not client.post(backfill, json={"student_ids": [d]}).json()["replay_queued"]
+    data = client.get(roster).json()
+    assert data["has_raw_import"]
+    rows = {row["student_id"]: row for row in data["rows"]}
+    assert rows[d]["raw_name"] == "Raw " + d and rows[d]["matched_display_name"] == "New"
+    assert not rows[e]["included"] and not rows[e]["matched_user"]
+    for ids, status in [([a, a], 422), ([e], 400), ([outside], 400)]:
+        assert client.put(roster, json={"included_student_ids": ids}).status_code == status
+    assert client.put(roster, json={
+        "included_student_ids": [a, b, c], "entry_rated_overrides": {b: False},
+    }).json()["participants_count"] == 3
+    assert set(ranks()) == {a, b, c}
+    assert rating(b) == rating(d) == 1400
+    assert client.post(backfill, json={"student_ids": [d]}).json()["added_entries_count"] == 1
+    _wait_replay()
+    assert rating(b) == 1400
+    rows = {row["student_id"]: row for row in client.get(roster).json()["rows"]}
+    assert rows[b]["included"] and not rows[b]["is_rated"]
+    assert client.put(roster, json={"included_student_ids": []}).json()["participants_count"] == 0
+    assert ranks() == {}
+    assert rating(a) == 1400
+    assert client.put(roster, json={"included_student_ids": [a, b, c]}).status_code == 200
+    assert ranks() == {a: 1, b: 2, c: 3}
+    assert rating(a) == original
+
+
+def test_backfill_explicit_ties_and_legacy_roster(client: TestClient) -> None:
+    from app.database import SessionLocal
+    from app.models import Contest
+
+    client.headers.update(_login(client, "admin", "test-admin-secret"))
+    a, b, c = "2026000101", "2026000102", "2026000103"
+    payload = {
+        "contest_id": "tiers", "title": "Tiers", "contest_time": "2026-09-01T12:00:00Z",
+        "scoring_mode": "award", "is_rated": False,
+        "standings": [
+            {"student_id": a, "rank": 1, "award": "Gold"},
+            {"student_id": b, "rank": 1, "award": "Gold"},
+            {"student_id": c, "rank": 3, "award": "Silver"},
+        ],
+    }
+    empty = client.post("/api/admin/contests", json=payload).json()
+    assert empty["participants_count"] == 0
+    for sid in (b, c):
+        assert client.post("/api/admin/users", json={"student_id": sid, "display_name": sid}).is_success
+    second = client.post("/api/admin/contests", json={**payload, "contest_id": "tiers2"}).json()
+    assert second["participants_count"] == 2
+    assert client.post("/api/admin/users", json={"student_id": a, "display_name": a}).is_success
+    season = f"/api/admin/seasons/{second['season_id']}"
+    pending = client.get(season + "/pending-backfills").json()
+    assert [m["student_id"] for m in pending["members"]] == [a, b, c]
+    assert [r["slug"] for r in pending["members"][0]["contests"]] == ["tiers", "tiers2"]
+    result = client.post(season + "/backfill-members", json={"student_ids": [a, b, c]}).json()
+    assert result["updated_contests_count"] == 2 and result["added_entries_count"] == 4
+    _wait_replay()
+    with SessionLocal() as db:
+        obj = db.get(Contest, second["id"])
+        assert {e.user.student_id: e.rank for e in obj.entries} == {a: 1, b: 1, c: 3}
+        obj.raw_import_json = None
+        db.commit()
+    roster = f"/api/admin/contests/{second['id']}/roster"
+    data = client.get(roster).json()
+    assert not data["has_raw_import"]
+    assert [row["award"] for row in data["rows"]] == ["Gold", "Gold", "Silver"]
+    assert client.put(roster, json={"included_student_ids": [c]}).json()["participants_count"] == 1
+    _wait_replay()
+    assert client.get(roster).json()["rows"][0]["raw_rank"] == 1
 
 
 def test_edit_weight_replays_only_the_target_season(client: TestClient) -> None:
@@ -1295,6 +1426,47 @@ def test_multi_account_migration_repeat_and_downgrade_guard(client):
         }
 
 
+def test_unrated_preview_and_import(client):
+    admin, _ = _external_members(client)
+    url = "/api/admin/contests"
+
+    def ratings():
+        return [client.get(f"/api/users/{sid}").json()["current_rating"]
+                for sid in ("2026010001", "2026010002")]
+
+    before = ratings()
+    preview = client.post(
+        url + "/preview", headers=admin, data={"format": "csv", "is_rated": "false"},
+        files={"file": ("unrated.csv", b"student_id,solved\n2026010001,2\n2026010002,1\n")},
+    )
+    assert preview.status_code == 200, preview.text
+    canonical = preview.json()["canonical"]
+    assert canonical["is_rated"] is False
+    warning = "本场比赛已设为 Unrated（不计分），导入后仅记录成绩，不会触发 Rating 变动"
+    assert preview.json()["warnings"] == [warning]
+
+    for file_flag, form, expected in [(False, {}, False), (True, {"is_rated": "false"}, False),
+                                      (False, {"is_rated": "true"}, True)]:
+        payload = dict(canonical, is_rated=file_flag, standings=[{"student_id": "2026010001", "solved": 2}])
+        response = client.post(
+            url + "/preview", headers=admin, data={"format": "canonical_json", **form},
+            files={"file": ("contest.json", json.dumps(payload).encode())},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["canonical"]["is_rated"] is expected
+        if not expected:
+            assert response.json()["warnings"] == [warning]
+
+    created = client.post(url, headers=admin, json=canonical)
+    assert created.status_code == 201, created.text
+    assert created.json()["is_rated"] is False
+    _wait_replay()
+    detail = client.get("/api/contests/unrated").json()
+    assert detail["contest"]["is_rated"] is False
+    assert len(detail["standings"]) == 2
+    assert ratings() == before
+
+
 def test_explicit_rank_preview_import_and_edit(client):
     admin, _ = _external_members(client)
     url = "/api/admin/contests"
@@ -1409,3 +1581,112 @@ def test_preview_parser_runs_outside_event_loop(client, monkeypatch):
     )
     assert response.status_code == 200, response.text
     assert calls == [None]
+
+
+def test_name_only_import_bindings_and_backfill(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import Contest
+
+    client.headers.update(_login(client, "admin", "test-admin-secret"))
+    users, url = "/api/admin/users", "/api/admin/contests"
+    a, b, c, d, e = [f"202600080{i}" for i in range(1, 6)]
+    assert client.post(users + "/batch", json={"users": [
+        {"student_id": sid, "display_name": name, "grade": "2026级"}
+        for sid, name in [(a, "Alice"), (b, "王明"), (c, "王明"), (d, "张三")]
+    ]}).is_success
+    for sid in (b, d):
+        assert client.patch(f"{users}/{sid}", json={"is_active": False}).is_success
+
+    for fmt, column, values in [
+        ("ioi", "score", [75, 80, 90, 95]),
+        ("award", "award", ["铜奖", "银奖", "金奖", "金奖"]),
+        ("csv", "solved", [3, 4, 5, 6]),
+    ]:
+        csv = f"name,{column}\n" + "".join(
+            f"{name},{value}\n" for name, value in zip(["aLiCe", "王明", "* 张三", "赵新星"], values)
+        )
+        response = client.post(url + "/preview", data={"format": fmt}, files={"file": ("test.csv", csv.encode())})
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        rows = {r["raw_name"]: r for r in preview["rows"]}
+        assert all(r["student_id"] is None for r in rows.values())
+        assert rows["aLiCe"]["match_status"] == "matched_name"
+        assert rows["aLiCe"]["matched_student_id"] == a
+        assert rows["aLiCe"]["matched_grade"] == "2026级"
+        assert rows["王明"]["match_status"] == "ambiguous_name"
+        assert [u["student_id"] for u in rows["王明"]["candidates"]] == [c, b]
+        assert rows["* 张三"]["user_is_active"] is False
+        assert rows["赵新星"]["match_status"] == "unmatched"
+        assert not preview["unmatched_student_ids"]
+        warnings = " ".join(preview["warnings"])
+        assert all(token in warnings for token in ["姓名", "重名", "王明", "停用", d, "张三", "未匹配"])
+        assert "10 位数字" not in warnings
+
+    payload = preview["canonical"]
+    ka, kb, kd, ke = [rows[name]["row_key"] for name in ["aLiCe", "王明", "* 张三", "赵新星"]]
+    for invalid in [{ka: a, kb: a}, {kb: e}, {"bogus": a}]:
+        assert client.post(url, json={**payload, "row_bindings": invalid}).status_code == 400
+    result = client.post(url, json={**payload, "row_bindings": {kb: b, kd: None}}).json()
+    assert result["participants_count"] == 2
+    _wait_replay()
+    cid = result["id"]
+    roster = f"{url}/{cid}/roster"
+    season = f"/api/admin/seasons/{result['season_id']}"
+    pending = season + "/pending-backfills"
+
+    def read_rows():
+        return {r["row_key"]: r for r in client.get(roster).json()["rows"]}
+
+    saved = read_rows()
+    assert len(saved) == 4 and saved[kb]["match_status"] == "manual"
+    assert saved[kb]["bound_student_id"] == b and not saved[kb]["user_is_active"]
+    assert not saved[kd]["included"] and not client.get(pending).json()["members"]
+    assignments = [{"row_key": ka, "student_id": a}, {"row_key": kb, "student_id": c, "is_rated": False}]
+    for key, sid, code in [(ke, a, 422), (ka, d, 422), ("bogus", d, 400), (ke, e, 400)]:
+        assert client.put(roster, json={"assignments": assignments + [
+            {"row_key": key, "student_id": sid},
+        ]}).status_code == code
+    assert client.put(roster, json={"assignments": assignments}).is_success
+    _wait_replay()
+    saved = read_rows()
+    assert saved[kb]["bound_student_id"] == c and not saved[kb]["is_rated"]
+    assert client.post(users, json={"student_id": e, "display_name": "赵新星"}).is_success
+    assert [m["student_id"] for m in client.get(pending).json()["members"]] == [e]
+    response = client.post(season + "/backfill-members", json={"student_ids": [d, e]}).json()
+    assert response["added_entries_count"] == 1 and response["replay_queued"]
+    _wait_replay()
+    assert client.get("/api/users/" + e).json()["current_rating"] > 1400
+    assert client.get(pending).json()["members"] == []
+    with SessionLocal() as db:
+        contest = db.get(Contest, cid)
+        assert contest.raw_import_json["standings"] == payload["standings"]
+        assert contest.raw_import_json["row_bindings"] == {ka: a, kb: c, kd: None, ke: e}
+        assert {entry.user.student_id: entry.rank for entry in contest.entries if entry.is_rated} == {e: 1, a: 2}
+
+
+def test_name_claim_priority_and_roster_exclusion(client: TestClient):
+    client.headers.update(_login(client, "admin", "test-admin-secret"))
+    sid = "2026000888"
+    assert client.post("/api/admin/users", json={"student_id": sid, "display_name": "李明"}).is_success
+    url = "/api/admin/contests"
+    result = client.post(url, json={
+        "contest_id": "claims", "title": "Claims", "contest_time": "2026-10-01T12:00:00Z",
+        "standings": [
+            {"name": "李明", "solved": 9}, {"name": "李明", "student_id": "9999999999", "solved": 8},
+            {"student_id": sid, "solved": 1},
+        ],
+    }).json()
+    assert result["participants_count"] == 1
+    _wait_replay()
+    roster = f"{url}/{result['id']}/roster"
+    pending = f"/api/admin/seasons/{result['season_id']}/pending-backfills"
+    rows = client.get(roster).json()["rows"]
+    assert [r["match_status"] for r in rows] == ["ambiguous_name", "unmatched", "matched_id"]
+    assert rows[0]["candidates"][0]["student_id"] == sid
+    assert client.get(pending).json()["contest_ambiguous_counts"] == {str(result["id"]): 1}
+    assert client.put(roster, json={"assignments": [{"row_key": "row:1", "student_id": sid}]}).is_success
+    _wait_replay()
+    assert client.get(roster).json()["rows"][0]["included"]
+    assert client.put(roster, json={"assignments": []}).is_success
+    _wait_replay()
+    assert not client.get(pending).json()["members"]

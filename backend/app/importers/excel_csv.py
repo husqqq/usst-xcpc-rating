@@ -108,11 +108,10 @@ class ExcelCSVImporter(BaseImporter):
                 "id",
             )
             sid = clean_student_id(raw_sid)
-            if not sid or sid.lower() in SUMMARY_MARKERS:
-                continue
-
             raw_name = get_val(row, "name", "display_name", "姓名", "昵称", "选手", "队名", "队伍")
             name = str(raw_name).strip() if raw_name is not None else None
+            if not (sid or name) or (sid or name).lower() in SUMMARY_MARKERS:
+                continue
 
             raw_solved = get_val(row, "solved", "ac", "num_solved", "score", "过题数", "解题数", "题数", "通过数", "得分")
             try:
@@ -142,7 +141,7 @@ class ExcelCSVImporter(BaseImporter):
 
             items.append(
                 CanonicalStandingItem(
-                    student_id=sid,
+                    student_id=sid or None,
                     name=name,
                     rank=rank_val,
                     solved=solved,
@@ -153,7 +152,7 @@ class ExcelCSVImporter(BaseImporter):
 
         if not items:
             raise ValueError(
-                f"No valid rows found in '{filename}'. Ensure the sheet contains a 'student_id' / '学号' column."
+                f"No valid rows found in '{filename}'. Ensure the sheet contains 'student_id'/'学号' 或 'name'/'姓名'."
             )
 
         normalized = normalize_canonical_standings(

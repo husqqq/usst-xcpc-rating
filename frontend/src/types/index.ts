@@ -184,6 +184,7 @@ export interface ProfileRatingPoint {
 }
 
 export type HonorCategory = 'xcpc' | 'gplt' | 'lanqiao'
+export type HonorPodium = '冠军' | '亚军' | '季军'
 export type HonorDivision =
   | 'C/C++ A组'
   | 'C/C++ B组'
@@ -322,6 +323,7 @@ export interface AdminHonorAwardCreate {
   title: string
   contest_month: string
   award_level: string
+  podium_title?: HonorPodium | null
   member_student_ids: string[]
   gplt_cutoff_nat1?: number | null
   gplt_cutoff_nat2?: number | null
@@ -372,8 +374,18 @@ export interface UserProfileResponse {
   honor_summary?: UserHonorSummaryOut
 }
 
-export interface CanonicalStandingItem {
+export type MatchStatus = 'matched_id' | 'matched_name' | 'ambiguous_name' | 'unmatched' | 'manual'
+
+export interface MatchCandidate {
   student_id: string
+  display_name: string
+  grade: string | null
+  is_active: boolean
+}
+
+export interface CanonicalStandingItem {
+  row_key?: string | null
+  student_id: string | null
   name: string | null
   rank: number | null
   solved: number
@@ -395,14 +407,20 @@ export interface CanonicalContestPayload {
   is_rated: boolean
   season_id: number | null
   standings: CanonicalStandingItem[]
+  row_bindings?: Record<string, string | null>
 }
 
 export interface PreviewStandingRow {
-  student_id: string
+  row_key: string
+  student_id: string | null
   raw_name: string | null
   matched_user: boolean
+  matched_student_id?: string | null
   matched_display_name: string | null
+  matched_grade?: string | null
   user_is_active: boolean | null
+  match_status?: MatchStatus
+  candidates?: MatchCandidate[]
   rank: number
   solved: number
   penalty: number
@@ -416,4 +434,82 @@ export interface ContestImportPreviewResponse {
   rows: PreviewStandingRow[]
   unmatched_student_ids: string[]
   warnings: string[]
+}
+
+export interface AdminContestRosterRow {
+  row_key: string
+  student_id: string | null
+  bound_student_id?: string | null
+  raw_name: string | null
+  matched_user: boolean
+  matched_display_name: string | null
+  grade: string | null
+  user_is_active: boolean | null
+  match_status?: MatchStatus
+  candidates?: MatchCandidate[]
+  included: boolean
+  raw_rank: number
+  solved: number
+  penalty: number
+  score?: number | null
+  award?: string | null
+  is_rated: boolean
+}
+
+export interface AdminContestRosterResponse {
+  contest_id: number
+  season_id: number
+  title: string
+  scoring_mode: string
+  is_rated: boolean
+  has_raw_import: boolean
+  rows: AdminContestRosterRow[]
+}
+
+export interface AdminContestRosterAssignment {
+  row_key: string
+  student_id: string
+  is_rated: boolean
+}
+
+export interface AdminUpdateContestRosterRequest {
+  assignments?: AdminContestRosterAssignment[]
+  included_student_ids?: string[]
+  entry_rated_overrides?: Record<string, boolean>
+}
+
+export interface AdminPendingBackfillContestRef {
+  contest_id: number
+  slug: string
+  title: string
+  contest_time: string
+  is_rated: boolean
+  scoring_mode: string
+  solved: number
+  penalty: number
+  score?: number | null
+  award?: string | null
+  entry_is_rated: boolean
+}
+
+export interface AdminPendingBackfillMember {
+  student_id: string
+  display_name: string
+  grade: string | null
+  is_active: boolean
+  contests: AdminPendingBackfillContestRef[]
+}
+
+export interface AdminSeasonBackfillsResponse {
+  season_id: number
+  contest_pending_counts: Record<string, number>
+  contest_ambiguous_counts?: Record<string, number>
+  members: AdminPendingBackfillMember[]
+}
+
+export interface AdminSeasonBackfillResponse {
+  season_id: number
+  updated_contests_count: number
+  added_entries_count: number
+  replay_queued: boolean
 }

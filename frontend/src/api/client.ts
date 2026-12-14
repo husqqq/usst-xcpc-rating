@@ -1,8 +1,12 @@
 import type {
+  AdminContestRosterResponse,
   AdminHonorAwardCreate,
   AdminHonorBatchImportResponse,
   AdminHonorImportPreviewResponse,
   AdminMember,
+  AdminSeasonBackfillResponse,
+  AdminSeasonBackfillsResponse,
+  AdminUpdateContestRosterRequest,
   CanonicalContestPayload,
   ContestDetailResponse,
   ContestImportPreviewResponse,
@@ -224,10 +228,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  adminUpdateContest: (contestId: number, payload: { weight?: number; is_rated?: boolean }) =>
+    request<ContestSummary>(`/api/admin/contests/${contestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   adminUpdateContestWeight: (contestId: number, weight: number) =>
     request<ContestSummary>(`/api/admin/contests/${contestId}`, {
       method: 'PATCH',
       body: JSON.stringify({ weight }),
+    }),
+  adminGetContestRoster: (contestId: number) =>
+    request<AdminContestRosterResponse>(`/api/admin/contests/${contestId}/roster`),
+  adminUpdateContestRoster: (contestId: number, payload: AdminUpdateContestRosterRequest) =>
+    request<ContestSummary>(`/api/admin/contests/${contestId}/roster`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminGetSeasonPendingBackfills: (seasonId: number) =>
+    request<AdminSeasonBackfillsResponse>(`/api/admin/seasons/${seasonId}/pending-backfills`),
+  adminBackfillSeasonMembers: (seasonId: number, student_ids: string[]) =>
+    request<AdminSeasonBackfillResponse>(`/api/admin/seasons/${seasonId}/backfill-members`, {
+      method: 'POST',
+      body: JSON.stringify({ student_ids }),
     }),
   adminDeleteContest: (contestId: number) =>
     request<void>(`/api/admin/contests/${contestId}`, { method: 'DELETE' }),

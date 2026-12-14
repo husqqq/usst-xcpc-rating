@@ -104,11 +104,10 @@ class AwardImporter(BaseImporter):
                 "id",
             )
             sid = clean_student_id(raw_sid)
-            if not sid or sid.lower() in SUMMARY_MARKERS:
-                continue
-
             raw_name = get_val(row, "name", "display_name", "姓名", "昵称", "选手", "队名")
             name = str(raw_name).strip() if raw_name is not None else None
+            if not (sid or name) or (sid or name).lower() in SUMMARY_MARKERS:
+                continue
 
             raw_award = get_val(row, "award", "prize", "medal", "tier", "奖项", "获奖", "奖牌", "等级", "档位")
             raw_rank = get_val(row, "rank", "ranking", "tier_rank", "排名", "名次", "档次")
@@ -141,7 +140,7 @@ class AwardImporter(BaseImporter):
 
             items.append(
                 CanonicalStandingItem(
-                    student_id=sid,
+                    student_id=sid or None,
                     name=name,
                     rank=tier_rank,
                     solved=0,
@@ -153,7 +152,7 @@ class AwardImporter(BaseImporter):
 
         if not items:
             raise ValueError(
-                f"No valid award rows found in '{filename}'. Ensure columns include 'student_id'/'学号' and 'award'/'奖项'."
+                f"No valid award rows found in '{filename}'. Ensure columns include 'student_id'/'学号' 或 'name'/'姓名' and 'award'/'奖项'."
             )
 
         normalized = normalize_canonical_standings(

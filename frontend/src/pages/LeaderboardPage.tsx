@@ -186,14 +186,16 @@ export function LeaderboardPage() {
               </select>
             )}
 
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#86868B]" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索学号、姓名、CF 或 ATC..."
-                className="h-11 w-60 rounded-2xl border border-black/[0.08] bg-white pr-9 pl-10 text-base text-[#1D1D1F] placeholder:text-[#86868B] shadow-xs focus:border-[#0071E3] focus:outline-none sm:w-68"
+                placeholder="搜索学号、姓名、CF / AtCoder"
+                className={`h-11 w-full rounded-2xl border border-black/[0.08] bg-white pl-10 text-base text-[#1D1D1F] placeholder:text-[#86868B] shadow-xs focus:border-[#0071E3] focus:outline-none sm:w-80 ${
+                  search ? 'pr-9' : 'pr-4'
+                }`}
               />
               {search && (
                 <button

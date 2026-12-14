@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from xml.etree.ElementTree import ParseError
@@ -28,6 +29,15 @@ from app.schemas import (
     MAX_EXTERNAL_HANDLES_PER_PLATFORM,
     AdminBatchCreateUsersRequest,
     AdminBatchCreateUsersResponse,
+    AdminContestRosterResponse,
+    AdminContestRosterRow,
+    AdminPendingBackfillContestRef,
+    AdminPendingBackfillMember,
+    AdminSeasonBackfillRequest,
+    AdminSeasonBackfillResponse,
+    AdminSeasonBackfillsResponse,
+    AdminUpdateContestRosterRequest,
+    CanonicalStandingItem,
     AdminCreatedUserOut,
     AdminCreateUserRequest,
     AdminMemberOut,
@@ -39,6 +49,8 @@ from app.schemas import (
     CanonicalContestPayload,
     ContestImportPreviewResponse,
     ContestSummary,
+    MatchCandidate,
+    MatchStatus,
     PreviewStandingRow,
     SeasonCreateRequest,
     SeasonOut,
@@ -435,6 +447,87 @@ async def _read_import_file(file: UploadFile) -> bytes:
     return data
 
 
+@dataclass
+class _RowMatch:
+    item: CanonicalStandingItem
+    status: MatchStatus = "unmatched"
+    user: User | None = None
+    candidates: tuple[User, ...] = ()
+
+    def candidate_details(self) -> list[MatchCandidate]:
+        return [MatchCandidate.model_validate(u, from_attributes=True) for u in self.candidates]
+
+    def bound_item(self) -> CanonicalStandingItem:
+        assert self.user is not None
+        return self.item.model_copy(update={"student_id": self.user.student_id})
+
+
+class _MemberIndex:
+    def __init__(self, db: Session):
+        self.by_id: dict[str, User] = {}
+        self.by_name: dict[str, list[User]] = {}
+        for user in db.scalars(select(User).where(User.role == "member").order_by(
+            User.is_active.desc(), User.student_id
+        )):
+            if user.student_id:
+                self.by_id[user.student_id] = user
+                self.by_name.setdefault(user.display_name.strip().casefold(), []).append(user)
+
+    def match(
+        self, items: list[CanonicalStandingItem], bindings: dict[str, str | None],
+        *, strict: bool = False, existing: dict[str, str] | None = None,
+    ) -> list[_RowMatch]:
+        if strict and bindings.keys() - {item.row_key for item in items}:
+            raise HTTPException(400, "绑定的榜单行不存在")
+        matches = [_RowMatch(item) for item in items]
+        claimed: set[int] = set()
+
+        # Reserve manual choices and previously imported name matches before ID and name lookup.
+        def priority(match: _RowMatch) -> int:
+            if match.item.row_key in bindings:
+                return 0
+            if existing and match.item.row_key in existing:
+                return 1
+            return 2 if match.item.student_id else 3
+
+        for match in sorted(matches, key=priority):
+            item = match.item
+            key = item.row_key
+            if key in bindings:
+                sid = bindings[key]
+                if sid is None:
+                    continue
+                user = self.by_id.get(sid)
+                if strict and (not user or user.id in claimed):
+                    raise HTTPException(400, f"绑定学号 {sid} 不存在或重复")
+                status = "manual"
+            elif existing and key in existing:
+                user = self.by_id.get(existing[key])
+                status = "matched_name"
+            elif item.student_id:
+                user = self.by_id.get(item.student_id)
+                status = "matched_id"
+            else:
+                name = (item.name or "").lstrip("* \t\n\r").strip().casefold()
+                candidates = self.by_name.get(name, [])
+                if len(candidates) > 1:
+                    match.status = "ambiguous_name"
+                    match.candidates = tuple(candidates)
+                    continue
+                user = candidates[0] if candidates else None
+                status = "matched_name"
+            if user is None:
+                continue
+            if user.id in claimed:
+                match.status = "ambiguous_name"
+                match.candidates = (user,)
+                continue
+            claimed.add(user.id)
+            match.status = status
+            match.user = user
+        return matches
+
+
 @router.post("/contests/preview", response_model=ContestImportPreviewResponse)
 async def admin_preview_contest_import(
     file: UploadFile = File(...),
@@ -443,6 +536,7 @@ async def admin_preview_contest_import(
     title: str | None = Form(None),
     contest_time: str | None = Form(None),
     weight: float = Form(1.0),
+    is_rated: bool | None = Form(None),
     season_id: int | None = Form(None),
     use_explicit_rank: bool = Form(False),
     exclude_zero_submissions: bool = Form(True),
@@ -472,6 +566,7 @@ async def admin_preview_contest_import(
         title=title.strip() if title and title.strip() else None,
         contest_time=parsed_time,
         weight=weight,
+        is_rated=is_rated if is_rated is not None else True,
         season_id=season_id,
         use_explicit_rank=use_explicit_rank,
         exclude_zero_submissions=exclude_zero_submissions,
@@ -489,26 +584,20 @@ async def admin_preview_contest_import(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"无法解析导入文件，请检查格式和内容：{exc}"
         ) from exc
 
-    # Cross-check student_ids against users table
-    sids = [s.student_id for s in canonical.standings]
-    matched_users = (
-        db.execute(select(User).where(User.student_id.in_(sids), User.role == "member"))
-        .scalars()
-        .all()
-    )
-    user_by_sid = {u.student_id: u for u in matched_users if u.student_id}
+    if is_rated is not None:
+        canonical.is_rated = is_rated
 
+    matches = _MemberIndex(db).match(canonical.standings, canonical.row_bindings, strict=True)
     preview_rows: list[PreviewStandingRow] = []
-    unmatched: list[str] = []
     warnings: list[str] = []
-
-    for item in canonical.standings:
-        u = user_by_sid.get(item.student_id)
-        if u is None:
-            unmatched.append(item.student_id)
+    for match in matches:
+        item, u = match.item, match.user
         preview_rows.append(
             PreviewStandingRow(
-                student_id=item.student_id,
+                row_key=item.row_key, student_id=item.student_id,
+                matched_student_id=u.student_id if u else None,
+                matched_grade=u.grade if u else None,
+                match_status=match.status, candidates=match.candidate_details(),
                 raw_name=item.name,
                 matched_user=u is not None,
                 matched_display_name=u.display_name if u else None,
@@ -522,15 +611,28 @@ async def admin_preview_contest_import(
             )
         )
 
+    inactive = [f"{m.user.display_name}（{m.user.student_id}）" for m in matches if m.user and not m.user.is_active]
+    if inactive:
+        warnings.append("⚠ 已匹配到停用成员，请核对是否纳入比赛：" + "、".join(inactive))
+    ambiguous = [m.item.name or m.item.student_id for m in matches if m.status == "ambiguous_name"]
+    if ambiguous:
+        warnings.append("存在重名或重复匹配，请手动绑定：" + "、".join(dict.fromkeys(ambiguous)))
+    by_name = sum(m.status == "matched_name" for m in matches)
+    if by_name:
+        warnings.append(f"已按姓名自动匹配 {by_name} 人，请核对学号")
+    missing = [m.item for m in matches if m.status == "unmatched" and m.item.row_key not in canonical.row_bindings]
+    unmatched = [item.student_id for item in missing if item.student_id]
     invalid = [sid for sid in unmatched if not valid_student_id(sid)]
     if invalid:
         warnings.append(f"有 {len(invalid)} 个未匹配的学号不符合 10 位数字格式，请核对原表及前导零")
-    if len(unmatched) > len(invalid):
-        warnings.append(f"有 {len(unmatched) - len(invalid)} 个学号尚未建号，请先建号或修正原表")
+    if missing:
+        warnings.append(f"有 {len(missing)} 行未匹配，导入时将跳过并保留在原始榜单中，可稍后补录")
 
-    rated_cnt = sum(1 for item in canonical.standings if item.is_rated)
-    if rated_cnt < 2:
-        warnings.append("计分人数少于 2 人，该场比赛将不会触发 Rating 变动")
+    matched_rated_cnt = sum(m.item.is_rated for m in matches if m.user)
+    if not canonical.is_rated:
+        warnings.append("本场比赛已设为 Unrated（不计分），导入后仅记录成绩，不会触发 Rating 变动")
+    elif matched_rated_cnt < 2:
+        warnings.append("当前已匹配的计分人数少于 2 人，该场比赛暂不会触发 Rating 变动（后续补录人员后重算即可生效）")
 
     return ContestImportPreviewResponse(
         canonical=canonical,
@@ -569,6 +671,40 @@ def _resolve_contest_users(db: Session, sids: list[str]) -> dict[str, User]:
     return user_by_sid
 
 
+def _normalize_for_contest(
+    contest: Contest, items: list[CanonicalStandingItem],
+) -> list[CanonicalStandingItem]:
+    mode = contest.extra.get("scoring_mode", "icpc")
+    return normalize_canonical_standings(
+        items, use_explicit_rank=mode == "award" or contest.extra.get("rank_mode") == "explicit",
+        scoring_mode=mode,
+    )
+
+
+def _build_entries(
+    contest: Contest, items: list[CanonicalStandingItem], user_by_sid: dict[str, User],
+) -> list[ContestEntry]:
+    if not items:
+        return []
+    normalized = _normalize_for_contest(contest, items)
+    return [
+        ContestEntry(
+            contest_id=contest.id,
+            user_id=user_by_sid[item.student_id].id,
+            rank=item.rank or 1,
+            solved=item.solved,
+            penalty=item.penalty,
+            is_rated=item.is_rated,
+            extra={
+                k: v
+                for k, v in (("score", item.score), ("award", item.award), ("row_key", item.row_key))
+                if v is not None
+            },
+        )
+        for item in normalized
+    ]
+
+
 @router.post("/contests", response_model=ContestSummary, status_code=status.HTTP_201_CREATED)
 def admin_import_contest(
     payload: CanonicalContestPayload,
@@ -592,7 +728,9 @@ def admin_import_contest(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    user_by_sid = _resolve_contest_users(db, [s.student_id for s in normalized])
+    matches = _MemberIndex(db).match(normalized, payload.row_bindings, strict=True)
+    matched_items = [m.bound_item() for m in matches if m.user]
+    user_by_sid = _resolve_contest_users(db, [item.student_id for item in matched_items])
 
     contest_time = payload.contest_time
     if contest_time.tzinfo is None:
@@ -606,7 +744,7 @@ def admin_import_contest(
         source_type=payload.source,
         weight=payload.weight,
         is_rated=payload.is_rated,
-        raw_import_json=payload.model_dump(mode="json"),
+        raw_import_json=payload.model_copy(update={"standings": normalized}).model_dump(mode="json"),
         extra={"scoring_mode": payload.scoring_mode, "rank_mode": payload.rank_mode},
     )
     # Lock before inserting the FK, avoiding concurrent KEY SHARE lock upgrades.
@@ -615,28 +753,17 @@ def admin_import_contest(
     db.add(contest)
     db.flush()
 
-    entries = [
-        ContestEntry(
-            contest_id=contest.id,
-            user_id=user_by_sid[item.student_id].id,
-            rank=item.rank or 1,
-            solved=item.solved,
-            penalty=item.penalty,
-            is_rated=item.is_rated,
-            extra={
-                k: v
-                for k, v in (("score", item.score), ("award", item.award))
-                if v is not None
-            },
-        )
-        for item in normalized
-    ]
+    entries = _build_entries(contest, matched_items, user_by_sid)
     db.add_all(entries)
     db.commit()
     if contest.is_rated:
         replay_manager.enqueue(season.id)
     db.refresh(contest)
 
+    return _contest_summary(contest, len(entries))
+
+
+def _contest_summary(contest: Contest, count: int) -> ContestSummary:
     return ContestSummary(
         id=contest.id,
         season_id=contest.season_id,
@@ -644,10 +771,10 @@ def admin_import_contest(
         title=contest.title,
         contest_time=contest.contest_time,
         source_type=contest.source_type,
-        scoring_mode=payload.scoring_mode,
+        scoring_mode=contest.extra.get("scoring_mode", "icpc"),
         weight=contest.weight,
         is_rated=contest.is_rated,
-        participants_count=len(entries),
+        participants_count=count,
     )
 
 
@@ -696,6 +823,8 @@ def admin_update_contest(
             )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if any(not item.student_id for item in normalized):
+            raise HTTPException(400, "编辑成绩需提供学号，姓名绑定请使用比赛名单")
         user_by_sid = _resolve_contest_users(db, [s.student_id for s in normalized])
 
         previous = db.execute(
@@ -752,6 +881,224 @@ def admin_update_contest(
         weight=contest.weight,
         is_rated=contest.is_rated,
         participants_count=int(cnt),
+    )
+
+
+def _raw_standings(contest: Contest) -> dict[str, CanonicalStandingItem]:
+    rows = (contest.raw_import_json or {}).get("standings") or []
+    items = [CanonicalStandingItem.model_validate(row) for row in rows]
+    # Older imports stored the submitted payload before ranks were computed.
+    if any(item.rank is None or not item.row_key for item in items):
+        items = _normalize_for_contest(contest, items)
+    return {item.row_key: item for item in items}
+
+
+def _entry_item(entry: ContestEntry) -> CanonicalStandingItem:
+    return CanonicalStandingItem(
+        row_key=entry.extra.get("row_key") or f"sid:{entry.user.student_id}",
+        student_id=entry.user.student_id, name=entry.user.display_name, rank=entry.rank,
+        solved=entry.solved, penalty=entry.penalty, is_rated=entry.is_rated,
+        score=entry.extra.get("score"), award=entry.extra.get("award"),
+    )
+
+
+def _roster_contest(db: Session, contest_id: int, *, lock: bool = False) -> Contest:
+    query = select(Contest).where(Contest.id == contest_id).options(
+        selectinload(Contest.entries).joinedload(ContestEntry.user)
+    )
+    contest = db.scalar(query.with_for_update() if lock else query)
+    if contest is None:
+        raise HTTPException(404, "比赛不存在")
+    return contest
+
+
+def _contest_matches(
+    contest: Contest, index: _MemberIndex, *, include_legacy: bool = False,
+) -> list[_RowMatch]:
+    source = _raw_standings(contest)
+    bindings = (contest.raw_import_json or {}).get("row_bindings", {})
+    # A later rename or a second account with the same name must not move an existing result.
+    existing = {
+        entry.extra["row_key"]: entry.user.student_id
+        for entry in contest.entries if entry.extra.get("row_key") in source
+        and not source[entry.extra["row_key"]].student_id
+    }
+    matches = index.match(list(source.values()), bindings, existing=existing)
+    if include_legacy:
+        matched_ids = {m.user.id for m in matches if m.user}
+        for entry in sorted(contest.entries, key=lambda e: (e.rank, e.id)):
+            if entry.user_id not in matched_ids:
+                item = _entry_item(entry)
+                if item.row_key in source:
+                    item.row_key = f"entry:{entry.id}"
+                matches.append(_RowMatch(item, "matched_id", entry.user))
+    return matches
+
+
+def _replace_entries(db: Session, contest: Contest, entries: list[ContestEntry]) -> None:
+    db.execute(delete(ContestEntry).where(ContestEntry.contest_id == contest.id))
+    db.flush()
+    db.add_all(entries)
+    db.expire(contest, ["entries"])
+
+
+@router.get("/contests/{contest_id}/roster", response_model=AdminContestRosterResponse)
+def admin_contest_roster(contest_id: int, db: Session = Depends(get_db)) -> AdminContestRosterResponse:
+    contest = _roster_contest(db, contest_id)
+    matches = _contest_matches(contest, _MemberIndex(db), include_legacy=True)
+    entries = {entry.user_id: entry for entry in contest.entries}
+    rows = []
+    for match in matches:
+        item, user = match.item, match.user
+        entry = entries.get(user.id) if user else None
+        rows.append(AdminContestRosterRow(
+            row_key=item.row_key, student_id=item.student_id, raw_name=item.name,
+            bound_student_id=user.student_id if user else None,
+            match_status=match.status, candidates=match.candidate_details(),
+            matched_user=user is not None,
+            matched_display_name=user.display_name if user else None,
+            grade=user.grade if user else None, user_is_active=user.is_active if user else None,
+            included=entry is not None, raw_rank=item.rank or 1, solved=item.solved,
+            penalty=item.penalty, score=item.score, award=item.award,
+            is_rated=entry.is_rated if entry else item.is_rated,
+        ))
+    return AdminContestRosterResponse(
+        contest_id=contest.id, season_id=contest.season_id, title=contest.title,
+        scoring_mode=contest.extra.get("scoring_mode", "icpc"), is_rated=contest.is_rated,
+        has_raw_import=isinstance((contest.raw_import_json or {}).get("standings"), list), rows=rows,
+    )
+
+
+@router.put("/contests/{contest_id}/roster", response_model=ContestSummary)
+def admin_update_contest_roster(
+    contest_id: int, payload: AdminUpdateContestRosterRequest, db: Session = Depends(get_db),
+) -> ContestSummary:
+    contest = _roster_contest(db, contest_id, lock=True)
+    index = _MemberIndex(db)
+    matches = _contest_matches(contest, index, include_legacy=True)
+    source = {m.item.row_key: m.item for m in matches}
+    selected = []
+    if payload.assignments is not None:
+        users = _resolve_contest_users(db, [a.student_id for a in payload.assignments])
+        raw = contest.raw_import_json or {}
+        bindings = dict(raw.get("row_bindings", {}))
+        for match in matches:
+            # A unique candidate blocked by another row could otherwise reappear after exclusion.
+            if match.user or len(match.candidates) == 1:
+                bindings[match.item.row_key] = None
+        for assignment in payload.assignments:
+            if assignment.row_key not in source:
+                raise HTTPException(400, "绑定的榜单行不存在")
+            bindings[assignment.row_key] = assignment.student_id
+            selected.append(source[assignment.row_key].model_copy(update={
+                "student_id": assignment.student_id, "is_rated": assignment.is_rated,
+            }))
+        contest.raw_import_json = {
+            **raw, "row_bindings": bindings,
+            "standings": [item.model_dump(mode="json") for item in source.values()],
+        }
+    else:
+        ids = payload.included_student_ids or []
+        users = _resolve_contest_users(db, ids)
+        by_sid = {m.user.student_id: m.bound_item() for m in matches if m.user}
+        for sid in ids:
+            if sid not in by_sid:
+                raise HTTPException(400, f"学号 {sid} 不在本场比赛榜单中")
+            item = by_sid[sid]
+            selected.append(item.model_copy(update={
+                "is_rated": payload.entry_rated_overrides.get(sid, item.is_rated),
+            }))
+    entries = _build_entries(contest, selected, users)
+    _replace_entries(db, contest, entries)
+    _mark_seasons_queued(db, {contest.season_id})
+    db.commit()
+    replay_manager.enqueue(contest.season_id)
+    return _contest_summary(contest, len(entries))
+
+
+@router.get("/seasons/{season_id}/pending-backfills", response_model=AdminSeasonBackfillsResponse)
+def admin_pending_backfills(season_id: int, db: Session = Depends(get_db)) -> AdminSeasonBackfillsResponse:
+    _resolve_target_season(db, season_id)
+    contests = db.scalars(
+        select(Contest).where(Contest.season_id == season_id)
+        .order_by(Contest.contest_time, Contest.id)
+        .options(selectinload(Contest.entries).joinedload(ContestEntry.user))
+    )
+    index = _MemberIndex(db)
+    members: dict[str, AdminPendingBackfillMember] = {}
+    counts: dict[int, int] = {}
+    ambiguous: dict[int, int] = {}
+    for contest in contests:
+        included = {entry.user_id for entry in contest.entries}
+        for match in _contest_matches(contest, index):
+            item, user = match.item, match.user
+            if match.status == "ambiguous_name":
+                ambiguous[contest.id] = ambiguous.get(contest.id, 0) + 1
+            if user is None or user.id in included:
+                continue
+            sid = user.student_id
+            counts[contest.id] = counts.get(contest.id, 0) + 1
+            if sid not in members:
+                members[sid] = AdminPendingBackfillMember(
+                    student_id=sid, display_name=user.display_name, grade=user.grade,
+                    is_active=user.is_active, contests=[],
+                )
+            members[sid].contests.append(AdminPendingBackfillContestRef(
+                contest_id=contest.id, slug=contest.slug, title=contest.title,
+                contest_time=contest.contest_time, is_rated=contest.is_rated,
+                scoring_mode=contest.extra.get("scoring_mode", "icpc"),
+                solved=item.solved, penalty=item.penalty, score=item.score, award=item.award,
+                entry_is_rated=item.is_rated,
+            ))
+    return AdminSeasonBackfillsResponse(
+        contest_ambiguous_counts=ambiguous,
+        season_id=season_id, contest_pending_counts=counts, members=[members[s] for s in sorted(members)],
+    )
+
+
+@router.post("/seasons/{season_id}/backfill-members", response_model=AdminSeasonBackfillResponse)
+def admin_backfill_members(
+    season_id: int, payload: AdminSeasonBackfillRequest, db: Session = Depends(get_db),
+) -> AdminSeasonBackfillResponse:
+    _resolve_target_season(db, season_id)
+    requested = _resolve_contest_users(db, payload.student_ids)
+    contests = db.scalars(
+        select(Contest).where(Contest.season_id == season_id).order_by(Contest.id).with_for_update()
+        .options(selectinload(Contest.entries).joinedload(ContestEntry.user))
+    )
+    index = _MemberIndex(db)
+    updated = added = 0
+    for contest in contests:
+        included = {entry.user_id for entry in contest.entries}
+        matches = _contest_matches(contest, index)
+        items = [m.bound_item() for m in matches
+                 if m.user and m.user.student_id in requested and m.user.id not in included]
+        if not items:
+            continue
+        added += len(items)
+        updated += 1
+        raw = contest.raw_import_json
+        bindings = dict(raw.get("row_bindings", {}))
+        bindings.update({item.row_key: item.student_id for item in items})
+        contest.raw_import_json = {**raw, "row_bindings": bindings}
+        raw_by_user = {m.user.id: m.item for m in matches if m.user}
+        users = requested.copy()
+        for entry in contest.entries:
+            item = _entry_item(entry)
+            users[item.student_id] = entry.user
+            # Restore explicit ranks compressed when unmatched rows were skipped.
+            if entry.user_id in raw_by_user:
+                original = raw_by_user[entry.user_id]
+                item.rank, item.row_key = original.rank, original.row_key
+            items.append(item)
+        _replace_entries(db, contest, _build_entries(contest, items, users))
+    if updated:
+        _mark_seasons_queued(db, {season_id})
+        db.commit()
+        replay_manager.enqueue(season_id)
+    return AdminSeasonBackfillResponse(
+        season_id=season_id, updated_contests_count=updated,
+        added_entries_count=added, replay_queued=bool(updated),
     )
 
 

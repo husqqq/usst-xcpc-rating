@@ -273,6 +273,7 @@ class ProfileRatingPoint(BaseModel):
 
 # --- Honors ---
 HonorCategory = Literal["xcpc", "gplt", "lanqiao"]
+HonorPodium = Literal["冠军", "亚军", "季军"]
 HonorDivision = Literal["C/C++ A组", "C/C++ B组", "Java A组", "Java B组", "Python A组", "Python B组"]
 HonorTitle = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256, pattern=r"^[^\x00]+$")
@@ -305,6 +306,7 @@ class HonorMemberRef(BaseModel):
 
 class HonorResult(BaseModel):
     award_level: str
+    podium_title: HonorPodium | None = None
     team_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128, pattern=r"^[^\x00]+$")
     ] | None = None
@@ -320,7 +322,6 @@ class HonorResult(BaseModel):
 
 class HonorResultOut(HonorResult):
     award_label: str
-    podium_title: str | None
     members: list[HonorMemberRef]
 
 
@@ -432,7 +433,7 @@ class AdminHonorAwardCreate(HonorCutoffs, HonorResult):
         if self.category != "xcpc" and len(self.member_student_ids) != 1:
             raise ValueError("个人奖项只能填写一名队员")
         for field in HonorResult.model_fields:
-            if field == "award_level":
+            if field == "award_level" or (field == "podium_title" and self.category == "xcpc"):
                 continue
             category = {"score": "gplt", "division": "lanqiao"}.get(field, "xcpc")
             if category == self.category and getattr(self, field) is None:
@@ -459,7 +460,7 @@ class AdminHonorImportPreviewRow(BaseModel):
     error: str | None = None
     item: AdminHonorAwardCreate | None = None
     matched_members: list[HonorMemberRef] = Field(default_factory=list)
-    podium_title: str | None = None
+    podium_title: HonorPodium | None = None
 
 
 class AdminHonorImportPreviewResponse(BaseModel):
@@ -563,8 +564,19 @@ class AdminResetPasswordResponse(BaseModel):
 
 
 # --- Admin Contest Import & Management ---
+MatchStatus = Literal["matched_id", "matched_name", "ambiguous_name", "unmatched", "manual"]
+
+
+class MatchCandidate(BaseModel):
+    student_id: str
+    display_name: str
+    grade: str | None = None
+    is_active: bool = True
+
+
 class CanonicalStandingItem(BaseModel):
-    student_id: str = Field(..., min_length=1, max_length=64)
+    row_key: str | None = Field(default=None, max_length=128)
+    student_id: str | None = Field(default=None, max_length=64)
     name: str | None = None
     rank: int | None = Field(default=None, ge=1)
     solved: int = Field(default=0, ge=0)
@@ -573,8 +585,20 @@ class CanonicalStandingItem(BaseModel):
     award: str | None = Field(default=None, max_length=64)
     is_rated: bool = True
 
+    @field_validator("student_id", mode="before")
+    @classmethod
+    def clean_id(cls, value: Any) -> Any:
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def require_identity(self) -> "CanonicalStandingItem":
+        if not self.student_id and not (self.name or "").strip():
+            raise ValueError("必须填写学号或姓名")
+        return self
+
 
 class CanonicalContestPayload(BaseModel):
+    row_bindings: dict[str, str | None] = Field(default_factory=dict)
     schema_version: int = Field(default=1)
     contest_id: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     title: str = Field(..., min_length=1, max_length=256)
@@ -589,7 +613,12 @@ class CanonicalContestPayload(BaseModel):
 
 
 class PreviewStandingRow(BaseModel):
-    student_id: str
+    row_key: str
+    student_id: str | None = None
+    matched_student_id: str | None = None
+    matched_grade: str | None = None
+    match_status: MatchStatus = "unmatched"
+    candidates: list[MatchCandidate] = Field(default_factory=list)
     raw_name: str | None
     matched_user: bool
     matched_display_name: str | None = None
@@ -616,3 +645,99 @@ class AdminUpdateContestRequest(BaseModel):
     is_rated: bool | None = None
     season_id: int | None = None
     standings: list[CanonicalStandingItem] | None = None
+
+
+class AdminContestRosterRow(BaseModel):
+    row_key: str
+    student_id: str | None = None
+    bound_student_id: str | None = None
+    match_status: MatchStatus = "unmatched"
+    candidates: list[MatchCandidate] = Field(default_factory=list)
+    raw_name: str | None
+    matched_user: bool
+    matched_display_name: str | None
+    grade: str | None
+    user_is_active: bool | None
+    included: bool
+    raw_rank: int
+    solved: int
+    penalty: int
+    score: float | None
+    award: str | None
+    is_rated: bool
+
+
+class AdminContestRosterResponse(BaseModel):
+    contest_id: int
+    season_id: int
+    title: str
+    scoring_mode: str
+    is_rated: bool
+    has_raw_import: bool
+    rows: list[AdminContestRosterRow]
+
+
+class AdminContestRosterAssignment(BaseModel):
+    row_key: str
+    student_id: str
+    is_rated: bool = True
+
+
+class AdminUpdateContestRosterRequest(BaseModel):
+    included_student_ids: list[str] | None = None
+    entry_rated_overrides: dict[str, bool] = Field(default_factory=dict)
+    assignments: list[AdminContestRosterAssignment] | None = None
+
+    @model_validator(mode="after")
+    def validate_roster(self) -> "AdminUpdateContestRosterRequest":
+        if self.assignments is None and self.included_student_ids is None:
+            raise ValueError("请提供名单或逐行绑定")
+        if self.assignments is not None:
+            if len({a.row_key for a in self.assignments}) != len(self.assignments):
+                raise ValueError("榜单行不能重复")
+            if len({a.student_id for a in self.assignments}) != len(self.assignments):
+                raise ValueError("学号不能重复")
+        ids = self.included_student_ids or []
+        if len(ids) != len(set(ids)):
+            raise ValueError("学号不能重复")
+        return self
+
+
+class AdminPendingBackfillContestRef(BaseModel):
+    contest_id: int
+    slug: str
+    title: str
+    contest_time: datetime
+    is_rated: bool
+    scoring_mode: str
+    solved: int
+    penalty: int
+    score: float | None
+    award: str | None
+    entry_is_rated: bool
+
+
+class AdminPendingBackfillMember(BaseModel):
+    student_id: str
+    display_name: str
+    grade: str | None
+    is_active: bool
+    contests: list[AdminPendingBackfillContestRef]
+
+
+class AdminSeasonBackfillsResponse(BaseModel):
+    season_id: int
+    contest_pending_counts: dict[int, int]
+    contest_ambiguous_counts: dict[int, int] = Field(default_factory=dict)
+    members: list[AdminPendingBackfillMember]
+
+
+class AdminSeasonBackfillRequest(BaseModel):
+    student_ids: list[str] = Field(min_length=1)
+
+
+class AdminSeasonBackfillResponse(BaseModel):
+    season_id: int
+    updated_contests_count: int
+    added_entries_count: int
+    replay_queued: bool

@@ -26,9 +26,10 @@ import type {
 type AdminTab = 'contests' | 'users' | 'seasons' | 'honors'
 const studentIdPattern = /^[0-9]{10}$/
 
-function nameMismatch(row: PreviewStandingRow) {
+function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null) {
   const name = row.raw_name?.trim().replace(/^\*\s*/, '')
-  return row.matched_user && !!name && name !== row.matched_display_name
+  const target = boundDisplayName ?? row.matched_display_name
+  return !!target && !!name && name !== target
 }
 
 export function AdminPage() {
@@ -60,10 +61,14 @@ export function AdminPage() {
   const [contestTitle, setContestTitle] = useState('')
   const [contestTime, setContestTime] = useState(() => new Date().toISOString().slice(0, 16))
   const [contestWeight, setContestWeight] = useState('1.0')
+  const [contestIsRated, setContestIsRated] = useState(true)
+  const [contestIsRatedTouched, setContestIsRatedTouched] = useState(false)
   const [mainFile, setMainFile] = useState<File | null>(null)
   const [teamsFile, setTeamsFile] = useState<File | null>(null)
   const [groupsFile, setGroupsFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<ContestImportPreviewResponse | null>(null)
+  const [previewBindings, setPreviewBindings] = useState<Record<string, string | null>>({})
+  const [contestListRefreshKey, setContestListRefreshKey] = useState(0)
   const [busy, setBusy] = useState(false)
 
   const loadAll = async () => {
@@ -71,6 +76,7 @@ export function AdminPage() {
       const [u, s] = await Promise.all([api.adminListUsers(), api.listSeasons()])
       setUsers(u)
       setSeasons(s)
+      setContestListRefreshKey((k) => k + 1)
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载管理数据失败')
     }
@@ -284,11 +290,28 @@ export function AdminPage() {
       if (contestTitle.trim()) fd.append('title', contestTitle.trim())
       if (contestTime) fd.append('contest_time', new Date(contestTime).toISOString())
       fd.append('weight', contestWeight || '1.0')
+      if (importFormat !== 'canonical_json' || contestIsRatedTouched || !contestIsRated) {
+        fd.append('is_rated', contestIsRated ? 'true' : 'false')
+      }
       if (teamsFile) fd.append('teams_file', teamsFile)
       if (groupsFile) fd.append('groups_file', groupsFile)
       const res = await api.adminPreviewContest(fd)
       setPreview(res)
-      flash(`解析成功：共 ${res.rows.length} 条成绩，请核对下方匹配结果后点击确认入库`)
+      const initialBindings: Record<string, string | null> = {}
+      for (const r of res.rows) {
+        const sid = r.matched_student_id ?? (r.matched_user ? r.student_id : null)
+        initialBindings[r.row_key] = sid || null
+      }
+      setPreviewBindings(initialBindings)
+      const matchedCount = res.rows.filter((r) => Boolean(initialBindings[r.row_key])).length
+      const ambiguousCount = res.rows.filter((r) => r.match_status === 'ambiguous_name').length
+      const unmatchedCount = res.rows.length - matchedCount - ambiguousCount
+      flash(
+        `解析成功：共 ${res.rows.length} 条原始成绩（已自动匹配 ${matchedCount} 人` +
+          (ambiguousCount > 0 ? `，重名待确认 ${ambiguousCount} 人` : '') +
+          (unmatchedCount > 0 ? `，未匹配 ${unmatchedCount} 人将保留原表` : '') +
+          '），请核对后点击确认入库'
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : '解析失败')
     } finally {
@@ -301,14 +324,24 @@ export function AdminPage() {
     setError(null)
     setBusy(true)
     try {
-      const created = await api.adminImportContest(preview.canonical)
+      const created = await api.adminImportContest({
+        ...preview.canonical,
+        row_bindings: previewBindings,
+      })
       setPreview(null)
+      setPreviewBindings({})
       setMainFile(null)
       setTeamsFile(null)
       setGroupsFile(null)
       setContestSlug('')
       setContestTitle('')
-      flash(`比赛「${created.title}」已入库，Rating 正在后台全量回放重算（可继续其他操作）`)
+      setContestIsRated(true)
+      setContestIsRatedTouched(false)
+      flash(
+        created.is_rated
+          ? `比赛「${created.title}」已入库（匹配 ${created.participants_count} 人，完整原表已存档），Rating 正在后台全量回放重算`
+          : `比赛「${created.title}」已入库（Unrated 不计分，匹配 ${created.participants_count} 人，完整原表已存档）`
+      )
       await loadAll()
     } catch (e) {
       setError(e instanceof Error ? e.message : '导入失败')
@@ -507,7 +540,7 @@ export function AdminPage() {
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-[#6E6E73]">比赛时间（决定回放顺序）</label>
                 <input
@@ -518,15 +551,34 @@ export function AdminPage() {
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-[#6E6E73]">权重 Weight</label>
+                <label className="mb-1.5 block text-sm font-medium text-[#6E6E73]">计分模式</label>
+                <select
+                  aria-label="计分模式"
+                  value={contestIsRated ? 'rated' : 'unrated'}
+                  onChange={(e) => {
+                    setContestIsRated(e.target.value === 'rated')
+                    setContestIsRatedTouched(true)
+                    setPreview(null)
+                  }}
+                  className={inputCls}
+                >
+                  <option value="rated">计分比赛（Rated）</option>
+                  <option value="unrated">不计分比赛（Unrated）</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-[#6E6E73]">
+                  权重 Weight{!contestIsRated && '（不计分不生效）'}
+                </label>
                 <input
                   type="number"
                   step="any"
                   min="0.1"
                   max="5"
+                  disabled={!contestIsRated}
                   value={contestWeight}
                   onChange={(e) => { setContestWeight(e.target.value); setPreview(null) }}
-                  className={inputCls}
+                  className={`${inputCls} disabled:cursor-not-allowed disabled:opacity-50`}
                 />
               </div>
               <div>
@@ -580,102 +632,267 @@ export function AdminPage() {
             users={users}
           />
 
-          {preview && (
+          {preview && (() => {
+            const userBySid = new Map(users.map((u) => [u.student_id, u]))
+            const usedSidsByKey = new Map<string, string>()
+            for (const [rk, sid] of Object.entries(previewBindings)) {
+              if (sid) usedSidsByKey.set(sid, rk)
+            }
+            const boundCount = preview.rows.filter((r) => Boolean(previewBindings[r.row_key])).length
+            const ambiguousLeft = preview.rows.filter(
+              (r) => r.match_status === 'ambiguous_name' && !previewBindings[r.row_key]
+            ).length
+            const inactiveBound = preview.rows
+              .map((r) => {
+                const sid = previewBindings[r.row_key]
+                if (!sid) return null
+                const u = userBySid.get(sid)
+                if (u) return u.is_active ? null : u
+                return r.user_is_active === false
+                  ? { student_id: sid, display_name: r.matched_display_name || sid, is_active: false }
+                  : null
+              })
+              .filter((x): x is { student_id: string; display_name: string; is_active: boolean } => x !== null)
+
+            return (
             <div className="apple-card space-y-4 border-2 border-[#0071E3]/30 p-7">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-xl font-semibold text-[#1D1D1F]">
-                    导入预览：{preview.canonical.title} ({preview.canonical.contest_id})
-                  </h3>
-                  <p className="mt-1 text-sm text-[#6E6E73]">共 {preview.rows.length} 条记录 · 权重 {preview.canonical.weight}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-xl font-semibold text-[#1D1D1F]">
+                      导入预览：{preview.canonical.title} ({preview.canonical.contest_id})
+                    </h3>
+                    {preview.canonical.is_rated ? (
+                      <span className="rounded-full bg-[#0071E3]/10 px-3 py-0.5 text-xs font-semibold text-[#0071E3]">
+                        Rated · 权重 {preview.canonical.weight}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-slate-200/80 px-3 py-0.5 text-xs font-semibold text-[#424245]">
+                        Unrated · 不计分
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-[#6E6E73]">
+                    原始榜单 {preview.rows.length} 人 · 本次将纳入{' '}
+                    <strong className="text-[#1D1D1F]">{boundCount}</strong> 人
+                    {ambiguousLeft > 0 && ` · 重名待选 ${ambiguousLeft} 人`}
+                    {preview.rows.length - boundCount > 0 &&
+                      ` · 未绑定 ${preview.rows.length - boundCount} 人（将保留在原表中，日后可在比赛名单里对应或补录）`}
+                  </p>
                 </div>
-                <button
-                  onClick={handleConfirmImport}
-                  disabled={busy || preview.unmatched_student_ids.length > 0}
-                  className="inline-flex h-11 items-center gap-2 rounded-full bg-emerald-600 px-6 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  确认入库并全量重算
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-black/10 bg-[#FAFAFC] px-4 text-sm font-medium text-[#1D1D1F]">
+                    <input
+                      type="checkbox"
+                      checked={!preview.canonical.is_rated}
+                      onChange={(e) => {
+                        const nextRated = !e.target.checked
+                        setPreview((prev) =>
+                          prev
+                            ? { ...prev, canonical: { ...prev.canonical, is_rated: nextRated } }
+                            : prev
+                        )
+                      }}
+                      className="h-4 w-4 accent-[#0071E3]"
+                    />
+                    设为 Unrated（不计分）
+                  </label>
+                  <button
+                    onClick={handleConfirmImport}
+                    disabled={busy || preview.rows.length === 0}
+                    className="inline-flex h-11 items-center gap-2 rounded-full bg-emerald-600 px-6 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {preview.canonical.is_rated ? '确认入库并全量重算' : '确认入库（不计分）'}
+                  </button>
+                </div>
               </div>
 
+              {inactiveBound.length > 0 && (
+                <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  ⚠ <strong>不活跃队员提醒：</strong>当前有 {inactiveBound.length} 名「不活跃」队员将被纳入本场（
+                  {inactiveBound
+                    .slice(0, 5)
+                    .map((u) => `${u.display_name} ${u.student_id}`)
+                    .join('、')}
+                  {inactiveBound.length > 5 ? ' 等' : ''}
+                  ）。如不需要纳入，可在下表下拉框切为「暂不绑定」，或在入库后到「参赛名单」中取消勾选。
+                </div>
+              )}
+              {ambiguousLeft > 0 && (
+                <div role="alert" className="rounded-2xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">
+                  ⚠ <strong>重名冲突提醒：</strong>有 {ambiguousLeft} 行因系统内存在同名队员未自动匹配，请在下方下拉框直接选择对应队员，或先入库后在对应比赛的「参赛名单」中手动对应。
+                </div>
+              )}
               {preview.warnings.map((w, idx) => (
                 <div key={idx} className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-800">
                   ⚠ {w}
                 </div>
               ))}
-              {preview.rows.some(nameMismatch) && (
+              {preview.rows.some((r) => {
+                const sid = previewBindings[r.row_key]
+                const u = sid ? userBySid.get(sid) : null
+                return nameMismatch(r, u?.display_name)
+              }) && (
                 <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                  原表姓名与系统姓名有出入，请核对黄色行。成绩将记入学号对应的账号。
+                  原表姓名与绑定队员姓名有出入，请核对黄色行。成绩将记入所对应队员账号。
                 </p>
               )}
 
-              <div className="max-h-96 overflow-y-auto rounded-2xl border border-black/[0.08]">
-                <table className="min-w-full divide-y divide-black/[0.06] text-base">
-                  <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
+              <div className="max-h-[440px] overflow-y-auto rounded-2xl border border-black/[0.08]">
+                <table className="min-w-full divide-y divide-black/[0.06] text-sm">
+                  <thead className="sticky top-0 bg-[#FAFAFC] text-xs font-semibold text-[#6E6E73]">
                     <tr>
-                      <th className="px-4 py-3 text-center">名次/档位</th>
-                      <th className="px-4 py-3 text-left">学号</th>
-                      <th className="px-4 py-3 text-left">原表姓名</th>
-                      <th className="px-4 py-3 text-left">系统匹配状态</th>
+                      <th className="px-3.5 py-3 text-center">名次</th>
+                      <th className="px-3.5 py-3 text-left">原表学号 / 姓名</th>
+                      <th className="px-3.5 py-3 text-left">系统匹配 / 手动对应队员</th>
                       {preview.canonical.scoring_mode === 'award' ? (
-                        <th className="px-4 py-3 text-center">奖项</th>
+                        <th className="px-3.5 py-3 text-center">奖项</th>
                       ) : preview.canonical.scoring_mode === 'ioi' ? (
                         <>
-                          <th className="px-4 py-3 text-right">总分</th>
-                          <th className="px-4 py-3 text-right">耗时</th>
+                          <th className="px-3.5 py-3 text-right">总分</th>
+                          <th className="px-3.5 py-3 text-right">耗时</th>
                         </>
                       ) : (
                         <>
-                          <th className="px-4 py-3 text-right">过题</th>
-                          <th className="px-4 py-3 text-right">罚时</th>
+                          <th className="px-3.5 py-3 text-right">过题</th>
+                          <th className="px-3.5 py-3 text-right">罚时</th>
                         </>
                       )}
-                      <th className="px-4 py-3 text-center">计分</th>
+                      <th className="px-3.5 py-3 text-center">计分</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.05]">
-                    {preview.rows.map((r) => (
-                      <tr key={r.student_id} className={!r.matched_user ? 'bg-rose-50' : nameMismatch(r) ? 'bg-amber-50' : ''}>
-                        <td className="px-4 py-3 text-center font-mono">{r.rank}</td>
-                        <td className="px-4 py-3 font-mono">{r.student_id}</td>
-                        <td className="px-4 py-3">{r.raw_name || '-'}</td>
-                        <td className="px-4 py-3">
-                          {nameMismatch(r) ? (
-                            <span className="font-medium text-amber-800">请核对 · {r.matched_display_name}</span>
-                          ) : r.matched_user ? (
-                            <span className="font-medium text-emerald-700">✓ {r.matched_display_name}</span>
-                          ) : !studentIdPattern.test(r.student_id) ? (
-                            <span className="font-semibold text-rose-600">学号须为 10 位数字</span>
-                          ) : (
-                            <span className="font-semibold text-rose-600">✗ 未建号（请先创建该学号）</span>
-                          )}
+                    {preview.rows.map((r) => {
+                      const boundSid = previewBindings[r.row_key] ?? ''
+                      const boundUser = boundSid ? userBySid.get(boundSid) : undefined
+                      const isInactive = boundUser ? !boundUser.is_active : Boolean(boundSid && r.user_is_active === false)
+                      const isAmbiguous = r.match_status === 'ambiguous_name' && !boundSid
+                      const mismatch = boundSid ? nameMismatch(r, boundUser?.display_name) : false
+                      const candIds = new Set((r.candidates ?? []).map((c) => c.student_id))
+
+                      return (
+                      <tr
+                        key={r.row_key}
+                        className={
+                          isAmbiguous
+                            ? 'bg-violet-50/60'
+                            : isInactive
+                              ? 'bg-amber-50/70'
+                              : !boundSid
+                                ? 'bg-slate-50/80 text-[#6E6E73]'
+                                : mismatch
+                                  ? 'bg-amber-50/50'
+                                  : ''
+                        }
+                      >
+                        <td className="px-3.5 py-2.5 text-center font-mono">{r.rank}</td>
+                        <td className="px-3.5 py-2.5">
+                          <div className="font-medium text-[#1D1D1F]">{r.raw_name || '-'}</div>
+                          <div className="font-mono text-xs text-[#86868B]">
+                            {r.student_id || '（无学号）'}
+                          </div>
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isAmbiguous ? (
+                                <span className="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-800">
+                                  重名待选（{r.candidates?.length ?? 0} 位同名）
+                                </span>
+                              ) : boundSid ? (
+                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                                  {r.match_status === 'matched_name' && boundSid === r.matched_student_id
+                                    ? '按姓名自动匹配'
+                                    : r.match_status === 'matched_id' && boundSid === r.matched_student_id
+                                      ? '按学号匹配'
+                                      : '手动指定'}
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-xs font-medium text-slate-600">
+                                  暂未绑定（保留原表）
+                                </span>
+                              )}
+                              {isInactive && (
+                                <span className="rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-white">
+                                  不活跃队员
+                                </span>
+                              )}
+                            </div>
+                            <select
+                              aria-label={`对应队员 ${r.raw_name || r.student_id || r.row_key}`}
+                              value={boundSid}
+                              onChange={(e) => {
+                                const val = e.target.value || null
+                                setPreviewBindings((prev) => ({ ...prev, [r.row_key]: val }))
+                              }}
+                              className="h-9 max-w-[290px] rounded-xl border border-black/12 bg-white px-2.5 text-xs text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
+                            >
+                              <option value="">暂不绑定（保留原表，日后可补录）</option>
+                              {(r.candidates?.length ?? 0) > 0 && (
+                                <optgroup label="同名候选队员">
+                                  {(r.candidates ?? []).map((c) => {
+                                    const takenBy = usedSidsByKey.get(c.student_id)
+                                    const taken = Boolean(takenBy && takenBy !== r.row_key)
+                                    return (
+                                      <option key={c.student_id} value={c.student_id} disabled={taken}>
+                                        {c.display_name} · {c.student_id}
+                                        {c.grade ? ` · ${c.grade}` : ''}
+                                        {!c.is_active ? ' [不活跃]' : ''}
+                                        {taken ? ' (已选)' : ''}
+                                      </option>
+                                    )
+                                  })}
+                                </optgroup>
+                              )}
+                              <optgroup label={(r.candidates?.length ?? 0) > 0 ? '其他全部队员' : '选择系统队员'}>
+                                {users
+                                  .filter((u) => !candIds.has(u.student_id))
+                                  .map((u) => {
+                                    const takenBy = usedSidsByKey.get(u.student_id)
+                                    const taken = Boolean(takenBy && takenBy !== r.row_key)
+                                    return (
+                                      <option key={u.student_id} value={u.student_id} disabled={taken}>
+                                        {u.display_name} · {u.student_id}
+                                        {u.grade ? ` · ${u.grade}` : ''}
+                                        {!u.is_active ? ' [不活跃]' : ''}
+                                        {taken ? ' (已选)' : ''}
+                                      </option>
+                                    )
+                                  })}
+                              </optgroup>
+                            </select>
+                          </div>
                         </td>
                         {preview.canonical.scoring_mode === 'award' ? (
-                          <td className="px-4 py-3 text-center font-semibold">{r.award || '-'}</td>
+                          <td className="px-3.5 py-2.5 text-center font-semibold">{r.award || '-'}</td>
                         ) : preview.canonical.scoring_mode === 'ioi' ? (
                           <>
-                            <td className="px-4 py-3 text-right font-mono">{r.score ?? r.solved}</td>
-                            <td className="px-4 py-3 text-right font-mono">{r.penalty}</td>
+                            <td className="px-3.5 py-2.5 text-right font-mono">{r.score ?? r.solved}</td>
+                            <td className="px-3.5 py-2.5 text-right font-mono">{r.penalty}</td>
                           </>
                         ) : (
                           <>
-                            <td className="px-4 py-3 text-right font-mono">{r.solved}</td>
-                            <td className="px-4 py-3 text-right font-mono">{r.penalty}</td>
+                            <td className="px-3.5 py-2.5 text-right font-mono">{r.solved}</td>
+                            <td className="px-3.5 py-2.5 text-right font-mono">{r.penalty}</td>
                           </>
                         )}
-                        <td className="px-4 py-3 text-center">{r.is_rated ? '是' : '否'}</td>
+                        <td className="px-3.5 py-2.5 text-center">{r.is_rated ? '是' : '否'}</td>
                       </tr>
-                    ))}
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
             </div>
-          )}
+            )
+          })()}
 
           <AdminContestList
             seasons={seasons}
+            users={users}
             busy={busy}
+            refreshKey={contestListRefreshKey}
             onDelete={handleDeleteContest}
             onReplayQueued={() => void loadSeasons()}
           />
