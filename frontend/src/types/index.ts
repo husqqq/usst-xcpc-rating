@@ -524,6 +524,7 @@ export interface AdminSeasonBackfillResponse {
 
 export type OnlinePlatform = 'codeforces' | 'atcoder' | 'nowcoder'
 export type OnlineContestPhase = 'BEFORE' | 'CODING' | 'FINISHED'
+export type OnlineParticipationType = 'official' | 'virtual' | 'upsolve'
 
 export interface OnlineContestProblem {
   index: string
@@ -563,6 +564,7 @@ export interface OnlineContestDetail extends OnlineContestSummary {
 }
 
 export interface OnlineContestResultRow {
+  participation_type?: OnlineParticipationType
   team_rank: number | null
   global_rank: number | null
   student_id: string

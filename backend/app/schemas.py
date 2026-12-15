@@ -844,6 +844,7 @@ class OnlineMember(BaseModel):
 
 
 class OnlineContestResultRow(OnlineMember):
+    participation_type: Literal["official", "virtual", "upsolve"] = "official"
     team_rank: int | None
     global_rank: int | None
     is_active: bool

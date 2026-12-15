@@ -8,8 +8,9 @@ import httpx
 import pytest
 
 from app.database import SessionLocal
-from app.models import ExternalContest, ExternalRating, User, utcnow
+from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
 from app.platforms import online_contests_service as service
+from app.platforms.online_standings import FETCH_STANDINGS, rank_results
 from app.platforms.nowcoder import NowCoderAdapter
 from app.season_snapshot_service import freeze_season_leaderboard
 
@@ -160,6 +161,7 @@ def test_cf_refresh_ties_dedup_and_cooldown(client, members, monkeypatch):
     best = detail["results"][0]
     assert (best["handle"], best["rating_delta"], best["solved_count"]) == ("alt", 10, 1)
     assert best["problems"]["A"]["time_seconds"] == 128
+    assert all(r["problems"]["A"]["first_blood"] for r in detail["results"])
     assert best["problems"]["B"]["status"] == "upsolved"
     assert detail["results"][1]["problems"]["B"]["status"] == "wa"
     assert best["problems"]["C"]["status"] == "none"
@@ -276,9 +278,6 @@ def test_homepage_offline_priority_and_crud(client, members):
 
 
 def test_ranks_without_global_places_use_score_then_penalty():
-    from app.models import ExternalContestResult
-    from app.platforms.online_standings import rank_results
-
     rows = [
         ExternalContestResult(user_id=uid, solved_count=solved, points=points, penalty_seconds=penalty)
         for uid, solved, points, penalty in [
@@ -385,3 +384,159 @@ def test_admin_can_limit_upcoming_online_contests_by_days(client, members):
     assert [c["external_id"] for c in client.get("/api/upcoming-contests").json()] == [
         "coding-now", "soon-2d", "far-15d",
     ]
+
+
+def test_cf_post_contest_replay_counts_and_legacy_flags(client, members, monkeypatch):
+    admin, _ = members
+    start = utcnow() - timedelta(days=1)
+    end = int(start.timestamp()) + 7200
+    with SessionLocal() as db:
+        db.add(_contest("codeforces", "321", start))
+        for i, handle in enumerate(["live", "vp", "practice", "limited", "cached"], 1):
+            user = db.query(User).filter_by(student_id=f"202601000{min(i, 4)}").one()
+            cache = {"321A": [end - 1], "321D": {"first_ac": end}} if handle == "cached" else {}
+            db.add(ExternalRating(user_id=user.id, platform="codeforces", handle=handle,
+                                  stats_json={"solved_problems": cache}))
+        db.commit()
+
+    calls = []
+
+    def sub(index, elapsed, verdict="OK", session=1):
+        return dict(problem={"index": index}, relativeTimeSeconds=elapsed, verdict=verdict,
+                    author=dict(participantType="VIRTUAL" if session else "PRACTICE", startTimeSeconds=session))
+
+    def handler(request):
+        if request.url.path.endswith("contest.standings"):
+            assert dict(request.url.params) == {"contestId": "321"}
+            return httpx.Response(200, json={"result": {
+                "problems": [dict(index=i, name=i, points=100) for i in "ABCD"],
+                "rows": [dict(party={"members": [{"handle": "LIVE"}]}, rank=7,
+                              problemResults=[dict(points=100, bestSubmissionTimeSeconds=500)])],
+            }})
+        if request.url.path.endswith("ratingChanges"):
+            return httpx.Response(200, json={"result": []})
+        assert request.url.path.endswith("contest.status")
+        handle = request.url.params["handle"]
+        calls.append(handle)
+        if handle == "limited":
+            return httpx.Response(429)
+        if handle == "practice":
+            return httpx.Response(200, json={"result": [sub("B", 0, session=None)]})
+        assert handle == "vp"
+        return httpx.Response(200, json={"result": [
+            sub("D", 1, session=2), sub("C", 0, session=None), sub("C", 40, "WRONG_ANSWER"),
+            sub("B", 201), sub("A", 150, "WRONG_ANSWER"), sub("A", 127),
+            sub("A", 60, "WRONG_ANSWER"), sub("A", 1, "COMPILATION_ERROR"),
+        ]})
+
+    _mock(monkeypatch, handler)
+    url = "/api/online-contests/codeforces/321"
+    response = client.post(url + "/refresh", headers=admin)
+    assert response.is_success, response.text
+    assert calls == ["vp", "practice", "limited"]
+    detail = response.json()
+    assert detail["contest"]["participants_count"] == client.get("/api/online-contests").json()[0]["participants_count"] == 1
+    rows = detail["results"]
+    assert [r["participation_type"] for r in rows] == ["virtual", "official", "upsolve", "upsolve"]
+    vp, live, practice, cached = rows
+    assert live["team_rank"] == 1 and live["global_rank"] == 7
+    assert all(r["global_rank"] is None and r["team_rank"] is None for r in (vp, practice, cached))
+    assert live["problems"]["A"]["first_blood"]
+    assert not vp["problems"]["A"]["first_blood"]
+    assert (vp["solved_count"], vp["points"], vp["penalty_seconds"]) == (2, 200, 1500)
+    assert vp["problems"]["A"] == dict(status="ac", time_seconds=127, points=100, wrong_count=1, first_blood=False)
+    for row, indices in [(vp, "CD"), (practice, "B"), (cached, "D")]:
+        for index in indices:
+            assert row["problems"][index] == dict(status="upsolved", time_seconds=None, points=None,
+                                                   wrong_count=0, first_blood=False)
+    assert cached["handle"] == "cached" and cached["problems"]["A"]["status"] == "none"
+    assert practice["points"] is cached["points"] is None
+    with SessionLocal() as db:
+        for result in db.query(ExternalContestResult):
+            cells = result.problems_json
+            result.problems_json = {**cells, "A": {**cells["A"], "first_blood": result.handle != "live"}}
+        db.commit()
+    assert client.get(url).json()["results"] == rows
+    with SessionLocal() as db:
+        assert not db.query(ExternalContestResult).filter_by(handle="live").one().problems_json["A"]["first_blood"]
+
+
+def test_atcoder_sliding_window_and_scattered_solves():
+    contest = _contest("atcoder", "abc2", utcnow() - timedelta(days=1))
+    epoch = int(contest.start_time.timestamp())
+    attempts = {
+        "fast": [("A", 0, "AC")], "slow": [("A", 20, "AC")],
+        "vp": [("C", 7200, "AC"), ("A", 15000, "WA"), ("A", 15001, "CE"), ("A", 15004, "AC"),
+               ("D", 15500, "WA"), ("B", 22200, "AC"), ("C", 30000, "AC")],
+        "single": [("A", 7400, "AC"), ("A", 7500, "AC")],
+        "scattered": [("A", 7200, "AC"), ("B", 14401, "AC")],
+    }
+
+    def handler(request):
+        if request.url.path.endswith("contest-problem.json"):
+            return httpx.Response(200, json=[dict(contest_id="abc2", problem_id=i, points=100) for i in "ABCD"])
+        if request.url.path.endswith("submissions"):
+            return httpx.Response(200, json=[
+                dict(contest_id="abc2", problem_id=i, epoch_second=epoch + offset, result=v)
+                for i, offset, v in reversed(attempts[request.url.params["user"]])
+            ])
+        return httpx.Response(404)
+
+    accounts = [ExternalRating(user_id=i, handle=h) for i, h in enumerate(attempts)]
+    accounts[2].synced_at = contest.start_time + timedelta(seconds=7300)
+    accounts[2].stats_json = {"daily_sub": {}}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _, rows = FETCH_STANDINGS["atcoder"](http, contest, accounts)
+    vp, fast, slow, scattered, single = rank_results(rows, platform="atcoder")
+    assert (vp.team_rank, fast.team_rank, slow.team_rank) == (None, 1, 2)
+    assert fast.problems_json["A"]["first_blood"] and not slow.problems_json["A"]["first_blood"]
+    assert (vp.participation_type, vp.solved_count, vp.points, vp.penalty_seconds) == ("virtual", 2, 200, 0)
+    assert [vp.problems_json[i]["status"] for i in "ABCD"] == ["ac", "ac", "upsolved", "wa"]
+    assert vp.problems_json["A"]["wrong_count"] == 1
+    assert all(c["time_seconds"] is None and not c["first_blood"] for c in vp.problems_json.values())
+    assert [scattered.handle, single.handle] == ["scattered", "single"]
+    for row in (scattered, single):
+        assert (row.participation_type, row.solved_count, row.points) == ("upsolve", 0, None)
+        assert row.problems_json["A"]["status"] == "upsolved"
+
+
+def test_nowcoder_team_first_blood_and_nonparticipant():
+    contest = _contest("nowcoder", "42", utcnow() - timedelta(days=1))
+    accounts = [ExternalRating(user_id=i, handle=str(i), stats_json={"nickname": str(i)}) for i in range(1, 5)]
+
+    def handler(request):
+        name = request.url.params.get("searchUserName")
+        if not name:
+            return httpx.Response(200, json={"data": {"problemData": [dict(name="A", problemId=1)]}})
+        uid = int(name)
+        if request.url.path.endswith("status-list"):
+            return httpx.Response(200, json={"data": [
+                dict(uid=4, index="A", accepted=True, submitTime=int(utcnow().timestamp()) * 1000),
+            ]})
+        scores = [dict(accepted=True, reachTime=20000 if uid == 1 else 10000, firstBlood=uid == 1)]
+        rows = [dict(uid=uid, acceptedCount=1, ranking=uid, scoreList=scores)] if uid < 4 else []
+        return httpx.Response(200, json={"data": {"rankData": rows}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _, rows = FETCH_STANDINGS["nowcoder"](http, contest, accounts)
+    assert not rows[0].problems_json["A"]["first_blood"]
+    rows = rank_results(rows)
+    assert [r.problems_json["A"]["first_blood"] for r in rows] == [False, True, True, False]
+    assert rows[-1].participation_type == "upsolve" and rows[-1].problems_json["A"]["status"] == "upsolved"
+
+
+def test_account_priority_and_invalid_first_blood_times():
+    def row(uid, kind, handle, count, elapsed=None):
+        cells = {str(i): dict(status="upsolved", first_blood=True) for i in range(count)}
+        cells["A"] = dict(status="ac", time_seconds=elapsed, first_blood=True)
+        return ExternalContestResult(user_id=uid, participation_type=kind, handle=handle, problems_json=cells,
+                                     solved_count=count if kind != "upsolve" else 0, penalty_seconds=0, global_rank=1)
+
+    results = rank_results([
+        row(1, "virtual", "a", 5, 0), row(1, None, "b", 1, -1), row(2, "upsolve", "c", 5),
+        row(2, "virtual", "d", 1), row(2, "virtual", "e", 2), row(3, "upsolve", "f", 1),
+        row(3, "upsolve", "g", 2), row(4, "official", "h", 1), row(5, "virtual", "i", 3),
+    ])
+    assert [r.handle for r in results] == ["i", "e", "b", "h", "g"]
+    assert [r.team_rank for r in results] == [None, None, 1, 1, None]
+    assert all(not c["first_blood"] for r in results for c in r.problems_json.values())

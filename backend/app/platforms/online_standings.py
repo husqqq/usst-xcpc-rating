@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
+
 import httpx
 
 from app.models import ExternalContestResult, utcnow
-from app.platforms.atcoder import ATCODER_MAX_PAGES, ATCODER_PAGE_SIZE, CN_TZ
+from app.platforms.atcoder import ATCODER_MAX_PAGES, ATCODER_PAGE_SIZE
 from app.platforms.nowcoder import BASE, profile_nickname
 
 KENKOOOO = "https://kenkoooo.com/atcoder"
@@ -37,8 +39,33 @@ def _history(account, cid):
     return {}
 
 
-def _cell(status="none", elapsed=None, wrong=0, points=None, first=False):
-    return dict(status=status, time_seconds=elapsed, wrong_count=wrong, points=points, first_blood=first)
+def _cell(status="none", elapsed=None, wrong=0, points=None):
+    return dict(status=status, time_seconds=elapsed, wrong_count=wrong, points=points, first_blood=False)
+
+
+def apply_team_first_blood(rows):
+    """Normalize stored JSON cells during sync or independent response cells during reads."""
+    fastest = {}
+    candidates = []
+    for row in rows:
+        official = (row.participation_type or "official") == "official"
+        cells = row.problems_json if isinstance(row, ExternalContestResult) else row.problems
+        for index, cell in (cells or {}).items():
+            if isinstance(cell, dict):
+                cell["first_blood"] = False
+                status, elapsed = cell.get("status"), cell.get("time_seconds")
+            else:
+                cell.first_blood = False
+                status, elapsed = cell.status, cell.time_seconds
+            if official and status == "ac" and elapsed is not None and elapsed >= 0:
+                fastest[index] = min(fastest.get(index, elapsed), elapsed)
+                candidates.append((index, elapsed, cell))
+    for index, elapsed, cell in candidates:
+        if elapsed == fastest[index]:
+            if isinstance(cell, dict):
+                cell["first_blood"] = True
+            else:
+                cell.first_blood = True
 
 
 def _rank_key(row):
@@ -47,39 +74,196 @@ def _rank_key(row):
     return (1, -row.solved_count, -(row.points or 0), row.penalty_seconds)
 
 
-def rank_results(rows: list[ExternalContestResult]) -> list[ExternalContestResult]:
-    """Choose the best account before assigning shared competition ranks."""
+def _upsolved_count(row) -> int:
+    cells = row.problems_json if isinstance(row, ExternalContestResult) else row.problems
+    total = 0
+    for cell in (cells or {}).values():
+        status = cell.get("status") if isinstance(cell, dict) else cell.status
+        if status == "upsolved":
+            total += 1
+    return total
+
+
+def _virtual_beats_official(virtual, official, *, platform: str | None = None) -> bool:
+    v_solved = virtual.solved_count or 0
+    o_solved = official.solved_count or 0
+    v_pts = virtual.points or 0
+    o_pts = official.points or 0
+    if platform == "atcoder":
+        if v_pts != o_pts:
+            return v_pts > o_pts
+        if v_solved != o_solved:
+            return v_solved > o_solved
+    else:
+        if v_solved != o_solved:
+            return v_solved > o_solved
+        if v_pts != o_pts:
+            return v_pts > o_pts
+    # On exact score tie, only let VP rank ahead when it has a real, strictly smaller penalty.
+    v_pen = virtual.penalty_seconds or 0
+    o_pen = official.penalty_seconds or 0
+    return v_pen > 0 and o_pen > 0 and v_pen < o_pen
+
+
+def order_contest_results(rows: list, *, platform: str | None = None) -> list:
+    """Interleave virtual rows by score while preserving official rank order; keep upsolves last."""
+    officials = [r for r in rows if (r.participation_type or "official") == "official"]
+    virtuals = [r for r in rows if r.participation_type == "virtual"]
+    upsolves = [r for r in rows if r.participation_type == "upsolve"]
+
+    virtuals.sort(key=lambda r: (
+        -(r.points or 0) if platform == "atcoder" else -(r.solved_count or 0),
+        -(r.solved_count or 0) if platform == "atcoder" else -(r.points or 0),
+        r.penalty_seconds or 0,
+        r.handle,
+    ))
+    upsolves.sort(key=lambda r: (-_upsolved_count(r), getattr(r, "student_id", None) or r.handle))
+
+    merged = []
+    i = j = 0
+    while i < len(officials) and j < len(virtuals):
+        if _virtual_beats_official(virtuals[j], officials[i], platform=platform):
+            merged.append(virtuals[j])
+            j += 1
+        else:
+            merged.append(officials[i])
+            i += 1
+    merged.extend(officials[i:])
+    merged.extend(virtuals[j:])
+    merged.extend(upsolves)
+    return merged
+
+
+def _result_key(row):
+    if row.participation_type == "upsolve":
+        return (2, -_upsolved_count(row), row.handle)
+    score = (-row.solved_count, -(row.points or 0), row.penalty_seconds)
+    if row.participation_type == "virtual":
+        return (1, score, row.handle)
+    return (0, _rank_key(row), score)
+
+
+def rank_results(rows: list[ExternalContestResult], *, platform: str | None = None) -> list[ExternalContestResult]:
+    """Choose the best account before assigning shared official ranks and interleaving VP rows."""
     best = {}
-    for row in sorted(rows, key=lambda r: (_rank_key(r), -r.solved_count, -(r.points or 0), r.penalty_seconds)):
+    for row in rows:
+        row.participation_type = row.participation_type or "official"
+        if row.participation_type != "official":
+            row.team_rank = row.global_rank = None
+    for row in sorted(rows, key=_result_key):
         best.setdefault(row.user_id, row)
-    results = list(best.values())
+    deduped = list(best.values())
     previous = None
     rank = 0
-    for position, row in enumerate(results, 1):
+    for position, row in enumerate(deduped, 1):
+        if row.participation_type != "official":
+            break
         key = _rank_key(row)
         if key != previous:
             rank = position
         row.team_rank = rank
         previous = key
+    results = order_contest_results(deduped, platform=platform)
+    apply_team_first_blood(results)
     return results
 
 
-def _cf_cells(account, problems, row, end):
+def _cf_upsolved_indices(account, problems, end):
     solved = (account.stats_json or {}).get("solved_problems") or {}
+    indices = set()
+    for problem in problems:
+        meta = solved.get(problem["problem_id"])
+        first = meta.get("first_ac") if isinstance(meta, dict) else None
+        if isinstance(meta, list) and meta:
+            first = meta[0]
+        if first is not None and first >= end:
+            indices.add(problem["index"])
+    return indices
+
+
+def _cf_cells(account, problems, row, end):
+    upsolved = _cf_upsolved_indices(account, problems, end)
     cells = {}
     attempts = row.get("problemResults") or []
     for i, problem in enumerate(problems):
         data = attempts[i] if i < len(attempts) else {}
         points, wrong = data.get("points") or 0, data.get("rejectedAttemptCount") or 0
         status = "ac" if points > 0 else "wa" if wrong else "none"
-        meta = solved.get(problem["problem_id"])
-        first = meta.get("first_ac") if isinstance(meta, dict) else None
-        if isinstance(meta, list) and meta:
-            first = meta[0]
-        if status != "ac" and first and first >= end:
+        if status != "ac" and problem["index"] in upsolved:
             status = "upsolved"
         cells[problem["index"]] = _cell(status, data.get("bestSubmissionTimeSeconds"), wrong, points)
     return cells
+
+
+def _unranked_result(contest, account, cells, *, virtual=False, points=None, penalty=0, display=None):
+    return ExternalContestResult(
+        contest_id=contest.id, user_id=account.user_id, handle=account.handle, handle_display=display,
+        participation_type="virtual" if virtual else "upsolve", global_rank=None, team_rank=None,
+        solved_count=sum(c["status"] == "ac" for c in cells.values()), points=points,
+        penalty_seconds=penalty, problems_json=cells,
+    )
+
+
+def _record_attempt(cell, accepted, elapsed, points):
+    if cell["status"] == "ac":
+        return
+    if accepted:
+        cell.update(status="ac", time_seconds=elapsed, points=points)
+    else:
+        cell["status"] = "wa"
+        cell["wrong_count"] += 1
+
+
+def _mark_upsolves(cells, solved):
+    for index in solved:
+        if index in cells and cells[index]["status"] != "ac":
+            cells[index] = _cell("upsolved")
+
+
+def _cf_session(start, submissions, by_index):
+    cells = {index: _cell() for index in by_index}
+    for sub in sorted(submissions, key=lambda s: (
+        s.get("relativeTimeSeconds") or 0, s.get("creationTimeSeconds") or 0, s.get("id") or 0,
+    )):
+        index = sub["problem"]["index"]
+        verdict = sub.get("verdict")
+        if verdict in ("COMPILATION_ERROR", "TESTING", "SKIPPED"):
+            continue
+        elapsed = sub.get("relativeTimeSeconds")
+        if elapsed is not None and elapsed < 0:
+            elapsed = None
+        _record_attempt(cells[index], verdict == "OK", elapsed, by_index[index]["points"])
+    ac = [c for c in cells.values() if c["status"] == "ac"]
+    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + 1200 * c["wrong_count"] for c in ac)
+    return (-len(ac), penalty, start), cells
+
+
+def _cf_post_contest(contest, account, problems, end, submissions):
+    by_index = {p["index"]: p for p in problems}
+    solved = _cf_upsolved_indices(account, problems, end)
+    sessions = defaultdict(list)
+    for sub in submissions:
+        index = sub["problem"]["index"]
+        if index not in by_index:
+            continue
+        if sub.get("verdict") == "OK":
+            solved.add(index)
+        author = sub.get("author") or {}
+        if author.get("participantType") == "VIRTUAL":
+            sessions[author.get("startTimeSeconds") or 0].append(sub)
+    if sessions:
+        (_, penalty, _), cells = min(
+            _cf_session(start, subs, by_index) for start, subs in sessions.items()
+        )
+        _mark_upsolves(cells, solved)
+        points = None
+        if any(p["points"] is not None for p in problems):
+            points = sum(c["points"] or 0 for c in cells.values() if c["status"] == "ac")
+        return _unranked_result(contest, account, cells, virtual=True, points=points, penalty=penalty)
+    if solved:
+        cells = {index: _cell() for index in by_index}
+        _mark_upsolves(cells, solved)
+        return _unranked_result(contest, account, cells)
 
 
 def _codeforces(client, contest, accounts):
@@ -96,22 +280,42 @@ def _codeforces(client, contest, accounts):
     handles = {a.handle.lower(): a for a in accounts}
     end = int(contest.start_time.timestamp()) + contest.duration_seconds
     results = []
+    official_handles = set()
     for row in standings["rows"]:
         for member in row["party"]["members"]:
             key = member.get("handle", "").lower()
             if key not in handles:
                 continue
+            official_handles.add(key)
             account = handles[key]
             cells = _cf_cells(account, problems, row, end)
             rating = ratings.get(key, {})
             cached = _history(account, cid)
             results.append(ExternalContestResult(
                 contest_id=contest.id, user_id=account.user_id, handle=account.handle,
-                global_rank=row.get("rank"), points=row.get("points"), penalty_seconds=(row.get("penalty") or 0) * 60,
+                participation_type="official", global_rank=row.get("rank"),
+                points=row.get("points"), penalty_seconds=(row.get("penalty") or 0) * 60,
                 solved_count=sum(c["status"] == "ac" for c in cells.values()), problems_json=cells,
                 **_rating_fields(rating.get("oldRating", cached.get("old_rating")),
                                  rating.get("newRating", cached.get("new_rating"))),
             ))
+    if end <= utcnow().timestamp():
+        throttled = False
+        for account in accounts:
+            if account.handle.lower() in official_handles:
+                continue
+            submissions = []
+            if not throttled:
+                try:
+                    data = _get(client, f"{CF_API}/contest.status", contestId=cid, handle=account.handle)
+                    submissions = data.get("result") or []
+                except httpx.HTTPStatusError as exc:
+                    throttled = exc.response.status_code == 429
+                except (httpx.RequestError, ValueError):
+                    pass  # Cached solves remain usable when status is unavailable.
+            result = _cf_post_contest(contest, account, problems, end, submissions)
+            if result:
+                results.append(result)
     return problems, results
 
 
@@ -156,6 +360,35 @@ def _submissions(client, handle, cid, start):
     return sorted(submissions, key=lambda row: row["epoch_second"])
 
 
+def _atcoder_window(submissions, duration):
+    """Find the earliest inclusive window with the most distinct accepted tasks."""
+    counts = Counter()
+    right = best = 0
+    window = None
+    for left, sub in enumerate(submissions):
+        end = sub["epoch_second"] + duration
+        while right < len(submissions) and submissions[right]["epoch_second"] <= end:
+            candidate = submissions[right]
+            if candidate["result"] == "AC":
+                counts[candidate["problem_id"]] += 1
+            right += 1
+        if len(counts) > best:
+            best = len(counts)
+            window = slice(left, right)
+        if sub["result"] == "AC":
+            pid = sub["problem_id"]
+            counts[pid] -= 1
+            if not counts[pid]:
+                del counts[pid]
+    return window if best >= 2 else None
+
+
+def _atcoder_attempt(sub, problem, cells, elapsed):
+    if sub["result"] not in ("CE", "WJ", "WR"):
+        _record_attempt(cells[problem["index"]], sub["result"] == "AC", elapsed,
+                        sub.get("point", problem["points"]))
+
+
 def _atcoder(client, contest, accounts):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
@@ -165,44 +398,42 @@ def _atcoder(client, contest, accounts):
     if not isinstance(data, list):
         data = []
     ratings = {r["UserScreenName"].lower(): r for r in data if r.get("UserScreenName")}
-    start_day = contest.start_time.astimezone(CN_TZ).date().isoformat()
+    end = start + contest.duration_seconds
     results = []
     for account in accounts:
         rating = ratings.get(account.handle.lower(), {})
         cached = _history(account, cid)
-        stats = account.stats_json or {}
-        if not (rating or cached) and account.synced_at and "daily_sub" in stats:
-            # An older cache cannot rule out a new contest appearance.
-            complete = account.synced_at.timestamp() >= start + contest.duration_seconds
-            if complete and max(stats["daily_sub"], default="") < start_day:
-                continue
+        # Even an account synced after the contest may have started a VP since that sync.
         cells = {p["index"]: _cell() for p in problems}
-        participated = bool(rating or cached)
-        for sub in _submissions(client, account.handle, cid, start):
-            elapsed = sub["epoch_second"] - start
-            problem = by_pid.get(sub["problem_id"])
-            if not problem:
-                continue
-            cell = cells[problem["index"]]
-            if cell["status"] in ("ac", "upsolved"):
-                continue
-            if elapsed >= contest.duration_seconds:
-                if sub["result"] == "AC":
-                    cell.update(status="upsolved", time_seconds=elapsed)
-                continue
-            participated = True
-            if sub["result"] == "AC":
-                cell.update(status="ac", time_seconds=elapsed, points=sub.get("point", problem["points"]))
-            elif sub["result"] not in ("CE", "WJ", "WR"):
-                cell["status"] = "wa"
-                cell["wrong_count"] += 1
+        submissions = [sub for sub in _submissions(client, account.handle, cid, start)
+                       if sub["problem_id"] in by_pid]
+        participated = bool(rating or cached or (submissions and submissions[0]["epoch_second"] < end))
         if not participated:
+            solved = {by_pid[sub["problem_id"]]["index"] for sub in submissions if sub["result"] == "AC"}
+            if not solved:
+                continue
+            window = _atcoder_window(submissions, contest.duration_seconds)
+            points = None
+            if window:
+                for sub in submissions[window]:
+                    _atcoder_attempt(sub, by_pid[sub["problem_id"]], cells, None)
+                points = sum(c["points"] or 0 for c in cells.values() if c["status"] == "ac")
+            _mark_upsolves(cells, solved)
+            results.append(_unranked_result(contest, account, cells, virtual=bool(window), points=points))
             continue
+        for sub in submissions:
+            elapsed = sub["epoch_second"] - start
+            problem = by_pid[sub["problem_id"]]
+            cell = cells[problem["index"]]
+            if elapsed < contest.duration_seconds:
+                _atcoder_attempt(sub, problem, cells, elapsed)
+            elif sub["result"] == "AC" and cell["status"] not in ("ac", "upsolved"):
+                cell.update(status="upsolved", time_seconds=elapsed)
         ac = [c for c in cells.values() if c["status"] == "ac"]
         penalty = max((c["time_seconds"] for c in ac), default=0) + 300 * sum(c["wrong_count"] for c in ac)
         results.append(ExternalContestResult(
             contest_id=contest.id, user_id=account.user_id, handle=account.handle, problems_json=cells,
-            global_rank=rating.get("Place", cached.get("rank")), solved_count=len(ac),
+            participation_type="official", global_rank=rating.get("Place", cached.get("rank")), solved_count=len(ac),
             points=sum(c["points"] or 0 for c in ac), penalty_seconds=penalty,
             **_rating_fields(rating.get("OldRating", cached.get("old_rating")),
                              rating.get("NewRating", cached.get("new_rating")),
@@ -223,7 +454,7 @@ def _nowcoder_cells(problems, scores):
         status = "ac" if accepted else "wa" if wrong else "none"
         reach = score.get("reachTime")
         elapsed = int(reach) // 1000 if reach is not None and reach >= 0 else None
-        cells[problem["index"]] = _cell(status, elapsed, wrong, score.get("score"), bool(score.get("firstBlood")))
+        cells[problem["index"]] = _cell(status, elapsed, wrong, score.get("score"))
     return cells
 
 
@@ -269,15 +500,18 @@ def _nowcoder(client, contest, accounts):
                 continue
         matches = _get(client, url, **params, searchUserName=nickname)["data"]["rankData"]
         row = next((r for r in matches if str(r.get("uid")) == uid), None)
-        if not row:
-            continue
-        cells = _nowcoder_cells(problems, row["scoreList"])
+        cells = _nowcoder_cells(problems, row["scoreList"] if row else [])
         if end <= utcnow().timestamp():
             _upsolves(client, cid, uid, nickname, end, problems, cells)
+        if not row:
+            if any(c["status"] == "upsolved" for c in cells.values()):
+                results.append(_unranked_result(contest, account, cells, display=nickname[:128]))
+            continue
         rating = _history(account, cid)
         results.append(ExternalContestResult(
             contest_id=contest.id, user_id=account.user_id, handle=uid, handle_display=nickname[:128],
-            global_rank=row.get("ranking"), solved_count=row["acceptedCount"], points=row.get("totalScore"),
+            participation_type="official", global_rank=row.get("ranking"),
+            solved_count=row["acceptedCount"], points=row.get("totalScore"),
             penalty_seconds=int(row.get("penaltyTime") or 0) // 1000, problems_json=cells,
             **_rating_fields(rating.get("old_rating"), rating.get("new_rating")),
         ))

@@ -12,7 +12,11 @@ import {
 import { api } from '../api/client'
 import { UserAvatar } from '../components/UserAvatar'
 import { useAuth } from '../context/AuthContext'
-import type { OnlineContestDetailResponse, OnlineProblemCell } from '../types'
+import type {
+  OnlineContestDetailResponse,
+  OnlineParticipationType,
+  OnlineProblemCell,
+} from '../types'
 import {
   formatDelta,
   getCfRatingTier,
@@ -27,12 +31,11 @@ import {
 
 function formatSolveTime(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || seconds < 0) return ''
-  const totalMins = Math.floor(seconds / 60)
-  const h = Math.floor(totalMins / 60)
-  const m = totalMins % 60
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}`
-  const s = Math.floor(seconds % 60)
-  return `${totalMins}:${String(s).padStart(2, '0')}`
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
 function formatPenalty(seconds: number | null | undefined): string {
@@ -44,9 +47,11 @@ function formatPenalty(seconds: number | null | undefined): string {
 function ProblemMatrixCell({
   cell,
   problemUrl,
+  participationType = 'official',
 }: {
   cell?: OnlineProblemCell
   problemUrl?: string | null
+  participationType?: OnlineParticipationType
 }) {
   if (!cell || cell.status === 'none') {
     return (
@@ -59,11 +64,12 @@ function ProblemMatrixCell({
   const wrongText = cell.wrong_count && cell.wrong_count > 0 ? String(cell.wrong_count) : ''
 
   if (cell.status === 'ac') {
-    const isFb = Boolean(cell.first_blood)
+    const isVirtual = participationType === 'virtual'
+    const isFb = !isVirtual && Boolean(cell.first_blood)
     const timeStr = formatSolveTime(cell.time_seconds)
     const inner = (
       <div
-        className={`mx-auto flex min-w-[54px] flex-col items-center justify-center rounded-xl px-2 py-1.5 leading-tight ${
+        className={`mx-auto flex h-[44px] w-[72px] flex-col items-center justify-center rounded-xl px-1.5 leading-tight ${
           isFb
             ? 'bg-emerald-500 text-white shadow-xs'
             : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
@@ -71,7 +77,9 @@ function ProblemMatrixCell({
         title={
           isFb
             ? `队内一血 AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 罚时错误 ${wrongText} 次` : ''}`
-            : `赛中 AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 错误 ${wrongText} 次` : ''}`
+            : isVirtual
+              ? `赛后 VP AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 错误 ${wrongText} 次` : ''}`
+              : `赛中 AC${timeStr ? ` · ${timeStr}` : ''}${wrongText ? ` · 错误 ${wrongText} 次` : ''}`
         }
       >
         <span className="inline-flex items-center gap-0.5 font-mono text-sm font-bold">
@@ -80,7 +88,7 @@ function ProblemMatrixCell({
         </span>
         {timeStr && (
           <span
-            className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+            className={`mt-0.5 font-mono text-[11px] whitespace-nowrap tabular-nums ${
               isFb ? 'text-emerald-50' : 'text-emerald-600/90'
             }`}
           >
@@ -105,11 +113,10 @@ function ProblemMatrixCell({
   if (cell.status === 'upsolved') {
     const inner = (
       <div
-        className="mx-auto flex min-w-[54px] flex-col items-center justify-center rounded-xl bg-sky-50 px-2 py-1.5 leading-tight text-sky-700 ring-1 ring-sky-200/80"
+        className="mx-auto flex h-[44px] w-[72px] items-center justify-center rounded-xl bg-sky-50 px-1.5 text-sky-600 ring-1 ring-sky-200/80"
         title={`赛后补题通过${wrongText ? `（含 ${wrongText} 次未通过）` : ''}`}
       >
-        <span className="font-mono text-sm font-bold">+{wrongText}</span>
-        <span className="mt-0.5 text-[10px] font-medium text-sky-600">补题</span>
+        <span className="font-mono text-base font-bold">+{wrongText}</span>
       </div>
     )
     return (
@@ -129,8 +136,8 @@ function ProblemMatrixCell({
   return (
     <td className="border-l border-black/[0.04] px-1.5 py-2 text-center">
       <div
-        className="mx-auto inline-flex min-w-[44px] items-center justify-center rounded-xl bg-rose-50 px-2 py-1.5 font-mono text-sm font-semibold text-rose-600 ring-1 ring-rose-200/70"
-        title={`赛中尝试 ${cell.wrong_count || 1} 次未通过`}
+        className="mx-auto flex h-[44px] w-[72px] items-center justify-center rounded-xl bg-rose-50/90 px-1.5 font-mono text-sm font-semibold text-rose-500 ring-1 ring-rose-200/70"
+        title={`${participationType === 'virtual' ? '赛后 VP' : '赛中'}尝试 ${cell.wrong_count || 1} 次未通过`}
       >
         -{cell.wrong_count || 1}
       </div>
@@ -220,14 +227,21 @@ export function OnlineContestDetailPage() {
   }
   const isBefore = contest.phase === 'BEFORE'
   const isCoding = contest.phase === 'CODING'
+  const officialResults = results.filter((r) => (r.participation_type ?? 'official') === 'official')
+  const virtualCount = results.filter((r) => r.participation_type === 'virtual').length
+  const upsolveOnlyCount = results.filter((r) => r.participation_type === 'upsolve').length
+  const extraParts: string[] = []
+  if (virtualCount > 0) extraParts.push(`${virtualCount} 人 VP`)
+  if (upsolveOnlyCount > 0) extraParts.push(`${upsolveOnlyCount} 人仅补题`)
   const hasPoints = results.some((r) => r.points !== null && r.points !== undefined)
   const hasRatingChange = results.some(
     (r) =>
       (r.rating_delta !== null && r.rating_delta !== undefined) ||
       (r.performance !== null && r.performance !== undefined)
   )
-  const totalSolvedInContest = results.reduce((sum, r) => sum + r.solved_count, 0)
-  const avgSolved = results.length > 0 ? (totalSolvedInContest / results.length).toFixed(1) : '0.0'
+  const totalSolvedInContest = officialResults.reduce((sum, r) => sum + r.solved_count, 0)
+  const avgSolved =
+    officialResults.length > 0 ? (totalSolvedInContest / officialResults.length).toFixed(1) : '0.0'
 
   return (
     <div className="space-y-6">
@@ -278,7 +292,10 @@ export function OnlineContestDetailPage() {
             {!isBefore && (
               <span className="inline-flex items-center gap-1.5">
                 <Users className="h-4 w-4 text-[#86868B]" />
-                队内参赛 {results.length} 人
+                队内参赛 {officialResults.length} 人
+                {extraParts.length > 0 && (
+                  <span className="text-[#86868B]">（另有 {extraParts.join(' · ')}）</span>
+                )}
               </span>
             )}
             {contest.standings_synced_at && !isBefore && (
@@ -348,9 +365,12 @@ export function OnlineContestDetailPage() {
             <div className="apple-card p-5">
               <div className="text-sm font-medium text-[#6E6E73]">队内参赛人数</div>
               <div className="mt-1.5 text-3xl font-bold tracking-tight text-[#1D1D1F] tabular-nums">
-                {results.length}
+                {officialResults.length}
                 <span className="ml-1.5 text-base font-normal text-[#86868B]">人</span>
               </div>
+              {extraParts.length > 0 && (
+                <div className="mt-1 text-xs text-[#86868B]">另有 {extraParts.join(' · ')}</div>
+              )}
             </div>
             <div className="apple-card p-5">
               <div className="text-sm font-medium text-[#6E6E73]">队内人均赛中过题</div>
@@ -366,14 +386,14 @@ export function OnlineContestDetailPage() {
             <div className="apple-card p-5">
               <div className="text-sm font-medium text-[#6E6E73]">队内榜首</div>
               <div className="mt-1.5 truncate text-2xl font-bold tracking-tight text-[#1D1D1F]">
-                {results[0] ? (
+                {officialResults[0] ? (
                   <Link
-                    to={`/u/${encodeURIComponent(results[0].student_id)}`}
+                    to={`/u/${encodeURIComponent(officialResults[0].student_id)}`}
                     className="hover:text-[#0071E3] hover:underline"
                   >
-                    {results[0].display_name}
+                    {officialResults[0].display_name}
                     <span className="ml-2 font-mono text-base font-semibold text-emerald-600">
-                      {results[0].solved_count} 题
+                      {officialResults[0].solved_count} 题
                     </span>
                   </Link>
                 ) : (
@@ -404,6 +424,12 @@ export function OnlineContestDetailPage() {
                   <span className="inline-block h-3 w-3 rounded bg-rose-100 ring-1 ring-rose-300" />
                   未通过
                 </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center rounded bg-violet-100 px-1 py-0.5 font-mono text-[10px] font-bold leading-none text-violet-700 ring-1 ring-violet-200/80">
+                    VP
+                  </span>
+                  赛后虚拟参赛
+                </span>
               </div>
             </div>
 
@@ -431,7 +457,7 @@ export function OnlineContestDetailPage() {
                         return (
                           <th
                             key={p.index}
-                            className="min-w-[70px] border-l border-black/[0.04] px-2 py-2.5 text-center"
+                            className="min-w-[82px] border-l border-black/[0.04] px-2 py-2.5 text-center"
                           >
                             <a
                               href={p.url || contest.url}
@@ -462,7 +488,16 @@ export function OnlineContestDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.05] text-sm">
-                    {results.map((r) => {
+                    {results.map((r, idx) => {
+                      const pType: OnlineParticipationType = r.participation_type ?? 'official'
+                      const isVirtual = pType === 'virtual'
+                      const isUpsolveOnly = pType === 'upsolve'
+                      const prevType: OnlineParticipationType | null =
+                        idx > 0 ? (results[idx - 1].participation_type ?? 'official') : null
+                      const isFirstUpsolveRow = isUpsolveOnly && prevType !== null && prevType !== 'upsolve'
+                      const upsolvedCount = Object.values(r.problems || {}).filter(
+                        (c) => c.status === 'upsolved'
+                      ).length
                       const deltaFmt = formatDelta(r.rating_delta ?? null)
                       const rankBadge =
                         r.team_rank === 1
@@ -475,17 +510,26 @@ export function OnlineContestDetailPage() {
                       return (
                         <tr
                           key={`${r.student_id}-${r.handle}`}
-                          className="transition-colors hover:bg-[#F5F5F7]/70"
+                          className={`transition-colors hover:bg-[#F5F5F7]/70 ${
+                            isFirstUpsolveRow ? 'border-t-2 border-black/[0.08]' : ''
+                          } ${isUpsolveOnly ? 'bg-[#FAFAFC]/60' : ''}`}
                         >
-                          <td className="px-3.5 py-3 text-center font-mono tabular-nums">
-                            {r.team_rank != null ? (
+                          <td className="px-3.5 py-3 text-center whitespace-nowrap tabular-nums">
+                            {isVirtual || isUpsolveOnly ? (
                               <span
-                                className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-full px-2 text-sm font-bold ${rankBadge}`}
+                                className="font-mono text-sm text-[#B0B0B8]"
+                                title={isVirtual ? '赛后虚拟参赛，不计入正式队排' : '未参加正赛，仅赛后补题'}
+                              >
+                                -
+                              </span>
+                            ) : r.team_rank != null ? (
+                              <span
+                                className={`inline-flex h-7 min-w-[28px] items-center justify-center rounded-full px-2 font-mono text-sm font-bold ${rankBadge}`}
                               >
                                 {r.team_rank}
                               </span>
                             ) : (
-                              '-'
+                              <span className="font-mono text-sm text-[#B0B0B8]">-</span>
                             )}
                           </td>
                           <td className="px-4 py-3">
@@ -498,7 +542,7 @@ export function OnlineContestDetailPage() {
                                 size="sm"
                               />
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 whitespace-nowrap">
                                   <Link
                                     to={`/u/${encodeURIComponent(r.student_id)}`}
                                     className="truncate text-base font-semibold text-[#1D1D1F] hover:text-[#0071E3] hover:underline"
@@ -507,6 +551,22 @@ export function OnlineContestDetailPage() {
                                   </Link>
                                   {r.grade && (
                                     <span className="shrink-0 text-xs text-[#86868B]">{r.grade}</span>
+                                  )}
+                                  {isVirtual && (
+                                    <span
+                                      className="inline-flex shrink-0 items-center rounded-md bg-violet-50 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider text-violet-700 ring-1 ring-violet-200/90 whitespace-nowrap"
+                                      title="赛后虚拟参赛 (Virtual Participation)"
+                                    >
+                                      VP
+                                    </span>
+                                  )}
+                                  {isUpsolveOnly && (
+                                    <span
+                                      className="inline-flex shrink-0 items-center rounded-md bg-sky-50 px-1.5 py-0.5 font-sans text-[11px] font-medium text-sky-700 ring-1 ring-sky-200/90 whitespace-nowrap"
+                                      title="未参加正赛，赛后补题"
+                                    >
+                                      补题
+                                    </span>
                                   )}
                                 </div>
                                 <a
@@ -524,18 +584,31 @@ export function OnlineContestDetailPage() {
                           <td className="px-3 py-3 text-right font-mono text-sm text-[#424245] tabular-nums">
                             {r.global_rank != null ? `#${r.global_rank}` : '-'}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums">
-                            <div className="text-base font-bold text-[#1D1D1F]">
-                              {r.solved_count} 题
-                              {hasPoints && r.points != null && (
-                                <span className="ml-1 text-xs font-semibold text-[#0071E3]">
-                                  ({r.points})
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-xs text-[#86868B]">
-                              {formatPenalty(r.penalty_seconds)}
-                            </div>
+                          <td className="px-3 py-3 text-right whitespace-nowrap tabular-nums">
+                            {isUpsolveOnly ? (
+                              <>
+                                <div className="text-base font-bold text-sky-700">
+                                  <span className="font-mono">{upsolvedCount}</span> 题
+                                </div>
+                                <div className="text-xs text-[#86868B]">赛后补题</div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-base font-bold text-[#1D1D1F]">
+                                  <span className="font-mono">{r.solved_count}</span> 题
+                                  {hasPoints && r.points != null && (
+                                    <span className="ml-1 font-mono text-xs font-semibold text-[#0071E3]">
+                                      ({r.points})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-[#86868B]">
+                                  {isVirtual && (!r.penalty_seconds || r.penalty_seconds <= 0)
+                                    ? '赛后 VP'
+                                    : formatPenalty(r.penalty_seconds)}
+                                </div>
+                              </>
+                            )}
                           </td>
                           {hasRatingChange && (
                             <td className="px-3 py-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -559,6 +632,7 @@ export function OnlineContestDetailPage() {
                               key={p.index}
                               cell={r.problems?.[p.index]}
                               problemUrl={p.url || contest.url}
+                              participationType={pType}
                             />
                           ))}
                         </tr>

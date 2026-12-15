@@ -10,6 +10,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, selectinload
 
 from app import honors_service
+from app.platforms.online_standings import apply_team_first_blood, order_contest_results
 from app.database import get_db
 from app.deps import get_current_user, get_optional_current_user
 from app.platforms.online_contests_service import (
@@ -433,7 +434,10 @@ def online_contests(
 ) -> list[OnlineContestSummary]:
     now = utcnow()
     current = phase_expression(now)
-    participants = select(func.count()).where(ExternalContestResult.contest_id == ExternalContest.id).scalar_subquery()
+    participants = select(func.count()).where(
+        ExternalContestResult.contest_id == ExternalContest.id,
+        ExternalContestResult.participation_type == "official",
+    ).scalar_subquery()
     stmt = select(ExternalContest, participants)
     show_hidden = include_hidden and current_user is not None and current_user.role == "admin"
     if not show_hidden:
@@ -492,6 +496,7 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
     result = ExternalContestResult
     results = [
         OnlineContestResultRow(
+            participation_type=r.participation_type,
             **_member_fields(user), team_rank=r.team_rank, global_rank=r.global_rank, is_active=user.is_active,
             handle=r.handle, handle_display=r.handle_display, solved_count=r.solved_count, points=r.points,
             penalty_seconds=r.penalty_seconds, old_rating=r.old_rating, new_rating=r.new_rating,
@@ -499,10 +504,18 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
         )
         for r, user in db.execute(
             select(result, User).join(User).where(result.contest_id == contest.id)
-            .order_by(result.team_rank, result.global_rank, User.student_id)
+            .order_by(
+                case((result.participation_type == "official", 0), (result.participation_type == "virtual", 1), else_=2),
+                result.team_rank.nulls_last(), result.global_rank.nulls_last(),
+                result.solved_count.desc(), result.points.desc().nulls_last(), result.penalty_seconds, User.student_id,
+            )
         )
     ]
-    summary = _summary(contest, utcnow(), len(results), len(bound))
+    # Pydantic created independent OnlineProblemCell instances from the stored JSON.
+    results = order_contest_results(results, platform=contest.platform)
+    apply_team_first_blood(results)
+    participants = sum(r.participation_type == "official" for r in results)
+    summary = _summary(contest, utcnow(), participants, len(bound))
     return OnlineContestDetailResponse(
         contest=OnlineContestDetail(**summary.model_dump(), problems=contest.problems_json),
         results=results, bound_members=bound,

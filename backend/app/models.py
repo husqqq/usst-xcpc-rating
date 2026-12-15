@@ -417,6 +417,7 @@ class ExternalContestResult(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), index=True)
     handle: Mapped[str] = mapped_column(String(64))
     handle_display: Mapped[str | None] = mapped_column(String(128))
+    participation_type: Mapped[str] = mapped_column(String(16), nullable=False, default="official", server_default="official")
     global_rank: Mapped[int | None] = mapped_column(Integer)
     team_rank: Mapped[int | None] = mapped_column(Integer)
     solved_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
