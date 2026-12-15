@@ -358,18 +358,18 @@ export function LeaderboardPage() {
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-black/[0.06]">
               <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
-                <tr>
-                  <th className="w-24 px-5 py-4 text-center">{selectedGrade ? '年级排名' : '排名'}</th>
-                  <th className="px-5 py-4 text-left">学号</th>
-                  <th className="px-5 py-4 text-left">姓名</th>
-                  <th className="px-5 py-4 text-left">年级</th>
-                  <th className="px-5 py-4 text-right">Rating</th>
-                  <th className="px-5 py-4 text-right">近期 Δ</th>
-                  <th className="px-5 py-4 text-right">最高分</th>
-                  <th className="px-5 py-4 text-right">场次</th>
-                  <th className="px-5 py-4 text-right">Codeforces</th>
-                  <th className="px-5 py-4 text-right">AtCoder</th>
-                  <th className="px-5 py-4 text-right">牛客</th>
+                <tr className="whitespace-nowrap">
+                  <th className="w-20 py-4 pl-5 pr-3 text-center">{selectedGrade ? '年级排名' : '排名'}</th>
+                  <th className="px-3.5 py-4 text-left xl:px-4">学号</th>
+                  <th className="px-3.5 py-4 text-left xl:px-4">姓名</th>
+                  <th className="px-3.5 py-4 text-left xl:px-4">年级</th>
+                  <th className="px-3.5 py-4 text-right xl:px-4">Rating</th>
+                  <th className="px-3.5 py-4 text-right xl:px-4">近期 Δ</th>
+                  <th className="px-3.5 py-4 text-right xl:px-4">最高分</th>
+                  <th className="px-3.5 py-4 text-right xl:px-4">场次</th>
+                  <th className="min-w-[116px] px-3.5 py-4 text-right xl:px-4">Codeforces</th>
+                  <th className="min-w-[104px] px-3.5 py-4 text-right xl:px-4">AtCoder</th>
+                  <th className="min-w-[100px] py-4 pl-3.5 pr-5 text-right xl:pl-4">牛客</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.05] text-base">
@@ -411,16 +411,16 @@ export function LeaderboardPage() {
                         key={row.student_id}
                         className="transition-colors duration-150 hover:bg-[#F5F5F7]/70"
                       >
-                        <td className="px-5 py-4 text-center font-mono tabular-nums">
+                        <td className="py-4 pl-5 pr-3 text-center font-mono whitespace-nowrap tabular-nums">
                           <div className="text-base font-medium text-[#424245]">{row.rank}</div>
                           {selectedGrade && row.overall_rank != null && (
                             <div className="mt-0.5 text-xs text-[#86868B]">总 #{row.overall_rank}</div>
                           )}
                         </td>
-                        <td className="px-5 py-4 font-mono text-base text-[#6E6E73] tabular-nums">
+                        <td className="px-3.5 py-4 font-mono text-base whitespace-nowrap text-[#6E6E73] tabular-nums xl:px-4">
                           {row.student_id}
                         </td>
-                        <td className="px-5 py-4">
+                        <td className="px-3.5 py-4 whitespace-nowrap xl:px-4">
                           <Link
                             to={`/u/${encodeURIComponent(row.student_id)}?season=${data.season.id}`}
                             className="inline-flex items-center gap-2.5 text-lg font-semibold transition-opacity hover:underline hover:opacity-80"
@@ -435,7 +435,7 @@ export function LeaderboardPage() {
                             <span>{row.display_name}</span>
                           </Link>
                         </td>
-                        <td className="px-5 py-4 text-base text-[#6E6E73]">
+                        <td className="px-3.5 py-4 text-base whitespace-nowrap text-[#6E6E73] xl:px-4">
                           {row.grade ? (
                             <button
                               type="button"
@@ -453,19 +453,19 @@ export function LeaderboardPage() {
                             '-'
                           )}
                         </td>
-                        <td className="px-5 py-4 text-right">
+                        <td className="px-3.5 py-4 text-right whitespace-nowrap xl:px-4">
                           <RatingBadge rating={row.current_rating} showTitle />
                         </td>
-                        <td className={`px-5 py-4 text-right font-mono text-base tabular-nums ${deltaFmt.className}`}>
+                        <td className={`px-3.5 py-4 text-right font-mono text-base whitespace-nowrap tabular-nums xl:px-4 ${deltaFmt.className}`}>
                           {deltaFmt.text}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
+                        <td className="px-3.5 py-4 text-right font-mono text-base whitespace-nowrap text-[#424245] tabular-nums xl:px-4">
                           {row.max_rating}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono text-base text-[#424245] tabular-nums">
+                        <td className="px-3.5 py-4 text-right font-mono text-base whitespace-nowrap text-[#424245] tabular-nums xl:px-4">
                           {row.contests_count}
                         </td>
-                        <td className="px-5 py-4 text-right">
+                        <td className="min-w-[116px] px-3.5 py-4 text-right xl:px-4">
                           <ExternalCell
                             platform="codeforces"
                             handle={row.cf_handle}
@@ -475,7 +475,7 @@ export function LeaderboardPage() {
                             rankTitle={row.cf_rank_title}
                           />
                         </td>
-                        <td className="px-5 py-4 text-right">
+                        <td className="min-w-[104px] px-3.5 py-4 text-right xl:px-4">
                           <ExternalCell
                             platform="atcoder"
                             handle={row.atcoder_handle}
@@ -485,7 +485,7 @@ export function LeaderboardPage() {
                             rankTitle={row.atcoder_rank_title}
                           />
                         </td>
-                        <td className="px-5 py-4 text-right">
+                        <td className="min-w-[100px] py-4 pl-3.5 pr-5 text-right xl:pl-4">
                           <ExternalCell
                             platform="nowcoder"
                             handle={row.nowcoder_handle}
