@@ -62,9 +62,9 @@ def classify_online_contest(platform: str, external_id: str, title: str) -> str 
         if cid.startswith("abc") or "beginner contest" in title:
             return "atc_abc"
         if cid.startswith("arc") or "regular contest" in title:
-            if "1" in divs or "arc++" in title:
+            if "1" in divs or "arc++" in title or "regular contest++" in title:
                 return "atc_arc_div1"
-            if "2" in divs or "arc--" in title:
+            if "2" in divs or "arc--" in title or "regular contest--" in title:
                 return "atc_arc_div2"
             return "atc_arc"
     if platform == "nowcoder" and not re.search("多校|寒假|暑假|训练营|集训营", title):

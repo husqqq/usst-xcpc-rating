@@ -556,8 +556,12 @@ export function classifyOnlineContest(
     }
     if (cid.startsWith('abc') || tl.includes('beginner contest')) return 'atc_abc'
     if (cid.startsWith('arc') || tl.includes('regular contest')) {
-      if (/div\.?\s*1\b/i.test(t) || tl.includes('arc++')) return 'atc_arc_div1'
-      if (/div\.?\s*2\b/i.test(t) || tl.includes('arc--')) return 'atc_arc_div2'
+      if (/div\.?\s*1\b/i.test(t) || tl.includes('arc++') || tl.includes('regular contest++')) {
+        return 'atc_arc_div1'
+      }
+      if (/div\.?\s*2\b/i.test(t) || tl.includes('arc--') || tl.includes('regular contest--')) {
+        return 'atc_arc_div2'
+      }
       return 'atc_arc'
     }
     return null
