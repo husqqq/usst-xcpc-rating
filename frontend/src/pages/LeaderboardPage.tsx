@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Archive, ExternalLink, GraduationCap, RefreshCw, Search, X } from 'lucide-react'
+import { Archive, ExternalLink, GraduationCap, RefreshCw, Search, Sparkles, X } from 'lucide-react'
 import { api } from '../api/client'
+import { PracticeRulesSection } from '../components/PracticeRulesSection'
 import { RatingBadge } from '../components/RatingBadge'
 import { TopThreePodium } from '../components/TopThreePodium'
 import { UpcomingContestsWidget } from '../components/UpcomingContestsWidget'
 import { UserAvatar } from '../components/UserAvatar'
 import type { LeaderboardResponse, SeasonOut } from '../types'
 import { formatDelta, getCfRatingTier, getExternalProfileUrl } from '../utils/colors'
+import {
+  createDefaultPracticeConfig,
+  formatHalfNumber,
+  fromApiPracticeConfig,
+  type PracticeRatingConfig,
+} from '../utils/practiceRating'
 
 function ExternalCell({
   platform,
@@ -73,8 +80,19 @@ export function LeaderboardPage() {
   const [totalCount, setTotalCount] = useState<number>(0)
   const [search, setSearch] = useState('')
   const [onlyPlayed, setOnlyPlayed] = useState(false)
+  const [ratingMode, setRatingMode] = useState<'total' | 'contest' | 'practice'>('total')
+  const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
+    createDefaultPracticeConfig()
+  )
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    api
+      .getPracticeRatingConfig()
+      .then((cfg) => setPracticeConfig(fromApiPracticeConfig(cfg)))
+      .catch(() => {})
+  }, [])
 
   const selectedGrade = searchParams.get('grade')?.trim() || ''
 
@@ -110,6 +128,7 @@ export function LeaderboardPage() {
         grade: selectedGrade || undefined,
         search: search.trim() || undefined,
         only_played: onlyPlayed,
+        sort_by: ratingMode,
       })
       .then((res) => {
         if (cancelled) return
@@ -127,7 +146,7 @@ export function LeaderboardPage() {
     return () => {
       cancelled = true
     }
-  }, [selectedSeasonId, selectedGrade, search, onlyPlayed, seasons.length])
+  }, [selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode, seasons.length])
 
   const isReplaying =
     data?.season.replay_status === 'queued' || data?.season.replay_status === 'running'
@@ -141,6 +160,7 @@ export function LeaderboardPage() {
           grade: selectedGrade || undefined,
           search: search.trim() || undefined,
           only_played: onlyPlayed,
+          sort_by: ratingMode,
         })
         .then((res) => {
           setData(res)
@@ -151,13 +171,19 @@ export function LeaderboardPage() {
         .catch(() => {})
     }, 2000)
     return () => window.clearInterval(timer)
-  }, [isReplaying, selectedSeasonId, selectedGrade, search, onlyPlayed])
+  }, [isReplaying, selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode])
+
+  const isPracticeActive = Boolean(
+    data && data.season.is_current && !data.is_frozen && practiceConfig.enabled
+  )
+  const effectiveRatingMode: 'total' | 'contest' | 'practice' = isPracticeActive ? ratingMode : 'contest'
+  const displayRows = data?.rows ?? []
 
   const isSearching = search.trim().length > 0
   const hasActiveFilter = Boolean(selectedGrade || isSearching || onlyPlayed)
-  const showPodium = !loading && !isSearching && data !== null && data.rows.length > 0
-  const topThree = showPodium ? data.rows.slice(0, 3) : []
-  const tableRows = showPodium ? data.rows.slice(3) : (data?.rows ?? [])
+  const showPodium = !loading && !isSearching && data !== null && displayRows.length > 0
+  const topThree = showPodium ? displayRows.slice(0, 3) : []
+  const tableRows = showPodium ? displayRows.slice(3) : displayRows
 
   return (
     <div className="space-y-7">
@@ -216,6 +242,55 @@ export function LeaderboardPage() {
               />
               仅看已参赛
             </label>
+
+            {isPracticeActive && (
+              <div
+                role="tablist"
+                aria-label="榜单类型切换"
+                className="inline-flex h-11 items-center rounded-2xl border border-black/[0.08] bg-white p-1 shadow-xs"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ratingMode === 'total'}
+                  onClick={() => setRatingMode('total')}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-sm font-medium whitespace-nowrap transition-all ${
+                    ratingMode === 'total'
+                      ? 'bg-[#0071E3] text-white shadow-xs'
+                      : 'text-[#424245] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  综合总榜
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ratingMode === 'contest'}
+                  onClick={() => setRatingMode('contest')}
+                  className={`inline-flex h-9 items-center rounded-xl px-3.5 text-sm font-medium whitespace-nowrap transition-all ${
+                    ratingMode === 'contest'
+                      ? 'bg-[#1D1D1F] text-white shadow-xs'
+                      : 'text-[#424245] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  竞赛分榜
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ratingMode === 'practice'}
+                  onClick={() => setRatingMode('practice')}
+                  className={`inline-flex h-9 items-center rounded-xl px-3.5 text-sm font-medium whitespace-nowrap transition-all ${
+                    ratingMode === 'practice'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-[#424245] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  练习分榜
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Grade Segmented Filter Bar */}
@@ -333,12 +408,40 @@ export function LeaderboardPage() {
         </div>
       )}
 
+      {isPracticeActive && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200/70 bg-emerald-50/60 px-5 py-2.5 text-sm text-emerald-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-semibold text-white">
+              练习分已启用
+            </span>
+            <span>
+              综合分 = 竞赛分 + 本赛季线上练习分（独立于竞赛分算法，日上限{' '}
+              <strong className="font-mono">{formatHalfNumber(practiceConfig.dailyCap)}</strong> · 周上限{' '}
+              <strong className="font-mono">{formatHalfNumber(practiceConfig.weeklyCap)}</strong> · 总上限{' '}
+              <strong className="font-mono">{formatHalfNumber(practiceConfig.seasonCap)}</strong>）
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <a href="#practice-rules" className="font-medium text-[#0071E3] hover:underline">
+              查看详细加分规则 ↓
+            </a>
+            <Link to="/online-contests" className="font-medium text-emerald-700 hover:underline">
+              前往在线比赛手动同步 →
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Top 3 Podium (PSTU-inspired, Apple HIG styling) */}
       {showPodium && data && (
         <TopThreePodium
           topThree={topThree}
           seasonId={data.season.id}
           selectedGrade={selectedGrade || null}
+          ratingMode={effectiveRatingMode}
+          practiceCap={practiceConfig.seasonCap}
+          dailyCap={practiceConfig.dailyCap}
+          weeklyCap={practiceConfig.weeklyCap}
         />
       )}
 
@@ -363,10 +466,23 @@ export function LeaderboardPage() {
                   <th className="px-2.5 py-3.5 text-center xl:px-3.5">学号</th>
                   <th className="min-w-[128px] px-2.5 py-3.5 text-center xl:px-3.5">姓名</th>
                   <th className="min-w-[82px] px-2.5 py-3.5 text-center xl:px-3.5">年级</th>
-                  <th className="min-w-[132px] px-2.5 py-3.5 text-center xl:px-3.5">Rating</th>
-                  <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">近期 Δ</th>
-                  <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">最高分</th>
-                  <th className="min-w-[56px] px-2.5 py-3.5 text-center xl:px-3.5">场次</th>
+                  {effectiveRatingMode === 'practice' ? (
+                    <>
+                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">本赛季练习分</th>
+                      <th className="min-w-[96px] px-2.5 py-3.5 text-center xl:px-3.5">今日 / 本周</th>
+                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">达标场次</th>
+                      <th className="min-w-[80px] px-2.5 py-3.5 text-center xl:px-3.5">竞赛分</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">
+                        {effectiveRatingMode === 'total' ? '综合 Rating' : '竞赛分'}
+                      </th>
+                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">近期 Δ</th>
+                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">最高竞赛分</th>
+                      <th className="min-w-[56px] px-2.5 py-3.5 text-center xl:px-3.5">场次</th>
+                    </>
+                  )}
                   <th className="min-w-[116px] px-2.5 py-3.5 text-center xl:px-3.5">Codeforces</th>
                   <th className="min-w-[108px] px-2.5 py-3.5 text-center xl:px-3.5">AtCoder</th>
                   <th className="min-w-[100px] py-3.5 pl-2.5 pr-4 text-center xl:pl-3.5">牛客</th>
@@ -404,7 +520,13 @@ export function LeaderboardPage() {
                   </tr>
                 ) : (
                   tableRows.map((row) => {
-                    const tier = getCfRatingTier(row.current_rating)
+                    const eloVal = row.elo_rating ?? row.current_rating
+                    const practiceVal = row.practice_rating
+                    const displayScore =
+                      effectiveRatingMode === 'total' && practiceVal !== undefined
+                        ? (row.total_rating ?? eloVal + practiceVal)
+                        : eloVal
+                    const tier = getCfRatingTier(displayScore)
                     const deltaFmt = formatDelta(row.last_delta)
                     return (
                       <tr
@@ -430,7 +552,7 @@ export function LeaderboardPage() {
                               <UserAvatar
                                 name={row.display_name}
                                 avatarUrl={row.avatar_url}
-                                rating={row.current_rating}
+                                rating={displayScore}
                                 size="sm"
                               />
                               <span className="whitespace-nowrap">{row.display_name}</span>
@@ -455,18 +577,78 @@ export function LeaderboardPage() {
                             '-'
                           )}
                         </td>
-                        <td className="min-w-[132px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
-                          <RatingBadge rating={row.current_rating} showTitle />
-                        </td>
-                        <td className={`min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap tabular-nums xl:px-3.5 ${deltaFmt.className}`}>
-                          {deltaFmt.text}
-                        </td>
-                        <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
-                          {row.max_rating}
-                        </td>
-                        <td className="min-w-[56px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
-                          {row.contests_count}
-                        </td>
+                        {effectiveRatingMode === 'practice' ? (
+                          <>
+                            <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
+                              <div className="mx-auto inline-flex w-32 flex-col items-center gap-1">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-0.5 font-mono text-base font-bold text-emerald-700 ring-1 ring-emerald-200/80 tabular-nums">
+                                  +{formatHalfNumber(practiceVal ?? 0)}
+                                  <span className="text-xs font-normal text-emerald-700/70">
+                                    / {formatHalfNumber(practiceConfig.seasonCap)}
+                                  </span>
+                                </span>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.06]">
+                                  <div
+                                    className="h-full rounded-full bg-emerald-500"
+                                    style={{
+                                      width: `${Math.min(
+                                        100,
+                                        Math.round(((practiceVal ?? 0) / Math.max(1, practiceConfig.seasonCap)) * 100)
+                                      )}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="min-w-[96px] px-2.5 py-3.5 text-center font-mono text-xs whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                              <div>
+                                日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(practiceConfig.dailyCap)}
+                              </div>
+                              <div className="mt-0.5 text-[#6E6E73]">
+                                周 {formatHalfNumber(row.practice_week ?? 0)}/{formatHalfNumber(practiceConfig.weeklyCap)}
+                              </div>
+                            </td>
+                            <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                              {row.practice_contests_count ?? 0}
+                            </td>
+                            <td className="min-w-[80px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#6E6E73] tabular-nums xl:px-3.5">
+                              {eloVal}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <RatingBadge rating={displayScore} showTitle />
+                                {practiceVal !== undefined && (
+                                  <span className="font-mono text-xs text-[#6E6E73] tabular-nums">
+                                    {effectiveRatingMode === 'total' ? (
+                                      <>
+                                        竞赛分 {eloVal}{' '}
+                                        <span className="font-semibold text-emerald-700">
+                                          +{formatHalfNumber(practiceVal)}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <span className="text-emerald-700">
+                                        练习 +{formatHalfNumber(practiceVal)}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className={`min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap tabular-nums xl:px-3.5 ${deltaFmt.className}`}>
+                              {deltaFmt.text}
+                            </td>
+                            <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                              {row.max_rating}
+                            </td>
+                            <td className="min-w-[56px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                              {row.contests_count}
+                            </td>
+                          </>
+                        )}
                         <td className="min-w-[116px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
                           <ExternalCell
                             platform="codeforces"
@@ -506,6 +688,9 @@ export function LeaderboardPage() {
           </div>
         </section>
       )}
+
+      {/* Detailed Practice Scoring Rules Section (always visible below active season leaderboard) */}
+      {isPracticeActive && <PracticeRulesSection config={practiceConfig} />}
     </div>
   )
 }

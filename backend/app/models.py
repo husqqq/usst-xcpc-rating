@@ -113,6 +113,8 @@ class Season(Base):
     initial_rating: Mapped[int] = mapped_column(Integer, nullable=False, default=1400)
     algorithm: Mapped[str] = mapped_column(String(32), nullable=False, default="elo_mmr")
     algorithm_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     replay_requested_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     replay_applied_version: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
@@ -138,6 +140,9 @@ class SeasonLeaderboardSnapshot(Base):
     student_id: Mapped[str] = mapped_column(String(64), nullable=False)
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     grade: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    practice_rating: Mapped[float] = mapped_column(Float, server_default="0")
+    practice_contests_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    total_rating: Mapped[float] = mapped_column(Float, server_default="0")
     current_rating: Mapped[int] = mapped_column(Integer, nullable=False)
     max_rating: Mapped[int] = mapped_column(Integer, nullable=False)
     contests_count: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -396,6 +401,9 @@ class ExternalContest(Base):
     duration_seconds: Mapped[int] = mapped_column(Integer, default=7200, server_default="7200")
     url: Mapped[str] = mapped_column(String(512))
     problems_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
+    practice_enabled: Mapped[bool | None] = mapped_column(Boolean)
+    practice_tier_override: Mapped[str | None] = mapped_column(String(32))
+    practice_steps_override: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
     standings_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
@@ -451,3 +459,17 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=text("now()")
     )
+
+
+class SeasonPracticeRating(Base):
+    __tablename__ = "season_practice_ratings"
+
+    season_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("seasons.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    practice_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    raw_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    today_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    week_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    contests_scored_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    details_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))

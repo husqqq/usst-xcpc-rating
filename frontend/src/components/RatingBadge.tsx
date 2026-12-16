@@ -1,4 +1,5 @@
 import { getExternalRatingTier } from '../utils/colors'
+import { formatHalfNumber } from '../utils/practiceRating'
 
 interface RatingBadgeProps {
   rating: number | null
@@ -20,7 +21,7 @@ export function RatingBadge({
     <span
       className={`inline-flex items-center gap-2 rounded-full font-semibold tabular-nums ${sizeCls} ${tier.bgClass}`}
     >
-      <span style={{ color: tier.color }}>{rating ?? 'Unrated'}</span>
+      <span style={{ color: tier.color }}>{rating !== null ? formatHalfNumber(rating) : 'Unrated'}</span>
       {showTitle && (
         <span className="text-sm font-medium opacity-85" style={{ color: tier.color }}>
           {tier.title}

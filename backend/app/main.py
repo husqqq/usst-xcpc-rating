@@ -9,10 +9,15 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Season, User
+from app.logging_config import RequestLoggingMiddleware, setup_logging
+from app.models import Season, SystemSetting, User
+from app.practice_rating_service import CONFIG_KEY
+from app.schemas import PracticeRatingConfig
+from app.platforms.online_contests_service import auto_refresh_due_online_contests, sync_online_contest_list
 from app.platforms.sync_service import sync_all_bound_users
 from app.rating.replay_worker import replay_manager
 from app.routers import admin, auth, honors_admin, profile, public
@@ -25,6 +30,9 @@ def bootstrap_initial_data() -> None:
     """Ensure the sole super-admin account and an initial active season exist."""
     settings = get_settings()
     with SessionLocal() as db:
+        db.execute(insert(SystemSetting).values(
+            key=CONFIG_KEY, value_json=PracticeRatingConfig().model_dump(exclude={"season_start_at"}),
+        ).on_conflict_do_nothing())
         admin_user = db.execute(select(User).where(User.role == "admin")).scalar_one_or_none()
         if admin_user is None:
             admin_user = User(
@@ -59,20 +67,38 @@ def bootstrap_initial_data() -> None:
         db.commit()
 
 
-def _run_external_sync() -> None:
+def _run_locked_sync(key, sync) -> None:
     # A session-level advisory lock must stay on one connection across commits.
     with SessionLocal() as db, db.get_bind().connect() as conn:
-        if not conn.scalar(select(func.pg_try_advisory_lock(78293, 0))):
+        if not conn.scalar(select(func.pg_try_advisory_lock(78293, key))):
             return
         try:
             conn.commit()
-            sync_all_bound_users(db, include_history=True, only_active=True)
+            sync(db)
         finally:
             try:
-                conn.execute(select(func.pg_advisory_unlock(78293, 0)))
+                conn.execute(select(func.pg_advisory_unlock(78293, key)))
             except Exception:
                 conn.invalidate()
                 raise
+
+
+def _run_external_sync() -> None:
+    _run_locked_sync(0, lambda db: sync_all_bound_users(db, include_history=True, only_active=True))
+
+
+def _sync_online(db):
+    sync_online_contest_list(db)
+    auto_refresh_due_online_contests(db)
+
+
+async def _periodic_online_sync() -> None:
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            await asyncio.to_thread(_run_locked_sync, 1, _sync_online)
+        except Exception:
+            logger.exception("Periodic online contest sync failed")
 
 
 async def _periodic_external_sync() -> None:
@@ -92,24 +118,28 @@ async def lifespan(_app: FastAPI):
     bootstrap_initial_data()
     replay_manager.start()
     replay_manager.recover_pending()
-    task: asyncio.Task[None] | None = None
+    tasks = []
     if settings.sync_enabled:
-        task = asyncio.create_task(_periodic_external_sync())
+        tasks = [asyncio.create_task(_periodic_external_sync()), asyncio.create_task(_periodic_online_sync())]
     try:
         yield
     finally:
-        if task is not None:
+        for task in tasks:
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        await asyncio.gather(*tasks, return_exceptions=True)
         replay_manager.stop(timeout=10.0)
+
+
+class RatingAPI(FastAPI):
+    def build_middleware_stack(self):
+        # Wrap Starlette's ServerErrorMiddleware to tag its 500 responses too.
+        return RequestLoggingMiddleware(super().build_middleware_stack())
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    application = FastAPI(
+    setup_logging(settings)
+    application = RatingAPI(
         title="USST XCPC Rating System",
         version="0.1.0",
         description="USST XCPC 集训队 Rating 管理系统（Elo-MMR + PostgreSQL + DOMjudge/Excel 导入 + CF/AtCoder 同步）",
@@ -119,6 +149,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
+        expose_headers=["X-Request-ID"],
         allow_methods=["*"],
         allow_headers=["*"],
     )

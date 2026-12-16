@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +15,18 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
+    log_to_file: bool = True
+    log_dir: str = "logs"
+    log_rotation: str = "20 MB"
+    log_retention: str = "14 days"
+    log_error_retention: str = "30 days"
+
+    @property
+    def log_path(self) -> Path:
+        return Path(__file__).resolve().parents[1] / self.log_dir
 
     database_url: str = (
         "postgresql+psycopg://usst_rating:usst_rating_pass@localhost:5432/usst_xcpc_rating"

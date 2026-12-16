@@ -5,31 +5,36 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from loguru import logger
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
 
+from app import practice_rating_service as practice
 from app.avatar_service import delete_user_avatar, read_validated_avatar, save_user_avatar
+from app.config import get_settings
 from app.database import get_db
+from app.logging_config import read_log_tail
 from app.deps import require_admin
 from app.importers import ImportOptions, get_importer, normalize_canonical_standings
 from app.models import (
     Contest, ContestEntry, ExternalContest, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating,
-    SystemSetting, UpcomingOfflineContest, User,
+    SystemSetting, UpcomingOfflineContest, User, utcnow,
 )
 from app.platforms.online_contests_service import sync_online_contest_list
 from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
 from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
-from app.season_snapshot_service import freeze_season_leaderboard
+from app.season_snapshot_service import freeze_season_leaderboard, refresh_frozen_season_ratings
 from app.schemas import (
+    PracticeRatingConfig, SeasonUpdateRequest,
     AdminOnlineContestSettingsUpdate,
     AdminOnlineContestUpdate,
     AdminOnlineContestVisibilityOut,
@@ -72,6 +77,16 @@ from app.schemas import (
 from app.security import generate_initial_password, hash_password
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+@router.get("/logs")
+def admin_logs(
+    channel: Literal["app", "error"] = "app",
+    limit: int = Query(default=200, ge=1, le=1000),
+    level: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+) -> dict:
+    return read_log_tail(get_settings(), channel, limit, level, search)
 
 
 # ============================================================
@@ -134,6 +149,7 @@ def admin_create_user(
     if created is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"学号 {payload.student_id} 已存在")
     db.commit()
+    logger.info("User created user_id={user_id}", user_id=created.user.id)
     return created
 
 
@@ -167,6 +183,7 @@ def admin_batch_create_users(
         created.append(member)
 
     db.commit()
+    logger.info("Users created count={count} skipped={skipped}", count=len(created), skipped=len(skipped))
     return AdminBatchCreateUsersResponse(created=created, skipped=skipped)
 
 
@@ -195,6 +212,7 @@ def admin_delete_user(
         )
     db.delete(user)
     db.commit()
+    logger.info("User deleted user_id={user_id}", user_id=user.id)
 
 
 @router.patch("/users/{student_id}", response_model=UserSummary)
@@ -257,6 +275,7 @@ def admin_reset_password(
     new_pwd = payload.new_password or generate_initial_password()
     user.password_hash = hash_password(new_pwd)
     db.commit()
+    logger.info("Password reset user_id={user_id}", user_id=user.id)
     return AdminResetPasswordResponse(student_id=student_id, new_password=new_pwd)
 
 
@@ -306,9 +325,13 @@ def _clear_current_season(db: Session, target_id: int | None = None) -> None:
             continue
         if current.replay_status in ("queued", "running"):
             raise HTTPException(status_code=409, detail="请等待当前赛季后台重算完成后再开启新赛季")
+        current.end_at = utcnow()
+        practice.recalculate_season_practice_ratings(db)
         # Preserve a reactivated season's original roster. Only manual freeze replaces it.
         if current.frozen_at is None:
             freeze_season_leaderboard(db, current)
+        else:
+            refresh_frozen_season_ratings(db, current.id, closing_reactivated=True)
         current.is_current = False
     db.flush()
 
@@ -341,12 +364,16 @@ def admin_create_or_reset_season(
     season = Season(
         name=payload.name.strip(),
         is_current=payload.set_as_current,
+        start_at=practice.season_time(payload.start_at) if payload.start_at else utcnow(),
         initial_rating=payload.initial_rating,
         algorithm=payload.algorithm,
         algorithm_config=payload.algorithm_config,
     )
     db.add(season)
+    if payload.set_as_current:
+        practice.recalculate_season_practice_ratings(db)
     db.commit()
+    logger.info("Season reset season_id={season_id} current={current}", season_id=season.id, current=season.is_current)
     db.refresh(season)
     return SeasonOut.model_validate(season)
 
@@ -354,6 +381,44 @@ def admin_create_or_reset_season(
 def _season_with_count(db: Session, season: Season) -> SeasonOut:
     count = db.scalar(select(func.count(Contest.id)).where(Contest.season_id == season.id))
     return SeasonOut.model_validate(season).model_copy(update={"contests_count": count})
+
+
+@router.patch("/seasons/{season_id}")
+def update_season(season_id: int, payload: SeasonUpdateRequest, db: Session = Depends(get_db)) -> SeasonOut:
+    season = db.get(Season, season_id, with_for_update=True)
+    if not season:
+        raise HTTPException(404, "赛季不存在")
+    if payload.start_at:
+        season.start_at = practice.season_time(payload.start_at)
+    if "end_at" in payload.model_fields_set:
+        if season.is_current:
+            raise HTTPException(422, "当前赛季不能设置结束时间")
+        season.end_at = practice.season_time(payload.end_at) if payload.end_at else None
+    if season.end_at and season.end_at < season.start_at:
+        raise HTTPException(422, "结束时间不能早于开始时间")
+    if season.is_current:
+        practice.recalculate_season_practice_ratings(db)
+    db.commit()
+    logger.info("Season updated season_id={season_id}", season_id=season_id)
+    return _season_with_count(db, season)
+
+
+@router.get("/practice-rating/config")
+def read_practice_config(db: Session = Depends(get_db)) -> PracticeRatingConfig:
+    return practice.get_practice_config(db)
+
+
+@router.put("/practice-rating/config")
+def save_practice_config(payload: PracticeRatingConfig, db: Session = Depends(get_db)) -> PracticeRatingConfig:
+    practice.update_practice_config(db, payload)
+    return practice.get_practice_config(db)
+
+
+@router.post("/practice-rating/recalculate")
+def recalculate_practice(db: Session = Depends(get_db)) -> dict[str, int]:
+    count = practice.recalculate_season_practice_ratings(db)
+    db.commit()
+    return {"users_count": count}
 
 
 @router.post("/seasons/{season_id}/freeze", response_model=SeasonOut)
@@ -370,6 +435,7 @@ def admin_freeze_season(season_id: int, db: Session = Depends(get_db)) -> Season
     db.refresh(season)
     result = _season_with_count(db, season)
     db.commit()
+    logger.info("Season frozen season_id={season_id}", season_id=season_id)
     return result
 
 
@@ -380,7 +446,10 @@ def admin_activate_season(season_id: int, db: Session = Depends(get_db)) -> Seas
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="赛季不存在")
     _clear_current_season(db, season_id)
     season.is_current = True
+    season.end_at = None
+    practice.recalculate_season_practice_ratings(db)
     db.commit()
+    logger.info("Season activated season_id={season_id}", season_id=season_id)
     db.refresh(season)
     return _season_with_count(db, season)
 
@@ -768,6 +837,10 @@ def admin_import_contest(
     entries = _build_entries(contest, matched_items, user_by_sid)
     db.add_all(entries)
     db.commit()
+    logger.info(
+        "Contest imported contest_id={contest_id} season_id={season_id} entries={entries}",
+        contest_id=contest.id, season_id=season.id, entries=len(entries),
+    )
     if contest.is_rated:
         replay_manager.enqueue(season.id)
     db.refresh(contest)
@@ -1127,6 +1200,7 @@ def admin_delete_contest(contest_id: int, db: Session = Depends(get_db)) -> None
     if is_rated:
         _mark_seasons_queued(db, {season_id})
     db.commit()
+    logger.info("Contest deleted contest_id={contest_id} season_id={season_id}", contest_id=contest_id, season_id=season_id)
     if is_rated:
         replay_manager.enqueue(season_id)
 
@@ -1159,14 +1233,24 @@ def admin_update_online_contest(
     contest = db.get(ExternalContest, contest_id, with_for_update=True)
     if contest is None:
         raise HTTPException(status_code=404, detail="线上比赛不存在")
-    contest.is_hidden = payload.is_hidden
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        if key != "is_hidden" or value is not None:
+            setattr(contest, key, value)
+    practice.recalculate_season_practice_ratings(db)
     db.commit()
+    logger.info(
+        "Online contest updated contest_id={contest_id} practice_enabled={enabled} practice_tier_override={tier}",
+        contest_id=contest_id, enabled=contest.practice_enabled, tier=contest.practice_tier_override,
+    )
     db.refresh(contest)
     return AdminOnlineContestVisibilityOut(
         id=contest.id,
         platform=contest.platform,
         external_id=contest.external_id,
         is_hidden=contest.is_hidden,
+        practice_enabled=contest.practice_enabled,
+        practice_tier_override=contest.practice_tier_override,
+        practice_steps_override=contest.practice_steps_override,
     )
 
 

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { Camera, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
 import { ExternalRatingCard } from '../components/ExternalRatingCard'
 import { HonorSummaryStrip } from '../components/HonorSummaryStrip'
+import { PracticeRatingCard } from '../components/PracticeRatingCard'
 import { ProfileHonorsSection } from '../components/ProfileHonorsSection'
 import { RatingBadge } from '../components/RatingBadge'
 import { RatingChart } from '../components/RatingChart'
@@ -13,6 +14,13 @@ import { useAuth } from '../context/AuthContext'
 import type { SeasonOut, UserProfileResponse } from '../types'
 import { prepareAvatarFile } from '../utils/avatar'
 import { formatDelta, getMemberDisplayTier, INACTIVE_TIER } from '../utils/colors'
+import {
+  createDefaultPracticeConfig,
+  formatHalfNumber,
+  fromApiPracticeConfig,
+  fromApiPracticeSummary,
+  type PracticeRatingConfig,
+} from '../utils/practiceRating'
 
 export function ProfilePage() {
   const { studentId } = useParams<{ studentId: string }>()
@@ -23,6 +31,16 @@ export function ProfilePage() {
   const [error, setError] = useState<string | null>(null)
   const [avatarBusy, setAvatarBusy] = useState(false)
   const [avatarError, setAvatarError] = useState<string | null>(null)
+  const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
+    createDefaultPracticeConfig()
+  )
+
+  useEffect(() => {
+    api
+      .getPracticeRatingConfig()
+      .then((cfg) => setPracticeConfig(fromApiPracticeConfig(cfg)))
+      .catch(() => {})
+  }, [])
 
   const seasonParam = searchParams.get('season')
   const selectedSeasonId = seasonParam ? Number(seasonParam) : undefined
@@ -40,6 +58,11 @@ export function ProfilePage() {
       .catch((e) => setError(e.message))
   }, [studentId, selectedSeasonId])
 
+  const practiceSummary = useMemo(
+    () => fromApiPracticeSummary(profile?.practice_summary, practiceConfig),
+    [profile?.practice_summary, practiceConfig]
+  )
+
   if (error) {
     return (
       <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-base text-rose-700">
@@ -54,8 +77,14 @@ export function ProfilePage() {
   const isActive = profile.user.is_active
   const showSeasonRating = profile.season_rating_visible ?? isActive
   const isHistoricalFrozenView = !isActive && showSeasonRating
-  const tier = getMemberDisplayTier(profile.current_rating, isActive)
-  const seasonRatingTier = getMemberDisplayTier(profile.current_rating, showSeasonRating)
+  const isCurrentActivePractice = Boolean(
+    showSeasonRating && profile.season.is_current && !profile.season.is_frozen && practiceConfig.enabled
+  )
+  const displayedTotalRating = isCurrentActivePractice
+    ? (profile.total_rating ?? profile.current_rating + practiceSummary.totalPoints)
+    : profile.current_rating
+  const tier = getMemberDisplayTier(displayedTotalRating, isActive)
+  const seasonRatingTier = getMemberDisplayTier(displayedTotalRating, showSeasonRating)
   const isOwnProfile = Boolean(authUser && authUser.student_id && authUser.student_id === profile.user.student_id)
   const canEditAvatar = isOwnProfile || authUser?.role === 'admin'
 
@@ -226,7 +255,9 @@ export function ProfilePage() {
       <div className="grid gap-5 md:grid-cols-2">
         <div className="apple-card p-6 transition-all duration-200 hover:-translate-y-0.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-[#6E6E73]">校内 Rating</span>
+            <span className="text-sm font-semibold text-[#6E6E73]">
+              {isCurrentActivePractice ? '综合 Rating（竞赛分 + 练习分）' : '竞赛分'}
+            </span>
             {isHistoricalFrozenView && (
               <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-[#6E6E73]">
                 历史定格
@@ -240,14 +271,23 @@ export function ProfilePage() {
                   className="text-4xl font-bold tracking-tight tabular-nums"
                   style={{ color: seasonRatingTier.color }}
                 >
-                  {profile.current_rating}
+                  {formatHalfNumber(displayedTotalRating)}
                 </span>
                 <span className="text-base font-medium" style={{ color: seasonRatingTier.color }}>
                   {seasonRatingTier.title}
                 </span>
               </div>
+              {isCurrentActivePractice && (
+                <div className="mt-2.5 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-3 py-1 font-mono text-xs font-medium text-[#424245] tabular-nums">
+                  <span>竞赛分 {profile.current_rating}</span>
+                  <span className="text-black/25">+</span>
+                  <span className="font-semibold text-emerald-700">
+                    练习分 {formatHalfNumber(practiceSummary.totalPoints)} / {formatHalfNumber(practiceSummary.seasonCap)}
+                  </span>
+                </div>
+              )}
               <div className="mt-3 text-sm text-[#6E6E73]">
-                最高分：{profile.max_rating} · 初始分：{profile.season.initial_rating}
+                竞赛分最高：{profile.max_rating} · 初始分：{profile.season.initial_rating}
               </div>
             </>
           ) : (
@@ -271,6 +311,17 @@ export function ProfilePage() {
         <ExternalRatingCard platform="atcoder" handles={acHandles} accounts={acAccounts} />
         <ExternalRatingCard platform="nowcoder" handles={ncHandles} accounts={ncAccounts} />
       </div>
+
+      {/* Season Online Practice Rating Breakdown (Mock Preview) */}
+      {showSeasonRating && (
+        <PracticeRatingCard
+          summary={practiceSummary}
+          config={practiceConfig}
+          seasonName={profile.season.name}
+          isCurrentSeason={profile.season.is_current}
+          isFrozen={profile.season.is_frozen}
+        />
+      )}
 
       {/* CF + AtCoder + NowCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
       <TrainingOverviewModule

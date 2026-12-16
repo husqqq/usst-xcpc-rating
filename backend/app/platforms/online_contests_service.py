@@ -6,19 +6,19 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import html
 import json
-import logging
 import re
 
 import httpx
+from loguru import logger
 from sqlalchemy import case, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.practice_rating_service import current_season, get_practice_config, recalculate_season_practice_ratings
 from app.config import get_settings
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
 from app.platforms.online_standings import FETCH_STANDINGS, KENKOOOO, rank_results
 
-logger = logging.getLogger(__name__)
 URLS = {
     "codeforces": "https://codeforces.com/contest",
     "atcoder": "https://atcoder.jp/contests",
@@ -96,24 +96,38 @@ def _nowcoder_rows(page):
             continue
 
 
-def _nowcoder(client):
+def _nowcoder(client, cutoff):
     base = URLS["nowcoder"]
     page = client.get(f"{base}/vip-index?topCategoryFilter=13").raise_for_status().text
     yield from _nowcoder_rows(page)
-    if "/acm/contest/vip-end-index" in page:
-        archive = client.get(f"{base}/vip-end-index?topCategoryFilter=13").raise_for_status().text
-        yield from _nowcoder_rows(archive)
+    seen = set()
+    for number in range(1, 16):
+        try:
+            archive = client.get(f"{base}/vip-end-index?topCategoryFilter=13&page={number}").raise_for_status().text
+        except httpx.HTTPError as exc:
+            logger.warning("NowCoder archive page {} unavailable: {}", number, type(exc).__name__)
+            break
+        rows = [row for row in _nowcoder_rows(archive) if row[0] not in seen]
+        if not rows:
+            break
+        seen.update(row[0] for row in rows)
+        yield from rows
+        if len(seen) >= 25 and min(row[2] for row in rows) < cutoff.timestamp():
+            break
 
 
 def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None) -> dict[str, int]:
     now = utcnow()
+    season = current_season(db)
+    cutoff = season.start_at if season and not season.is_frozen else now
     schedules = {key: {} for key in URLS}
     sources = [("codeforces", _codeforces), ("atcoder", _atcoder_upcoming),
                ("atcoder", _atcoder_archive), ("nowcoder", _nowcoder)]
     with _client(client) as http:
         for platform, source in sources:
             try:
-                for cid, title, epoch, duration in source(http):
+                rows = source(http, cutoff) if source is _nowcoder else source(http)
+                for cid, title, epoch, duration in rows:
                     start = datetime.fromtimestamp(int(epoch), tz=timezone.utc)
                     duration = int(duration)
                     phase = phase_at(start, duration, now)
@@ -126,7 +140,7 @@ def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None)
                         start_time=start, duration_seconds=duration, url=f"{URLS[platform]}/{cid}",
                     )
             except SOURCE_ERRORS as exc:
-                logger.warning("Schedule source %s unavailable: %s", source.__name__, exc)
+                logger.warning("Schedule source {} unavailable: {}", source.__name__, type(exc).__name__)
 
     phase = phase_expression(now)
     db.execute(update(ExternalContest).where(ExternalContest.phase != phase).values(phase=phase)
@@ -137,7 +151,7 @@ def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None)
         upcoming = [r for r in rows if r["phase"] != "FINISHED"]
         finished = sorted((r for r in rows if r["phase"] == "FINISHED"),
                           key=lambda r: r["start_time"], reverse=True)
-        selected = upcoming + finished[:25]
+        selected = upcoming + [r for i, r in enumerate(finished) if i < 25 or r["start_time"] >= cutoff]
         counts[platform] = len(selected)
         if selected:
             stmt = insert(ExternalContest).values(selected)
@@ -147,6 +161,7 @@ def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None)
             ))
     db.commit()
     db.expire_all()
+    logger.info("Online schedule synced counts={counts}", counts=counts)
     return counts
 
 
@@ -176,3 +191,50 @@ def sync_online_contest_standings(
     contest.phase = phase_at(contest.start_time, contest.duration_seconds, contest.standings_synced_at)
     db.flush()
     return len(results)
+
+
+def is_contest_due_for_auto_refresh(contest, schedule, now):
+    age = now - (contest.start_time + timedelta(seconds=contest.duration_seconds))
+    if contest.is_hidden or age < timedelta(0):
+        return False
+    if contest.standings_synced_at is None:
+        return True
+    if not isinstance(schedule, dict):
+        schedule = schedule.model_dump()
+    for tier in ("hot", "warm", "cold"):
+        if age <= timedelta(days=schedule[f"{tier}_days"]):
+            return now - contest.standings_synced_at >= timedelta(hours=schedule[f"{tier}_hours"])
+    return False
+
+
+def auto_refresh_due_online_contests(db: Session, *, client=None, max_contests=10) -> int:
+    season = current_season(db)
+    if not season or season.is_frozen or max_contests <= 0:
+        return 0
+    schedule = get_practice_config(db, season).sync_schedule
+    now = utcnow()
+    stmt = select(ExternalContest).where(
+        ~ExternalContest.is_hidden, ExternalContest.start_time >= season.start_at,
+        phase_expression(now) == "FINISHED",
+    ).order_by(ExternalContest.start_time.desc(), ExternalContest.id)
+    if season.end_at:
+        stmt = stmt.where(ExternalContest.start_time <= season.end_at)
+    due = [c.id for c in db.scalars(stmt) if is_contest_due_for_auto_refresh(c, schedule, now)]
+    refreshed = 0
+    with _client(client) as http:
+        for cid in due[:max_contests]:
+            contest = db.scalar(select(ExternalContest).where(ExternalContest.id == cid)
+                                .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            if not contest or not is_contest_due_for_auto_refresh(contest, schedule, now):
+                continue
+            try:
+                sync_online_contest_standings(db, contest, client=http)
+            except StandingsUnavailable:
+                logger.warning("Unable to auto-refresh online contest {}", cid)
+                continue
+            refreshed += 1
+    if refreshed:
+        recalculate_season_practice_ratings(db)
+    db.commit()
+    logger.info("Online auto-refresh due={due} refreshed={refreshed}", due=len(due), refreshed=refreshed)
+    return refreshed

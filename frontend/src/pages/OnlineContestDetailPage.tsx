@@ -6,10 +6,17 @@ import {
   Clock,
   ExternalLink,
   Flame,
+  Layers,
   RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
   Users,
 } from 'lucide-react'
 import { api } from '../api/client'
+import {
+  ContestPracticeOverrideModal,
+  type ContestPracticeOverridePayload,
+} from '../components/ContestPracticeOverrideModal'
 import { UserAvatar } from '../components/UserAvatar'
 import { useAuth } from '../context/AuthContext'
 import type {
@@ -22,6 +29,16 @@ import {
   getCfRatingTier,
   getExternalProfileUrl,
 } from '../utils/colors'
+import {
+  classifyOnlineContest,
+  createDefaultPracticeConfig,
+  formatHalfNumber,
+  formatTierStepsSummary,
+  fromApiPracticeConfig,
+  getAutoSyncBadge,
+  normalizeProblemSlot,
+  type PracticeRatingConfig,
+} from '../utils/practiceRating'
 import {
   formatContestDateTime,
   formatCountdown,
@@ -151,8 +168,20 @@ export function OnlineContestDetailPage() {
   const [data, setData] = useState<OnlineContestDetailResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [overrideModalOpen, setOverrideModalOpen] = useState(false)
+  const [savingOverride, setSavingOverride] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
+    createDefaultPracticeConfig()
+  )
+
+  useEffect(() => {
+    api
+      .getPracticeRatingConfig()
+      .then((cfg) => setPracticeConfig(fromApiPracticeConfig(cfg)))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (!platform || !externalId) return
@@ -183,11 +212,29 @@ export function OnlineContestDetailPage() {
     try {
       const updated = await api.refreshOnlineContest(platform, externalId)
       setData(updated)
-      setNotice('已刷新本场最新赛况与过题数据！')
+      setNotice('已刷新本场最新赛况与过题数据，本赛季练习分已同步重算！')
     } catch (e) {
       setError(e instanceof Error ? e.message : '刷新失败')
     } finally {
       setRefreshing(false)
+    }
+  }
+
+  const handleSaveOverride = async (payload: ContestPracticeOverridePayload) => {
+    if (!data || !platform || !externalId) return
+    setSavingOverride(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await api.adminUpdateOnlineContest(data.contest.id, payload)
+      const updated = await api.getOnlineContestDetail(platform, externalId)
+      setData(updated)
+      setOverrideModalOpen(false)
+      setNotice('已保存本场练习分规则并立即重算本赛季全队练习分！')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '保存单场计分规则失败')
+    } finally {
+      setSavingOverride(false)
     }
   }
 
@@ -243,6 +290,31 @@ export function OnlineContestDetailPage() {
   const avgSolved =
     officialResults.length > 0 ? (totalSolvedInContest / officialResults.length).toFixed(1) : '0.0'
 
+  const autoTierKey = classifyOnlineContest(contest.platform, contest.external_id, contest.title)
+  const autoTierCfg = autoTierKey ? practiceConfig.tiers[autoTierKey] : null
+  const tierKey = contest.practice_tier ?? autoTierKey
+  const tierCfg = tierKey ? practiceConfig.tiers[tierKey as keyof typeof practiceConfig.tiers] : null
+  const effectiveLabel = contest.practice_tier_label ?? tierCfg?.label ?? '单场自定义规则'
+  const effectiveSteps = contest.practice_effective_steps ?? tierCfg?.steps ?? []
+  const seasonStartMs = practiceConfig.seasonStartAt
+    ? new Date(`${practiceConfig.seasonStartAt}:00+08:00`).getTime()
+    : 0
+  const inCurrentSeason = !seasonStartMs || new Date(contest.start_time).getTime() >= seasonStartMs
+  const isPracticeEligible =
+    contest.is_practice_eligible !== undefined
+      ? contest.is_practice_eligible
+      : Boolean(practiceConfig.enabled && tierCfg?.enabled && inCurrentSeason && !contest.is_hidden)
+  const mergedProblemSlots = new Set(
+    contest.problems.map((p) => normalizeProblemSlot(p.index, practiceConfig.mergeSubproblems))
+  )
+  const totalMergedSlots = mergedProblemSlots.size
+  const hasMergedSubproblems = contest.problems.length > totalMergedSlots
+  const syncBadge =
+    contest.phase === 'FINISHED'
+      ? getAutoSyncBadge(contest.start_time, contest.duration_seconds, practiceConfig.syncSchedule)
+      : null
+  const isAdmin = user?.role === 'admin'
+
   return (
     <div className="space-y-6">
       <Link
@@ -272,6 +344,33 @@ export function OnlineContestDetailPage() {
             ) : (
               <span className="inline-flex rounded-full bg-black/[0.05] px-3 py-0.5 text-xs font-medium text-[#6E6E73]">
                 已结束
+              </span>
+            )}
+            {practiceConfig.enabled && (
+              isPracticeEligible ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-0.5 text-xs font-semibold ring-1 ${
+                    contest.has_custom_steps
+                      ? 'bg-violet-50 text-violet-700 ring-violet-200/80'
+                      : 'bg-emerald-50 text-emerald-700 ring-emerald-200/80'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  计练习分 · {effectiveLabel}
+                  {contest.has_custom_steps ? '（单场自定义）' : ''}
+                </span>
+              ) : (
+                <span className="inline-flex rounded-full bg-black/[0.04] px-3 py-0.5 text-xs font-medium text-[#86868B]">
+                  {!inCurrentSeason ? '往季比赛 · 不计练习分' : '不计练习分'}
+                </span>
+              )
+            )}
+            {syncBadge && inCurrentSeason && (
+              <span
+                title={syncBadge.detail}
+                className={`inline-flex rounded-full px-3 py-0.5 text-xs font-medium ${syncBadge.toneClass}`}
+              >
+                {syncBadge.label}
               </span>
             )}
           </div>
@@ -307,6 +406,16 @@ export function OnlineContestDetailPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setOverrideModalOpen(true)}
+              className="inline-flex h-11 items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-4 text-sm font-semibold text-violet-700 transition-colors hover:bg-violet-100"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              设置本场计分
+            </button>
+          )}
           {user && !isBefore && (
             <button
               type="button"
@@ -338,6 +447,59 @@ export function OnlineContestDetailPage() {
       {error && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-700">
           {error}
+        </div>
+      )}
+
+      {practiceConfig.enabled && !isBefore && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-5 py-3 text-sm ${
+            isPracticeEligible
+              ? 'border-emerald-200/80 bg-emerald-50/55 text-emerald-900'
+              : 'border-black/[0.06] bg-[#FAFAFC] text-[#6E6E73]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                isPracticeEligible ? 'bg-emerald-600 text-white' : 'bg-black/[0.08] text-[#424245]'
+              }`}
+            >
+              练习分规则
+            </span>
+            {isPracticeEligible ? (
+              <span>
+                <strong>{effectiveLabel}</strong>
+                {contest.has_custom_steps && (
+                  <span className="ml-1.5 rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold text-violet-800">
+                    单场自定义分档
+                  </span>
+                )}
+                ：
+                <span className="font-mono font-semibold text-emerald-800">
+                  {formatTierStepsSummary(effectiveSteps)}
+                </span>
+                {hasMergedSubproblems && (
+                  <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-xs text-emerald-800">
+                    <Layers className="h-3 w-3" />
+                    子题合并：{contest.problems.length} 题 → {totalMergedSlots} 槽位
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span>
+                {!inCurrentSeason
+                  ? `本场开赛早于当前赛季起始时间（${practiceConfig.seasonStartAt.replace('T', ' ')}），补题不计入本赛季练习分。`
+                  : contest.practice_enabled === false
+                    ? '管理员已单独将本场设为不计入练习分。'
+                    : '本场赛种不在当前练习分统计范围内（AGC / 牛客多校 / 寒暑假营等默认不计分；管理员可点击右上角「设置本场计分」单独开启）。'}
+              </span>
+            )}
+          </div>
+          {isPracticeEligible && (
+            <span className="text-xs text-emerald-800/80">
+              正式 / VP / 补题合并计算 · 补完题可随时点右上角「刷新本场数据」即时入账
+            </span>
+          )}
         </div>
       )}
 
@@ -452,6 +614,9 @@ export function OnlineContestDetailPage() {
                       {hasRatingChange && (
                         <th className="px-3 py-3.5 text-right whitespace-nowrap">Rating / Perf</th>
                       )}
+                      {isPracticeEligible && (
+                        <th className="px-3 py-3.5 text-center whitespace-nowrap">练习分</th>
+                      )}
                       {contest.problems.map((p) => {
                         const probTier = p.rating ? getCfRatingTier(p.rating) : null
                         return (
@@ -498,6 +663,8 @@ export function OnlineContestDetailPage() {
                       const upsolvedCount = Object.values(r.problems || {}).filter(
                         (c) => c.status === 'upsolved'
                       ).length
+                      const solvedSlotsCount = r.merged_solved_slots ?? r.solved_count
+                      const earnedPracticePoints = r.practice_points ?? 0
                       const deltaFmt = formatDelta(r.rating_delta ?? null)
                       const rankBadge =
                         r.team_rank === 1
@@ -627,6 +794,20 @@ export function OnlineContestDetailPage() {
                               )}
                             </td>
                           )}
+                          {isPracticeEligible && (
+                            <td className="px-3 py-3 text-center font-mono whitespace-nowrap tabular-nums">
+                              {earnedPracticePoints > 0 ? (
+                                <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200/80">
+                                  +{formatHalfNumber(earnedPracticePoints)}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-[#B0B0B8]">0</span>
+                              )}
+                              <div className="mt-0.5 text-[10px] text-[#86868B]">
+                                {solvedSlotsCount}/{totalMergedSlots || contest.problems.length} 槽
+                              </div>
+                            </td>
+                          )}
                           {contest.problems.map((p) => (
                             <ProblemMatrixCell
                               key={p.index}
@@ -644,6 +825,22 @@ export function OnlineContestDetailPage() {
             )}
           </section>
         </>
+      )}
+
+      {isAdmin && (
+        <ContestPracticeOverrideModal
+          open={overrideModalOpen}
+          contestTitle={contest.title}
+          config={practiceConfig}
+          autoTierLabel={autoTierCfg?.label ?? null}
+          defaultSteps={tierCfg?.steps ?? autoTierCfg?.steps ?? []}
+          initialEnabled={contest.practice_enabled ?? null}
+          initialTierOverride={contest.practice_tier_override ?? null}
+          initialStepsOverride={contest.practice_steps_override ?? null}
+          busy={savingOverride}
+          onClose={() => setOverrideModalOpen(false)}
+          onSave={handleSaveOverride}
+        />
       )}
     </div>
   )

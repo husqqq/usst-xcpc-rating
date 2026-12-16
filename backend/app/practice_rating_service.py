@@ -1,0 +1,279 @@
+"""Season practice milestones. Only the display layer combines these with Elo."""
+from collections import defaultdict
+from datetime import datetime, timedelta
+import re
+from time import perf_counter
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import ExternalContest, ExternalContestResult, Season, SeasonPracticeRating, SystemSetting, utcnow
+from app.schemas import PracticeRatingConfig, PracticeTierStep
+
+BEIJING = ZoneInfo("Asia/Shanghai")
+CONFIG_KEY = "practice_rating_config"
+
+
+def season_time(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=BEIJING)
+
+
+def current_season(db: Session, *, lock=False):
+    stmt = select(Season).where(Season.is_current)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(stmt)
+
+
+def get_practice_config(db: Session, season: Season | None = None) -> PracticeRatingConfig:
+    setting = db.get(SystemSetting, CONFIG_KEY)
+    config = PracticeRatingConfig.model_validate(setting.value_json if setting else {})
+    season = season or current_season(db)
+    config.season_start_at = season.start_at if season else None
+    return config
+
+
+def update_practice_config(db: Session, payload: PracticeRatingConfig) -> None:
+    season = current_season(db, lock=True)
+    if season and payload.season_start_at:
+        season.start_at = season_time(payload.season_start_at)
+    db.merge(SystemSetting(key=CONFIG_KEY, value_json=payload.model_dump(exclude={"season_start_at"})))
+    recalculate_season_practice_ratings(db)
+    db.commit()
+    logger.info("Practice config updated season_id={season_id}", season_id=season.id if season else None)
+
+
+def classify_online_contest(platform: str, external_id: str, title: str) -> str | None:
+    platform, cid, title = platform.lower(), external_id.lower(), title.lower()
+    divs = set(re.findall(r"div\.?\s*([1-4])\b", title))
+    if platform == "codeforces":
+        if re.search("april fools|kotlin heroes|unrated|icpc|mirror", title):
+            return None
+        if {"1", "2"} <= divs or re.search(r"global round|codeton|pinely|good bye|\bhello\s+20\d\d", title):
+            return "cf_div1_div2"
+        if "educational codeforces" in title:
+            divs.add("2")
+        return f"cf_div{min(divs)}" if divs else None
+    if platform == "atcoder":
+        if cid.startswith(("agc", "ahc", "adt", "awc")):
+            return None
+        if cid.startswith("abc") or "beginner contest" in title:
+            return "atc_abc"
+        if cid.startswith("arc") or "regular contest" in title:
+            if "1" in divs or "arc++" in title:
+                return "atc_arc_div1"
+            if "2" in divs or "arc--" in title:
+                return "atc_arc_div2"
+            return "atc_arc"
+    if platform == "nowcoder" and not re.search("多校|寒假|暑假|训练营|集训营", title):
+        for name, key in (("挑战赛", "challenge"), ("练习赛", "practice"), ("月赛", "newbie"), ("周赛", "weekly")):
+            if name in title:
+                return "nc_" + key
+    return None
+
+
+def normalize_problem_slot(index: str, merge_subproblems=True):
+    index = index.strip().upper()
+    match = re.fullmatch(r"([A-Z]+)\d+", index) if merge_subproblems else None
+    return match[1] if match else index
+
+
+def practice_metadata(contest, season, config):
+    key = contest.practice_tier_override or classify_online_contest(contest.platform, contest.external_id, contest.title)
+    tier = config.tiers.get(key)
+    custom = contest.practice_steps_override
+    steps = [PracticeTierStep.model_validate(s) for s in custom] if custom else (tier.steps if tier else [])
+    eligible = bool(
+        config.enabled and season and season.is_current and not season.is_frozen
+        and not contest.is_hidden and contest.practice_enabled is not False
+        and season.start_at <= contest.start_time and (not season.end_at or contest.start_time <= season.end_at)
+        and (custom or (tier and (tier.enabled or contest.practice_enabled is True)))
+    )
+    return dict(practice_tier=key, practice_tier_label=tier.label if tier else None,
+                practice_enabled=contest.practice_enabled, practice_tier_override=contest.practice_tier_override,
+                practice_steps_override=custom, practice_effective_steps=steps,
+                is_practice_eligible=eligible, has_custom_steps=bool(custom))
+
+
+def _milestone(steps, total, solved):
+    best, label = 0, None
+    if total and solved:
+        for step in steps:
+            match = step.match
+            required = match.count if match.kind == "exact" else max(1, total - match.offset)
+            half = round(step.points * 2)
+            if solved >= required and half > best:
+                best = half
+                name = (f"{required} 题" if match.kind == "exact" else
+                        f"N-{match.offset}" if match.offset else "AK")
+                label = f"{name} → +{step.points:g}"
+    return best, label
+
+
+def _slots(contest, result, merge):
+    indices = {p["index"] for p in contest.problems_json}
+    total = len({normalize_problem_slot(i, merge) for i in indices})
+    start = int(contest.start_time.timestamp())
+    slots = {}
+    count = 0
+    for index, cell in (result.problems_json if result else {}).items():
+        if index not in indices or cell.get("status") not in ("ac", "upsolved"):
+            continue
+        count += 1
+        slot = normalize_problem_slot(index, merge)
+        stamp = cell.get("ac_time")
+        if stamp is None:
+            elapsed = cell.get("time_seconds")
+            stamp = start + (elapsed if elapsed is not None else contest.duration_seconds)
+        slots[slot] = min(stamp, slots.get(slot, stamp))
+    return total, count, sorted(slots.items(), key=lambda pair: (pair[1], pair[0]))
+
+
+def _week(day):
+    year, week, _ = day.isocalendar()
+    return f"{year}-W{week:02}"
+
+
+def contest_progress(contest, result, config, meta, season, events=None):
+    total, count, slots = _slots(contest, result, config.merge_subproblems)
+    points = previous = 0
+    matched = None
+    if meta["is_practice_eligible"]:
+        for k, (_, stamp) in enumerate(slots, 1):
+            best, label = _milestone(meta["practice_effective_steps"], total, k)
+            delta, previous = best - previous, best
+            if delta <= 0:
+                continue
+            ac = datetime.fromtimestamp(stamp, BEIJING)
+            if ac < season.start_at or (season.end_at and ac > season.end_at):
+                continue
+            points += delta
+            matched = label
+            if events is not None:
+                events.append(dict(
+                    id=f"{contest.id}-{k}", contest_id=contest.id, platform=contest.platform,
+                    external_id=contest.external_id, title=contest.title, tier_key=meta["practice_tier"],
+                    contest_date=contest.start_time.astimezone(BEIJING).date().isoformat(),
+                    participation_type=result.participation_type, total_slots=total, solved_slots=k,
+                    slot_labels=[slot for slot, _ in slots[:k]], ac_time=stamp, ac_date=ac.date().isoformat(),
+                    week_key=_week(ac), raw_points=delta / 2, matched_label=label,
+                ))
+    return dict(solved_count=count, total_count=len(contest.problems_json), merged_slots=len(slots),
+                total_slots=total, has_merged_subproblems=total < len(contest.problems_json),
+                participation_type=result.participation_type if result else "none",
+                earned_points=points / 2, matched_label=matched)
+
+
+def result_fields(*args):
+    progress = contest_progress(*args)
+    return dict(practice_points=progress["earned_points"], merged_solved_slots=progress["merged_slots"])
+
+
+def _ledger(events, config, now):
+    days, weeks = defaultdict(list), defaultdict(list)
+    events.sort(key=lambda e: (e["ac_time"], e["id"]), reverse=True)
+    for event in events:
+        days[event["ac_date"]].append(event)
+    daily, weekly = [], []
+    today = now.astimezone(BEIJING).date()
+    raw_total = season_sum = today_half = week_half = 0
+    for day, group in days.items():
+        week = group[0]["week_key"]
+        raw = sum(round(e["raw_points"] * 2) for e in group)
+        earned = min(raw, round(config.daily_cap * 2))
+        raw_total += raw
+        weeks[week].append(earned)
+        if day == today.isoformat():
+            today_half = earned
+        daily.append(dict(date=day, week_key=week, raw_points=raw / 2, after_daily_cap=earned / 2,
+                          daily_capped=raw > earned, contests=list(dict.fromkeys(e["title"] for e in group))))
+    for week, amounts in weeks.items():
+        monday = datetime.strptime(week + "-1", "%G-W%V-%u")
+        label = f"{monday:%m/%d} ~ {monday + timedelta(days=6):%m/%d}"
+        subtotal = sum(amounts)
+        earned = min(subtotal, round(config.weekly_cap * 2))
+        season_sum += earned
+        if week == _week(today):
+            week_half = earned
+        weekly.append(dict(week_key=week, week_label=label, sum_daily_points=subtotal / 2,
+                           after_weekly_cap=earned / 2, weekly_capped=subtotal > earned, days_count=len(amounts)))
+    caps = {name: getattr(config, name) for name in ("daily_cap", "weekly_cap", "season_cap")}
+    return dict(practice_half_points=min(season_sum, round(config.season_cap * 2)), raw_half_points=raw_total,
+                today_half_points=today_half, week_half_points=week_half, updated_at=now,
+                contests_scored_count=len({e["contest_id"] for e in events}),
+                details_json=dict(contributions=events, daily_ledger=daily, weekly_ledger=weekly, **caps))
+
+
+def recalculate_season_practice_ratings(db: Session) -> int:
+    started = perf_counter()
+    db.flush()
+    season = current_season(db, lock=True)
+    if not season or season.is_frozen:
+        return 0
+    config = get_practice_config(db, season)
+    existing = {r.user_id: r for r in db.scalars(
+        select(SeasonPracticeRating).where(SeasonPracticeRating.season_id == season.id)
+    )}
+    by_user = defaultdict(list)
+    dual = defaultdict(list)
+    contests = select(ExternalContest).where(
+        ExternalContest.start_time >= season.start_at, ~ExternalContest.is_hidden
+    ).order_by(ExternalContest.id)
+    eligible = {}
+    if config.enabled:
+        for contest in db.scalars(contests):
+            meta = practice_metadata(contest, season, config)
+            if meta["is_practice_eligible"]:
+                eligible[contest.id] = (contest, meta)
+    for result in db.scalars(select(ExternalContestResult).where(ExternalContestResult.contest_id.in_(eligible.keys()))):
+        contest, meta = eligible[result.contest_id]
+        events = []
+        progress = contest_progress(contest, result, config, meta, season, events)
+        uid = result.user_id
+        if contest.platform == "codeforces" and meta["practice_tier"] in ("cf_div1", "cf_div2"):
+            key = uid, contest.start_time
+            score = progress["earned_points"], -contest.id
+            dual[key].append((score, meta["practice_tier"], events))
+        else:
+            by_user[uid].extend(events)
+    for (uid, _), entries in dual.items():
+        if len({tier for _, tier, _ in entries}) > 1:
+            entries = [max(entries, key=lambda entry: entry[0])]
+        for _, _, events in entries:
+            by_user[uid].extend(events)
+    now = utcnow()
+    for uid in existing.keys() | by_user.keys():
+        row = existing.get(uid) or SeasonPracticeRating(season_id=season.id, user_id=uid)
+        for field, value in _ledger(by_user[uid], config, now).items():
+            setattr(row, field, value)
+        db.add(row)
+    db.flush()
+    logger.info(
+        "Practice recalculated season_id={season_id} users_count={users_count} elapsed_ms={elapsed_ms}",
+        season_id=season.id, users_count=len(by_user), elapsed_ms=round((perf_counter() - started) * 1000, 2),
+    )
+    return len(by_user)
+
+
+def period_points(row, now):
+    if not row:
+        return 0, 0
+    today = now.astimezone(BEIJING).date()
+    updated = row.updated_at.astimezone(BEIJING).date()
+    return (row.today_half_points / 2 if updated == today else 0,
+            row.week_half_points / 2 if _week(updated) == _week(today) else 0)
+
+
+def practice_summary(db, season, user_id):
+    row = db.get(SeasonPracticeRating, (season.id, user_id))
+    details = row.details_json if row else {}
+    config = get_practice_config(db, season)
+    today, week = period_points(row, utcnow()) if season.is_current else (0, 0)
+    return dict(total_points=row.practice_half_points / 2 if row else 0,
+                raw_points_total=row.raw_half_points / 2 if row else 0,
+                today_points=today, this_week_points=week,
+                contests_scored_count=row.contests_scored_count if row else 0,
+                **{key: details.get(key, getattr(config, key)) for key in ("daily_cap", "weekly_cap", "season_cap")},
+                **{key: details.get(key, []) for key in ("contributions", "daily_ledger", "weekly_ledger")})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -22,11 +23,13 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
         select(User).where(User.username == username).options(selectinload(User.external_ratings))
     ).scalar_one_or_none()
     if user is None or not verify_password(payload.password, user.password_hash):
+        logger.warning("Login failed username={username!r} reason={reason}", username=username, reason="invalid_credentials")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="学号/账号或密码错误",
         )
     token = create_access_token(user_id=user.id, username=user.username, role=user.role)
+    logger.info("Login succeeded username={username!r}", username=username)
     return LoginResponse(access_token=token, user=UserSummary.model_validate(user))
 
 

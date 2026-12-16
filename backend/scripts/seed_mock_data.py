@@ -53,6 +53,7 @@ from app.platforms.codeforces import cf_rank_from_rating
 from app.platforms.nowcoder import nowcoder_rank_from_rating
 from app.platforms.online_contests_service import URLS
 from app.platforms.online_standings import rank_results
+from app.practice_rating_service import recalculate_season_practice_ratings
 from app.rating.replay import recalculate_season
 from app.season_snapshot_service import freeze_season_leaderboard
 from app.security import hash_password
@@ -871,26 +872,35 @@ def _seed_calendar(db: Session) -> None:
         start_time=(now + timedelta(days=3)).replace(hour=14, minute=0),
     ))
     schedule = [
-        ("codeforces", "2297", "Codeforces Round 1141 (Div. 2)", "2298", "Codeforces Round 1142 (Div. 3)", 7200),
-        ("atcoder", "abc488", "AtCoder Beginner Contest 488", "abc489", "AtCoder Beginner Contest 489", 6000),
-        ("nowcoder", "900111", "牛客周赛 Round 174", "900112", "牛客周赛 Round 175", 7200),
+        ("codeforces", "2297", "Codeforces Round 1141 (Div. 2)", "2298", "Codeforces Round 1142 (Div. 3)", 7200, ["A", "B", "C", "D1", "D2", "E", "F"]),
+        ("atcoder", "abc488", "AtCoder Beginner Contest 488", "abc489", "AtCoder Beginner Contest 489", 6000, ["A", "B", "C", "D", "E", "F", "G"]),
+        ("nowcoder", "900111", "牛客周赛 Round 174", "900112", "牛客周赛 Round 175", 7200, ["A", "B", "C", "D", "E", "F"]),
+        ("codeforces", "2295", "Codeforces Global Round 31 (Div. 1 + Div. 2)", None, None, 9000, ["A", "B", "C", "D", "E", "F", "G"]),
+        ("atcoder", "arc208", "AtCoder Regular Contest 208 (Div. 1)", None, None, 7200, ["A", "B", "C", "D", "E"]),
+        ("atcoder", "arc207", "AtCoder Regular Contest 207 (Div. 2)", None, None, 7200, ["A", "B", "C", "D", "E"]),
+        ("nowcoder", "900105", "牛客小白月赛 128", None, None, 7200, ["A", "B", "C", "D", "E", "F"]),
+        ("atcoder", "agc072", "AtCoder Grand Contest 072", None, None, 9000, ["A", "B", "C", "D", "E", "F"]),
+        ("nowcoder", "900100", "2026 牛客寒假算法基础集训营 1", None, None, 18000, ["A", "B", "C", "D", "E", "F", "G"]),
     ]
     titles = ["Lost Cards", "Binary Garden", "Longest Walk", "Flip the Grid", "Tree Queries", "Colorful Paths", "Min Cost"]
-    for day, (platform, cid, title, future_id, future_title, duration) in enumerate(schedule, 1):
+    for day, (platform, cid, title, future_id, future_title, duration, prob_indices) in enumerate(schedule, 1):
         base = URLS[platform]
-        db.add(ExternalContest(
-            platform=platform, external_id=future_id, title=future_title, phase="BEFORE",
-            start_time=(now + timedelta(days=day)).replace(hour=19 + day, minute=0),
-            duration_seconds=duration, url=f"{base}/{future_id}", extra={"mock": True},
-        ))
+        if future_id and future_title:
+            db.add(ExternalContest(
+                platform=platform, external_id=future_id, title=future_title, phase="BEFORE",
+                start_time=(now + timedelta(days=day)).replace(hour=19 + (day % 3), minute=0),
+                duration_seconds=duration, url=f"{base}/{future_id}", extra={"mock": True},
+            ))
         problems = []
-        for i, index in enumerate("ABCDEFG"):
+        for i, index in enumerate(prob_indices):
             pid = f"{cid}_{index.lower()}" if platform == "atcoder" else f"{cid}{index}"
             suffix = {"atcoder": f"tasks/{pid}", "codeforces": f"problem/{index}", "nowcoder": index}[platform]
-            problems.append(dict(index=index, problem_id=pid, title=titles[i], url=f"{base}/{cid}/{suffix}",
+            problems.append(dict(index=index, problem_id=pid, title=titles[i % len(titles)], url=f"{base}/{cid}/{suffix}",
                                  points=(i + 1) * 100, rating=800 + i * 250 if platform != "nowcoder" else None))
+        contest_start = now - timedelta(days=day * 2 - 1)
+        start_epoch = int(contest_start.timestamp())
         contest = ExternalContest(
-            platform=platform, external_id=cid, title=title, phase="FINISHED", start_time=now - timedelta(days=day),
+            platform=platform, external_id=cid, title=title, phase="FINISHED", start_time=contest_start,
             duration_seconds=duration, url=f"{base}/{cid}", problems_json=problems,
             standings_synced_at=now, extra={"mock": True},
         )
@@ -899,17 +909,24 @@ def _seed_calendar(db: Session) -> None:
         accounts = db.scalars(
             select(ExternalRating).join(User).where(
                 User.is_active.is_(True), ExternalRating.platform == platform, ExternalRating.is_primary.is_(True),
-            ).order_by(ExternalRating.current_rating.desc(), User.id).limit(12)
+            ).order_by(ExternalRating.current_rating.desc(), User.id).limit(14)
         )
         results = []
         for place, account in enumerate(accounts, 1):
-            solved = 6 - (place - 1) // 3
+            max_s = len(problems)
+            solved = max(1, min(max_s, max_s - 1 - (place - 1) // 3))
             cells = {}
             for i, p in enumerate(problems):
                 status = "ac" if i < solved else "upsolved" if i == solved and place % 2 else "wa" if i == solved else "none"
+                elapsed = 150 + i * 835 + place * 49 if status == "ac" else None
+                ac_time = (
+                    start_epoch + elapsed
+                    if status == "ac" and elapsed is not None
+                    else (min(int(now.timestamp()), start_epoch + duration + 18 * 3600) if status == "upsolved" else None)
+                )
                 cells[p["index"]] = {
                     "status": status, "wrong_count": (i + place) % 3 if status == "ac" else int(status != "none"),
-                    "time_seconds": 150 + i * 835 + place * 49 if status == "ac" else None,
+                    "time_seconds": elapsed, "ac_time": ac_time,
                     "points": p["points"] if status == "ac" else 0, "first_blood": place == 1 and i == 0,
                 }
             delta = 52 - place * 7
@@ -943,7 +960,7 @@ def seed_mock_data(*, reset: bool = False) -> None:
             db.execute(
                 text(
                     "TRUNCATE TABLE upcoming_offline_contests, external_contest_results, external_contests, "
-                    "season_leaderboard_snapshots, user_avatars, "
+                    "season_practice_ratings, season_leaderboard_snapshots, user_avatars, "
                     "honor_award_members, honor_awards, honor_contests, "
                     "external_ratings, season_ratings, rating_history, "
                     "contest_entries, contests, seasons, users RESTART IDENTITY CASCADE"
@@ -1071,6 +1088,8 @@ def seed_mock_data(*, reset: bool = False) -> None:
             initial_rating=1400,
             algorithm="elo_mmr",
             algorithm_config=dict(DEFAULT_ELO_CONFIG),
+            start_at=datetime(2025, 9, 1, 0, 0, tzinfo=CN_TZ),
+            end_at=datetime(2025, 12, 31, 23, 59, tzinfo=CN_TZ),
             created_at=datetime(2025, 9, 1, 10, 0, tzinfo=CN_TZ),
         )
         db.add(season_2025)
@@ -1129,6 +1148,8 @@ def seed_mock_data(*, reset: bool = False) -> None:
             initial_rating=1400,
             algorithm="elo_mmr",
             algorithm_config=dict(DEFAULT_ELO_CONFIG),
+            start_at=datetime(2026, 9, 1, 0, 0, tzinfo=CN_TZ),
+            end_at=None,
             created_at=datetime(2026, 9, 1, 10, 0, tzinfo=CN_TZ),
         )
         db.add(season_2026)
@@ -1182,9 +1203,10 @@ def seed_mock_data(*, reset: bool = False) -> None:
         db.flush()
         s2026_records = recalculate_season(db, season_2026.id)
 
-        # 4. Seed Honors Wall
+        # 4. Seed Honors Wall & Online Contests + Practice Ratings
         awards_count = _seed_honors(db, users_by_sid)
         _seed_calendar(db)
+        practice_users = recalculate_season_practice_ratings(db)
 
         db.commit()
 
@@ -1192,7 +1214,7 @@ def seed_mock_data(*, reset: bool = False) -> None:
     print(f"  - Members: {len(MOCK_MEMBERS)} ({len(MOCK_MEMBERS) - len(retire_sids)} active, {len(retire_sids)} retired)")
     print(f"  - Member demo password: {DEMO_MEMBER_PASSWORD}")
     print(f"  - Archived season: 2025 秋季集训赛季 (5 contests, frozen snapshot={frozen_count} rows)")
-    print(f"  - Active season:   2026 秋季新生训练赛 (8 contests, {s2026_records} rating history rows)")
+    print(f"  - Active season:   2026 秋季新生训练赛 (8 contests, {s2026_records} rating history rows, {practice_users} users with practice rating)")
     print(f"  - Honors wall:     {awards_count} awards across XCPC / GPLT / Lanqiao")
 
 

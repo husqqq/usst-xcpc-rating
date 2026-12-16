@@ -30,3 +30,6 @@ frontend/.vite/
 .idea/
 .vscode/
 *.log
+
+# Rotated backend logs
+/backend/logs/

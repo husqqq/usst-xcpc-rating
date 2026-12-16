@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 # --- Auth ---
@@ -54,6 +54,8 @@ class SeasonOut(BaseModel):
     name: str
     is_current: bool
     is_frozen: bool = False
+    start_at: datetime
+    end_at: datetime | None = None
     frozen_at: datetime | None = None
     initial_rating: int
     algorithm: str
@@ -73,7 +75,13 @@ class SeasonReplayStatusOut(BaseModel):
     updated_at: datetime | None = None
 
 
+class SeasonUpdateRequest(BaseModel):
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+
+
 class SeasonCreateRequest(BaseModel):
+    start_at: datetime | None = None
     name: str = Field(..., min_length=1, max_length=128)
     initial_rating: int = Field(default=1400, ge=0, le=4000)
     algorithm: str = Field(default="elo_mmr")
@@ -213,6 +221,12 @@ class BindHandlesRequest(ExternalHandleLists):
 
 # --- Public Leaderboard & Profile ---
 class LeaderboardRow(BaseModel):
+    elo_rating: int
+    practice_rating: float
+    practice_today: float
+    practice_week: float
+    practice_contests_count: int
+    total_rating: float
     rank: int
     overall_rank: int | None = None
     student_id: str
@@ -508,7 +522,25 @@ class AdminHonorBatchImportResponse(BaseModel):
     contests_touched: int
 
 
+class PracticeSummary(BaseModel):
+    total_points: float
+    raw_points_total: float
+    season_cap: float
+    today_points: float
+    daily_cap: float
+    this_week_points: float
+    weekly_cap: float
+    contests_scored_count: int
+    contributions: list[dict]
+    daily_ledger: list[dict]
+    weekly_ledger: list[dict]
+
+
 class UserProfileResponse(BaseModel):
+    elo_rating: int
+    practice_rating: float
+    total_rating: float
+    practice_summary: PracticeSummary
     season_rating_visible: bool = True
     honors: list[UserHonorOut] = Field(default_factory=list)
     honor_summary: UserHonorSummaryOut = Field(default_factory=UserHonorSummaryOut)
@@ -774,7 +806,144 @@ class AdminSeasonBackfillResponse(BaseModel):
 
 
 # --- Online contests and upcoming events ---
-class OnlineContestSummary(BaseModel):
+HalfPoint = Annotated[float, Field(gt=0, multiple_of=0.5, allow_inf_nan=False, strict=True)]
+
+
+class ExactMatch(BaseModel):
+    kind: Literal["exact"]
+    count: int = Field(ge=1, strict=True)
+
+
+class FromTopMatch(BaseModel):
+    kind: Literal["from_top"]
+    offset: int = Field(ge=0, strict=True)
+
+
+class PracticeTierStep(BaseModel):
+    match: ExactMatch | FromTopMatch = Field(discriminator="kind")
+    points: HalfPoint
+
+
+class PracticeTierConfig(BaseModel):
+    key: str
+    platform: Literal["codeforces", "atcoder", "nowcoder"]
+    label: str
+    short_label: str
+    description: str
+    enabled: bool = True
+    steps: list[PracticeTierStep]
+
+
+# Positive thresholds are absolute. Zero means AK and -1 means N-1.
+PRACTICE_TIERS = {
+    "cf_div1": ("codeforces", "CF Div. 1", "Div.1", "纯 Div.1（3 档，已去掉 ≥5 题档）",
+                   [(2, 1.0), (3, 2.0), (4, 2.5)]),
+    "cf_div1_div2": ("codeforces", "CF Div. 1 + Div. 2 / Global", "Div.1+2", "4 档，4 题对齐 Div.2 4 题难度",
+                   [(4, 1.0), (5, 1.5), (6, 2.0), (7, 2.5)]),
+    "cf_div2": ("codeforces", "CF Div. 2 / Educational", "Div.2", "核心基准锚点（4 题 +1.0）",
+                   [(4, 1.0), (5, 1.5), (6, 2.0)]),
+    "cf_div3": ("codeforces", "CF Div. 3", "Div.3", "相对总槽位数 N 评定（N-1 起评）",
+                   [(-1, 1.0), (0, 1.5)]),
+    "cf_div4": ("codeforces", "CF Div. 4", "Div.4", "高于周赛门槛，AK 不低于牛客周赛",
+                   [(-1, 0.5), (0, 1.0)]),
+    "atc_arc_div1": ("atcoder", "AtCoder ARC++ (Div. 1)", "ARC++", "ARC Div.1（Rated 1600~2799），对标 CF Div.1",
+                   [(2, 1.0), (3, 2.0), (4, 2.5)]),
+    "atc_arc": ("atcoder", "AtCoder ARC（标准）", "ARC", "标准 ARC（Rated ~2799），对标 CF Div.2",
+                   [(2, 1.0), (3, 1.5), (4, 2.0)]),
+    "atc_arc_div2": ("atcoder", "AtCoder ARC-- (Div. 2)", "ARC--", "ARC Div.2（Rated ~1999），介于 Div.2 与 Div.3 之间",
+                   [(3, 1.0), (4, 1.5), (0, 1.5)]),
+    "atc_abc": ("atcoder", "AtCoder ABC", "ABC", "7 题结构，5 题 (A-E) 起评",
+                   [(5, 0.5), (6, 1.5), (7, 2.5)]),
+    "nc_challenge": ("nowcoder", "牛客挑战赛", "挑战赛", "高难常规赛，对标 CF Div.2+ / Div.1",
+                   [(3, 1.0), (4, 1.5), (5, 2.0), (0, 2.5)]),
+    "nc_practice": ("nowcoder", "牛客练习赛", "练习赛", "常规 6 题场，对标 CF Div.2",
+                   [(4, 1.0), (5, 1.5), (0, 2.0)]),
+    "nc_newbie": ("nowcoder", "牛客小白月赛", "小白月赛", "难于周赛：N-1 题 +0.5，AK +1.0",
+                   [(-1, 0.5), (0, 1.0)]),
+    "nc_weekly": ("nowcoder", "牛客周赛", "周赛", "入门常规赛：必须 AK 才得 +1.0",
+                   [(0, 1.0)]),
+}
+
+
+def default_practice_tiers():
+    return {
+        key: PracticeTierConfig(
+            key=key, platform=platform, label=label, short_label=short, description=description,
+            steps=[PracticeTierStep(
+                match=ExactMatch(kind="exact", count=n) if n > 0 else FromTopMatch(kind="from_top", offset=-n),
+                points=points,
+            ) for n, points in steps],
+        )
+        for key, (platform, label, short, description, steps) in PRACTICE_TIERS.items()
+    }
+
+
+class PracticeSyncSchedule(BaseModel):
+    hot_days: int = Field(3, ge=0)
+    hot_hours: int = Field(12, gt=0)
+    warm_days: int = Field(14, ge=0)
+    warm_hours: int = Field(72, gt=0)
+    cold_days: int = Field(30, ge=0)
+    cold_hours: int = Field(168, gt=0)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if not self.hot_days <= self.warm_days <= self.cold_days:
+            raise ValueError("Expected hot_days <= warm_days <= cold_days")
+        return self
+
+
+class PracticeRatingConfig(BaseModel):
+    enabled: bool = True
+    daily_cap: HalfPoint = 6.0
+    weekly_cap: HalfPoint = 18.0
+    season_cap: HalfPoint = 200.0
+    season_start_at: datetime | None = Field(None, validation_alias=AliasChoices("season_start_at", "start_at"))
+    merge_subproblems: bool = True
+    sync_schedule: PracticeSyncSchedule = Field(default_factory=PracticeSyncSchedule)
+    tiers: dict[str, PracticeTierConfig] = Field(default_factory=default_practice_tiers)
+
+    @field_validator("tiers")
+    @classmethod
+    def check_tiers(cls, tiers):
+        if tiers.keys() != PRACTICE_TIERS.keys() or any(
+            t.key != k or t.platform != PRACTICE_TIERS[k][0] for k, t in tiers.items()
+        ):
+            raise ValueError("Invalid practice tiers")
+        return tiers
+
+
+class MyContestProgress(BaseModel):
+    solved_count: int
+    total_count: int
+    merged_slots: int
+    total_slots: int
+    has_merged_subproblems: bool
+    participation_type: str
+    earned_points: float
+    matched_label: str | None
+
+
+class PracticeOverrides(BaseModel):
+    practice_enabled: bool | None = None
+    practice_tier_override: str | None = None
+    practice_steps_override: list[PracticeTierStep] | None = None
+
+    @field_validator("practice_tier_override")
+    @classmethod
+    def known_tier(cls, key):
+        if key is not None and key not in PRACTICE_TIERS:
+            raise ValueError("Unknown practice tier")
+        return key
+
+
+class OnlineContestSummary(PracticeOverrides):
+    practice_tier: str | None = None
+    practice_tier_label: str | None = None
+    practice_effective_steps: list[PracticeTierStep] = Field(default_factory=list)
+    is_practice_eligible: bool = False
+    has_custom_steps: bool = False
+    my_progress: MyContestProgress | None = None
     id: int
     platform: str
     external_id: str
@@ -790,11 +959,11 @@ class OnlineContestSummary(BaseModel):
     is_hidden: bool = False
 
 
-class AdminOnlineContestUpdate(BaseModel):
-    is_hidden: bool
+class AdminOnlineContestUpdate(PracticeOverrides):
+    is_hidden: bool | None = None
 
 
-class AdminOnlineContestVisibilityOut(BaseModel):
+class AdminOnlineContestVisibilityOut(PracticeOverrides):
     id: int
     platform: str
     external_id: str
@@ -828,6 +997,7 @@ class OnlineContestDetail(OnlineContestSummary):
 
 
 class OnlineProblemCell(BaseModel):
+    ac_time: int | None = None
     status: Literal["ac", "upsolved", "wa", "none"]
     time_seconds: int | None = None
     wrong_count: int = 0
@@ -844,6 +1014,8 @@ class OnlineMember(BaseModel):
 
 
 class OnlineContestResultRow(OnlineMember):
+    practice_points: float = 0
+    merged_solved_slots: int = 0
     participation_type: Literal["official", "virtual", "upsolve"] = "official"
     team_rank: int | None
     global_rank: int | None

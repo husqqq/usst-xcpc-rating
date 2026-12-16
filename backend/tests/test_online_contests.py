@@ -102,6 +102,8 @@ def test_schedule_sync_repeated_and_partial_failure(client, monkeypatch):
                 <tr><td><time>{stamp}</time></td><td><a href="/contests/abc400">ABC 400</a></td><td>01:40</td></tr>
                 <tr><td><time>{stamp}</time></td><td><a href="/contests/ahc100">AHC</a></td><td>03:00</td></tr>
                 </table></div>""")
+        if path.endswith("vip-end-index"):
+            return httpx.Response(200, text="")
         assert path.endswith("vip-index")
         data = dict(contestName="牛客周赛", contestStartTime=(now + 5000) * 1000, contestDuration=7200000)
         raw = html.escape(html.escape(json.dumps(data)))
@@ -135,6 +137,9 @@ def test_cf_refresh_ties_dedup_and_cooldown(client, members, monkeypatch):
         db.commit()
 
     def handler(request):
+        if request.url.path.endswith("contest.status"):
+            assert request.url.params["contestId"] == "123"
+            return httpx.Response(200, json={"result": []})
         assert dict(request.url.params) == {"contestId": "123"}
         if request.url.path.endswith("ratingChanges"):
             return httpx.Response(200, json={"result": [dict(handle="ALT", oldRating=1600, newRating=1610)]})
@@ -161,6 +166,8 @@ def test_cf_refresh_ties_dedup_and_cooldown(client, members, monkeypatch):
     best = detail["results"][0]
     assert (best["handle"], best["rating_delta"], best["solved_count"]) == ("alt", 10, 1)
     assert best["problems"]["A"]["time_seconds"] == 128
+    assert best["problems"]["A"]["ac_time"] == int(start.timestamp()) + 128
+    assert best["problems"]["B"]["ac_time"] == int(start.timestamp()) + 7200
     assert all(r["problems"]["A"]["first_blood"] for r in detail["results"])
     assert best["problems"]["B"]["status"] == "upsolved"
     assert detail["results"][1]["problems"]["B"]["status"] == "wa"
@@ -234,10 +241,14 @@ def test_atcoder_fallback_and_nowcoder_strict_uid(client, members, monkeypatch):
     assert row["solved_count"] == 1 and row["points"] == 100
     assert [row["problems"][i]["status"] for i in "ABC"] == ["ac", "wa", "upsolved"]
     assert row["problems"]["A"]["wrong_count"] == 1
+    assert row["problems"]["A"]["ac_time"] == epoch + 210
+    assert row["problems"]["C"]["ac_time"] == epoch + 7200
     nc = client.post("/api/online-contests/nowcoder/45/refresh", headers=admin).json()
     row = nc["results"][0]
     assert (row["handle_display"], row["global_rank"], row["rating_delta"]) == ("牛友", 80, 2)
     assert row["penalty_seconds"] == 1700
+    assert row["problems"]["A"]["ac_time"] == epoch + 500
+    assert row["problems"]["B"]["ac_time"] == epoch + 9000
     assert row["problems"]["A"]["first_blood"] and row["problems"]["A"]["time_seconds"] == 500
     assert row["problems"]["B"]["status"] == "upsolved"
     assert row["problems"]["C"]["status"] == "none"
@@ -418,6 +429,10 @@ def test_cf_post_contest_replay_counts_and_legacy_flags(client, members, monkeyp
         assert request.url.path.endswith("contest.status")
         handle = request.url.params["handle"]
         calls.append(handle)
+        if handle == "live":
+            return httpx.Response(200, json={"result": [
+                dict(sub("B", 0, session=None), creationTimeSeconds=end + 77),
+            ]})
         if handle == "limited":
             return httpx.Response(429)
         if handle == "practice":
@@ -433,21 +448,24 @@ def test_cf_post_contest_replay_counts_and_legacy_flags(client, members, monkeyp
     url = "/api/online-contests/codeforces/321"
     response = client.post(url + "/refresh", headers=admin)
     assert response.is_success, response.text
-    assert calls == ["vp", "practice", "limited"]
+    assert calls == ["live", "vp", "practice", "limited"]
     detail = response.json()
     assert detail["contest"]["participants_count"] == client.get("/api/online-contests").json()[0]["participants_count"] == 1
     rows = detail["results"]
     assert [r["participation_type"] for r in rows] == ["virtual", "official", "upsolve", "upsolve"]
     vp, live, practice, cached = rows
+    assert live["problems"]["B"]["ac_time"] == end + 77
+    assert live["problems"]["B"]["status"] == "upsolved"
     assert live["team_rank"] == 1 and live["global_rank"] == 7
     assert all(r["global_rank"] is None and r["team_rank"] is None for r in (vp, practice, cached))
     assert live["problems"]["A"]["first_blood"]
     assert not vp["problems"]["A"]["first_blood"]
     assert (vp["solved_count"], vp["points"], vp["penalty_seconds"]) == (2, 200, 1500)
-    assert vp["problems"]["A"] == dict(status="ac", time_seconds=127, points=100, wrong_count=1, first_blood=False)
+    assert vp["problems"]["A"] == dict(status="ac", ac_time=None, time_seconds=127, points=100, wrong_count=1, first_blood=False)
     for row, indices in [(vp, "CD"), (practice, "B"), (cached, "D")]:
         for index in indices:
-            assert row["problems"][index] == dict(status="upsolved", time_seconds=None, points=None,
+            assert row["problems"][index] == dict(status="upsolved", ac_time=end if row is cached else None,
+                                                   time_seconds=None, points=None,
                                                    wrong_count=0, first_blood=False)
     assert cached["handle"] == "cached" and cached["problems"]["A"]["status"] == "none"
     assert practice["points"] is cached["points"] is None

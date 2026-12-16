@@ -3,6 +3,7 @@ import type {
   AdminHonorAwardCreate,
   AdminHonorBatchImportResponse,
   AdminHonorImportPreviewResponse,
+  AdminLogsResponse,
   AdminMember,
   AdminOfflineContestCreate,
   AdminSeasonBackfillResponse,
@@ -21,6 +22,8 @@ import type {
   OfflineContestOut,
   OnlineContestDetailResponse,
   OnlineContestSummary,
+  PracticeRatingConfigApi,
+  PracticeTierStepApi,
   SeasonOut,
   SeasonReplayStatusOut,
   SkippedMember,
@@ -92,15 +95,23 @@ export const api = {
 
   // Public
   listSeasons: () => request<SeasonOut[]>('/api/seasons'),
-  getLeaderboard: (params?: { season_id?: number; grade?: string; search?: string; only_played?: boolean }) => {
+  getLeaderboard: (params?: {
+    season_id?: number
+    grade?: string
+    search?: string
+    only_played?: boolean
+    sort_by?: 'total' | 'contest' | 'practice'
+  }) => {
     const q = new URLSearchParams()
     if (params?.season_id) q.set('season_id', String(params.season_id))
     if (params?.grade) q.set('grade', params.grade)
     if (params?.search) q.set('search', params.search)
     if (params?.only_played) q.set('only_played', 'true')
+    if (params?.sort_by) q.set('sort_by', params.sort_by)
     const qs = q.toString()
     return request<LeaderboardResponse>(`/api/leaderboard${qs ? `?${qs}` : ''}`)
   },
+  getPracticeRatingConfig: () => request<PracticeRatingConfigApi>('/api/practice-rating/config'),
   listContests: (season_id?: number) =>
     request<ContestSummary[]>(`/api/contests${season_id ? `?season_id=${season_id}` : ''}`),
   getContestDetail: (slug: string) => request<ContestDetailResponse>(`/api/contests/${encodeURIComponent(slug)}`),
@@ -131,12 +142,14 @@ export const api = {
     platform?: string
     phase?: string
     include_hidden?: boolean
+    current_season_only?: boolean
     limit?: number
   }) => {
     const q = new URLSearchParams()
     if (params?.platform) q.set('platform', params.platform)
     if (params?.phase) q.set('phase', params.phase)
     if (params?.include_hidden) q.set('include_hidden', 'true')
+    if (params?.current_season_only) q.set('current_season_only', 'true')
     if (params?.limit) q.set('limit', String(params.limit))
     const qs = q.toString()
     return request<OnlineContestSummary[]>(`/api/online-contests${qs ? `?${qs}` : ''}`)
@@ -242,11 +255,40 @@ export const api = {
     request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}/avatar`, {
       method: 'DELETE',
     }),
-  adminResetSeason: (payload: { name: string; initial_rating: number }) =>
+  adminResetSeason: (payload: { name: string; initial_rating: number; start_at?: string }) =>
     request<SeasonOut>('/api/admin/seasons/reset', {
       method: 'POST',
       body: JSON.stringify({ ...payload, algorithm: 'elo_mmr', set_as_current: true }),
     }),
+  adminUpdateSeason: (seasonId: number, payload: { start_at?: string; end_at?: string | null }) =>
+    request<SeasonOut>(`/api/admin/seasons/${seasonId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  adminGetPracticeRatingConfig: () => request<PracticeRatingConfigApi>('/api/admin/practice-rating/config'),
+  adminUpdatePracticeRatingConfig: (payload: PracticeRatingConfigApi) =>
+    request<PracticeRatingConfigApi>('/api/admin/practice-rating/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  adminRecalculatePracticeRating: () =>
+    request<{ users_count: number }>('/api/admin/practice-rating/recalculate', {
+      method: 'POST',
+    }),
+  adminGetLogs: (params?: {
+    channel?: 'app' | 'error'
+    limit?: number
+    level?: string
+    search?: string
+  }) => {
+    const q = new URLSearchParams()
+    if (params?.channel) q.set('channel', params.channel)
+    if (params?.limit) q.set('limit', String(params.limit))
+    if (params?.level) q.set('level', params.level)
+    if (params?.search) q.set('search', params.search)
+    const qs = q.toString()
+    return request<AdminLogsResponse>(`/api/admin/logs${qs ? `?${qs}` : ''}`)
+  },
   adminActivateSeason: (seasonId: number) =>
     request<SeasonOut>(`/api/admin/seasons/${seasonId}/activate`, { method: 'POST' }),
   adminFreezeSeason: (seasonId: number) =>
@@ -344,6 +386,27 @@ export const api = {
         body: JSON.stringify({ is_hidden }),
       }
     ),
+  adminUpdateOnlineContest: (
+    contestId: number,
+    payload: {
+      is_hidden?: boolean
+      practice_enabled?: boolean | null
+      practice_tier_override?: string | null
+      practice_steps_override?: PracticeTierStepApi[] | null
+    }
+  ) =>
+    request<{
+      id: number
+      platform: string
+      external_id: string
+      is_hidden: boolean
+      practice_enabled: boolean | null
+      practice_tier_override: string | null
+      practice_steps_override: PracticeTierStepApi[] | null
+    }>(`/api/admin/online-contests/${contestId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   adminUpdateOnlineContestSettings: (upcoming_days: number | null) =>
     request<{ upcoming_days: number | null }>('/api/admin/online-contests/settings', {
       method: 'PUT',

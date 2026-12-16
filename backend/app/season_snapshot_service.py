@@ -4,8 +4,9 @@ from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.models import (
-    ExternalRating, RatingHistory, Season, SeasonLeaderboardSnapshot, SeasonRating, User, utcnow,
+    ExternalRating, RatingHistory, Season, SeasonLeaderboardSnapshot, SeasonRating, SeasonPracticeRating, User, utcnow,
 )
+from app.practice_rating_service import period_points
 from app.platforms.sync_service import pick_primary_external
 
 
@@ -36,9 +37,13 @@ def _rating_fields(season: Season, result: tuple[SeasonRating, int | None] | Non
     }
 
 
-def _rank(all_items: list[dict]) -> None:
+def _rank(all_items: list[dict], sort_by="total") -> None:
+    field = {"total": "total_rating", "contest": "current_rating", "practice": "practice_rating"}[sort_by]
+    for item in all_items:
+        item["total_rating"] = item["current_rating"] + item["practice_rating"]
     all_items.sort(
         key=lambda r: (
+            -r[field],
             -r["current_rating"],
             -r["contests_count"],
             -r["max_rating"],
@@ -50,7 +55,7 @@ def _rank(all_items: list[dict]) -> None:
         item["overall_rank"] = rank
 
 
-def _live_items(db: Session, season: Season) -> list[dict]:
+def _live_items(db: Session, season: Season, sort_by="total") -> list[dict]:
     user_stmt = (
         select(User)
         .where(User.role == "member", User.is_active.is_(True))
@@ -62,6 +67,10 @@ def _live_items(db: Session, season: Season) -> list[dict]:
     )
     users = db.execute(user_stmt).scalars().all()
 
+    practice = {row.user_id: row for row in db.scalars(
+        select(SeasonPracticeRating).where(SeasonPracticeRating.season_id == season.id)
+    )}
+    now = utcnow()
     ratings_by_uid = _ratings(db, season)
     all_items: list[dict] = []
     for u in users:
@@ -75,6 +84,8 @@ def _live_items(db: Session, season: Season) -> list[dict]:
             external[f"{prefix}_rating"] = primary.current_rating if primary else None
             external[f"{prefix}_max_rating"] = primary.max_rating if primary else None
             external[f"{prefix}_rank_title"] = primary.rank_title if primary else None
+        score = practice.get(u.id)
+        today, week = period_points(score, now) if season.is_current else (0, 0)
         all_items.append(
             {
                 "student_id": u.student_id,
@@ -83,17 +94,21 @@ def _live_items(db: Session, season: Season) -> list[dict]:
                 "avatar_url": u.avatar_url,
                 "user_id": u.id,
                 **_rating_fields(season, ratings_by_uid.get(u.id)),
+                "practice_rating": score.practice_half_points / 2 if score else 0,
+                "practice_contests_count": score.contests_scored_count if score else 0,
+                "practice_today": today,
+                "practice_week": week,
                 **external,
             }
         )
 
-    _rank(all_items)
+    _rank(all_items, sort_by)
     return all_items
 
 
-def leaderboard_items(db: Session, season: Season) -> list[dict]:
+def leaderboard_items(db: Session, season: Season, sort_by="total") -> list[dict]:
     if not season.is_frozen:
-        return _live_items(db, season)
+        return _live_items(db, season, sort_by)
 
     snapshot = SeasonLeaderboardSnapshot
     rows = db.execute(
@@ -108,7 +123,10 @@ def leaderboard_items(db: Session, season: Season) -> list[dict]:
         item = dict(row)
         user = item.pop("User")
         item["avatar_url"] = user.avatar_url if user else None
+        item.update(practice_today=0, practice_week=0)
         items.append(item)
+    if sort_by != "total":
+        _rank(items, sort_by)
     return items
 
 
@@ -119,6 +137,8 @@ def freeze_season_leaderboard(db: Session, season: Season) -> int:
     db.execute(delete(SeasonLeaderboardSnapshot).where(SeasonLeaderboardSnapshot.season_id == season.id))
     for item in items:
         item.pop("avatar_url")
+        item.pop("practice_today")
+        item.pop("practice_week")
         item["season_id"] = season.id
     if items:
         db.execute(insert(SeasonLeaderboardSnapshot), items)
@@ -127,7 +147,7 @@ def freeze_season_leaderboard(db: Session, season: Season) -> int:
     return len(items)
 
 
-def refresh_frozen_season_ratings(db: Session, season_id: int) -> None:
+def refresh_frozen_season_ratings(db: Session, season_id: int, *, closing_reactivated=False) -> None:
     """Replay already holds the season lock. Keep even retired or now unplayed members."""
     season = db.get(Season, season_id)
     if season is None or season.frozen_at is None:
@@ -139,12 +159,22 @@ def refresh_frozen_season_ratings(db: Session, season_id: int) -> None:
             "season_id": season_id,
             "user_id": uid,
             "student_id": sid,
+            "practice_rating": practice,
             **_rating_fields(season, ratings.get(uid)),
         }
-        for uid, sid in db.execute(
-            select(snapshot.user_id, snapshot.student_id).where(snapshot.season_id == season_id)
+        for uid, sid, practice in db.execute(
+            select(snapshot.user_id, snapshot.student_id, snapshot.practice_rating).where(snapshot.season_id == season_id)
         )
     ]
+    if closing_reactivated:
+        # Keep the original roster and include practice earned during reactivation.
+        practice_rows = {row.user_id: row for row in db.scalars(
+            select(SeasonPracticeRating).where(SeasonPracticeRating.season_id == season_id)
+        )}
+        for item in items:
+            row = practice_rows.get(item["user_id"])
+            item["practice_rating"] = row.practice_half_points / 2 if row else 0
+            item["practice_contests_count"] = row.contests_scored_count if row else 0
     _rank(items)
     for item in items:
         item.pop("student_id")  # Used only for breaking ties.

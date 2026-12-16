@@ -13,10 +13,13 @@ import type { ImportFormatType } from '../components/ImportHelpGuide'
 import { AdminContestList } from '../components/AdminContestList'
 import { AdminDocsPanel, type AdminDocSection } from '../components/AdminDocsPanel'
 import { AdminHonorsPanel } from '../components/AdminHonorsPanel'
+import { AdminLogsPanel } from '../components/AdminLogsPanel'
 import { AdminOfflineContestsPanel } from '../components/AdminOfflineContestsPanel'
+import { AdminPracticePanel } from '../components/AdminPracticePanel'
 import { MemberDirectory } from '../components/MemberDirectory'
 import { useAuth } from '../context/AuthContext'
 import { prepareAvatarFile } from '../utils/avatar'
+import { beijingInputToIso, isoToBeijingInput } from '../utils/practiceRating'
 import type {
   AdminMember,
   ContestImportPreviewResponse,
@@ -25,7 +28,7 @@ import type {
   SeasonOut,
 } from '../types'
 
-type AdminTab = 'contests' | 'users' | 'seasons' | 'honors' | 'docs'
+type AdminTab = 'contests' | 'users' | 'seasons' | 'practice' | 'honors' | 'logs' | 'docs'
 const studentIdPattern = /^[0-9]{10}$/
 
 function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null) {
@@ -57,6 +60,7 @@ export function AdminPage() {
   // Season reset state
   const [seasonName, setSeasonName] = useState('')
   const [seasonInitial, setSeasonInitial] = useState(1400)
+  const [seasonStartTime, setSeasonStartTime] = useState(() => new Date().toISOString().slice(0, 16))
 
   // Contest import state
   const [importFormat, setImportFormat] = useState<ImportFormatType>('excel')
@@ -273,7 +277,11 @@ export function AdminPage() {
     if (!seasonName.trim()) return
     setError(null)
     try {
-      const s = await api.adminResetSeason({ name: seasonName.trim(), initial_rating: seasonInitial })
+      const s = await api.adminResetSeason({
+        name: seasonName.trim(),
+        initial_rating: seasonInitial,
+        start_at: beijingInputToIso(seasonStartTime) ?? undefined,
+      })
       setSeasonName('')
       flash(`已开启新赛季「${s.name}」，全体活跃成员起点重置为 ${s.initial_rating}，旧赛季已归档`)
       await loadAll()
@@ -488,7 +496,9 @@ export function AdminPage() {
           { id: 'contests', short: '比赛', label: '比赛导入与管理' },
           { id: 'users', short: '队员', label: `队员账号 (${users.length})` },
           { id: 'seasons', short: '赛季', label: `赛季与重置 (${seasons.length})` },
+          { id: 'practice', short: '练习分', label: '练习分规则' },
           { id: 'honors', short: '荣誉', label: '荣誉管理' },
+          { id: 'logs', short: '日志', label: '系统日志' },
           { id: 'docs', short: '文档', label: '文档' },
         ].map((t) => (
           <button
@@ -1044,20 +1054,37 @@ export function AdminPage() {
             <p className="text-base text-[#6E6E73]">
               旧赛季的比赛成绩、总榜与个人曲线会完整归档，可在前台下拉框随时切换回看。
             </p>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <input
-                required
-                value={seasonName}
-                onChange={(e) => setSeasonName(e.target.value)}
-                placeholder="新赛季名称，如 2027 春季选拔赛"
-                className={`${inputCls} sm:col-span-2`}
-              />
-              <input
-                type="number"
-                value={seasonInitial}
-                onChange={(e) => setSeasonInitial(Number(e.target.value))}
-                className={inputCls}
-              />
+            <div className="grid gap-4 sm:grid-cols-4">
+              <div className="sm:col-span-2">
+                <label className="mb-1.5 block text-xs font-medium text-[#6E6E73]">新赛季名称</label>
+                <input
+                  required
+                  value={seasonName}
+                  onChange={(e) => setSeasonName(e.target.value)}
+                  placeholder="新赛季名称，如 2027 春季选拔赛"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6E6E73]">初始竞赛分</label>
+                <input
+                  type="number"
+                  value={seasonInitial}
+                  onChange={(e) => setSeasonInitial(Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6E6E73]">
+                  赛季开始时间（练习分起点）
+                </label>
+                <input
+                  type="datetime-local"
+                  value={seasonStartTime}
+                  onChange={(e) => setSeasonStartTime(e.target.value)}
+                  className={inputCls}
+                />
+              </div>
             </div>
             <button
               type="submit"
@@ -1073,6 +1100,7 @@ export function AdminPage() {
               <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                 <tr>
                   <th className="px-5 py-3.5 text-left">赛季名称</th>
+                  <th className="px-5 py-3.5 text-left">起止时间</th>
                   <th className="px-5 py-3.5 text-left">算法 / 初始分</th>
                   <th className="px-5 py-3.5 text-right">比赛场次</th>
                   <th className="px-5 py-3.5 text-left">状态</th>
@@ -1080,9 +1108,25 @@ export function AdminPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.05]">
-                {seasons.map((s) => (
+                {seasons.map((s) => {
+                  const startDisplay = s.start_at
+                    ? isoToBeijingInput(s.start_at).replace('T', ' ')
+                    : new Date(s.created_at).toLocaleDateString('zh-CN')
+                  const endDisplay =
+                    s.is_current && !s.end_at
+                      ? '进行中（无结束时间）'
+                      : s.end_at
+                        ? isoToBeijingInput(s.end_at).replace('T', ' ')
+                        : s.frozen_at
+                          ? `定格于 ${new Date(s.frozen_at).toLocaleDateString('zh-CN')}`
+                          : '已归档'
+                  return (
                   <tr key={s.id} className="hover:bg-[#F5F5F7]/70">
                     <td className="px-5 py-4 font-semibold text-[#1D1D1F]">{s.name}</td>
+                    <td className="px-5 py-4 font-mono text-xs text-[#6E6E73]">
+                      <div>起：{startDisplay}</div>
+                      <div className="mt-0.5 text-[#86868B]">止：{endDisplay}</div>
+                    </td>
                     <td className="px-5 py-4 font-mono text-base text-[#6E6E73]">
                       {s.algorithm} / {s.initial_rating}
                     </td>
@@ -1170,11 +1214,22 @@ export function AdminPage() {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>
         </div>
+      )}
+
+      {/* TAB 3.5: PRACTICE RATING RULES */}
+      {tab === 'practice' && (
+        <AdminPracticePanel
+          seasons={seasons}
+          onFlash={flash}
+          onError={showError}
+          onReloadSeasons={loadSeasons}
+        />
       )}
 
       {/* TAB 4: HONORS */}
@@ -1186,6 +1241,9 @@ export function AdminPage() {
           onOpenDocs={() => openDocs('honors')}
         />
       )}
+
+      {/* TAB 4.5: SYSTEM LOGS */}
+      {tab === 'logs' && <AdminLogsPanel onError={showError} />}
 
       {/* TAB 5: DOCS */}
       {tab === 'docs' && (

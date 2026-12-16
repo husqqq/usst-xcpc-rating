@@ -11,19 +11,17 @@ from __future__ import annotations
 from collections import deque
 from datetime import datetime, timezone
 import inspect
-import logging
 import threading
 import time
 from typing import Callable
 
+from loguru import logger
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.database import SessionLocal
 from app.models import Season
 from app.rating import replay as replay_module
-
-logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -184,7 +182,7 @@ class SeasonReplayManager:
                         raise
                     time.sleep(0.05 * (attempt + 1))
         except Exception as exc:
-            logger.exception("Background replay failed for season %s", season_id)
+            logger.exception("Background replay failed for season {}", season_id)
             with SessionLocal.begin() as db:
                 season = db.get(Season, season_id, with_for_update=True)
                 if (season is not None and season.replay_requested_version == target
@@ -201,6 +199,8 @@ class SeasonReplayManager:
                     self.enqueue(season_id)
 
     def _replay(self, season_id: int, target: int) -> int | None:
+        started = time.perf_counter()
+        logger.info("Replay started season_id={season_id}", season_id=season_id)
         fn = self._get_replay_fn()
         with SessionLocal() as db:
             if "expected_version" in inspect.signature(fn).parameters:
@@ -220,6 +220,10 @@ class SeasonReplayManager:
             season.replay_error = None
             season.replay_updated_at = _utcnow()
             db.commit()
+            logger.info(
+                "Replay completed season_id={season_id} records={records} elapsed_ms={elapsed_ms}",
+                season_id=season_id, records=records, elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
             return records
 
 

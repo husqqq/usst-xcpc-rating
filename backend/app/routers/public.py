@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Literal
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, selectinload
 
-from app import honors_service
+from app import honors_service, practice_rating_service as practice
 from app.platforms.online_standings import apply_team_first_blood, order_contest_results
 from app.database import get_db
 from app.deps import get_current_user, get_optional_current_user
@@ -52,6 +53,7 @@ from app.schemas import (
     HonorsResponse,
     LeaderboardResponse,
     LeaderboardRow,
+    PracticeRatingConfig,
     ProfileRatingPoint,
     SeasonOut,
     UserProfileResponse,
@@ -102,8 +104,14 @@ def _grade_sort_key(grade: str) -> tuple[int, int, str]:
     return (1, 0, grade)
 
 
+@router.get("/practice-rating/config")
+def practice_config(db: Session = Depends(get_db)) -> PracticeRatingConfig:
+    return practice.get_practice_config(db)
+
+
 @router.get("/leaderboard", response_model=LeaderboardResponse)
 def get_leaderboard(
+    sort_by: Literal["total", "contest", "practice"] = "total",
     season_id: int | None = Query(default=None),
     grade: str | None = Query(default=None),
     search: str | None = Query(default=None),
@@ -112,7 +120,7 @@ def get_leaderboard(
 ) -> LeaderboardResponse:
     season = _resolve_season(db, season_id)
 
-    all_items = leaderboard_items(db, season)
+    all_items = leaderboard_items(db, season, sort_by)
     if only_played:
         all_items = [item for item in all_items if item["contests_count"] > 0]
 
@@ -152,7 +160,7 @@ def get_leaderboard(
     else:
         final_items = scoped_items
 
-    rows = [LeaderboardRow(**item) for item in final_items]
+    rows = [LeaderboardRow(elo_rating=item["current_rating"], **item) for item in final_items]
     return LeaderboardResponse(
         is_frozen=season.is_frozen,
         frozen_at=season.frozen_at,
@@ -331,7 +339,13 @@ def get_user_profile(
     ]
 
     honors = honors_service.user_honors(db, user.id)
+    summary = practice.practice_summary(db, season, user.id)
+    elo = sr.current_rating if sr else season.initial_rating
+    if season.is_frozen and sr:
+        summary.update(total_points=sr.practice_rating, contests_scored_count=sr.practice_contests_count)
     return UserProfileResponse(
+        elo_rating=elo, practice_rating=summary["total_points"], total_rating=elo + summary["total_points"],
+        practice_summary=summary,
         season_rating_visible=visible,
         honors=honors,
         honor_summary=honors_service.build_user_honor_summary(honors),
@@ -397,8 +411,9 @@ def get_honors(
     )
 
 
-def _summary(contest, now, participants, bound):
+def _summary(contest, now, participants, bound, metadata, progress=None):
     return OnlineContestSummary(
+        **metadata, my_progress=progress,
         id=contest.id, platform=contest.platform, external_id=contest.external_id, title=contest.title,
         phase=phase_at(contest.start_time, contest.duration_seconds, now), start_time=contest.start_time,
         duration_seconds=contest.duration_seconds, url=contest.url, problems_count=len(contest.problems_json),
@@ -428,7 +443,8 @@ def online_contests(
     platform: str | None = None,
     phase: str | None = None,
     include_hidden: bool = False,
-    limit: int = Query(60, ge=1, le=500),
+    current_season_only: bool = False,
+    limit: int = Query(200, ge=1, le=500),
     current_user: User | None = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ) -> list[OnlineContestSummary]:
@@ -439,6 +455,14 @@ def online_contests(
         ExternalContestResult.participation_type == "official",
     ).scalar_subquery()
     stmt = select(ExternalContest, participants)
+    season = practice.current_season(db)
+    config = practice.get_practice_config(db, season)
+    if current_season_only:
+        if not season:
+            return []
+        stmt = stmt.where(ExternalContest.start_time >= season.start_at)
+        if season.end_at:
+            stmt = stmt.where(ExternalContest.start_time <= season.end_at)
     show_hidden = include_hidden and current_user is not None and current_user.role == "admin"
     if not show_hidden:
         stmt = stmt.where(ExternalContest.is_hidden.is_(False))
@@ -459,7 +483,19 @@ def online_contests(
         select(ExternalRating.platform, func.count(ExternalRating.user_id.distinct()))
         .join(User).where(User.role == "member", User.is_active.is_(True)).group_by(ExternalRating.platform)
     ).all())
-    return [_summary(c, now, count, bound.get(c.platform, 0)) for c, count in db.execute(stmt)]
+    rows = db.execute(stmt).all()
+    mine = {}
+    if current_user:
+        mine = {r.contest_id: r for r in db.scalars(select(ExternalContestResult).where(
+            ExternalContestResult.user_id == current_user.id,
+            ExternalContestResult.contest_id.in_([c.id for c, _ in rows]),
+        ))}
+    summaries = []
+    for c, count in rows:
+        metadata = practice.practice_metadata(c, season, config)
+        progress = practice.contest_progress(c, mine.get(c.id), config, metadata, season) if current_user else None
+        summaries.append(_summary(c, now, count, bound.get(c.platform, 0), metadata, progress))
+    return summaries
 
 
 def _find_online_contest(db, platform, external_id, *, lock=False):
@@ -493,9 +529,13 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
         members[user.id].handles.append(handle)
     bound = sorted(members.values(), key=lambda m: (m.current_rating is None, -(m.current_rating or 0), m.student_id))
 
+    season = practice.current_season(db)
+    config = practice.get_practice_config(db, season)
+    metadata = practice.practice_metadata(contest, season, config)
     result = ExternalContestResult
     results = [
         OnlineContestResultRow(
+            **practice.result_fields(contest, r, config, metadata, season),
             participation_type=r.participation_type,
             **_member_fields(user), team_rank=r.team_rank, global_rank=r.global_rank, is_active=user.is_active,
             handle=r.handle, handle_display=r.handle_display, solved_count=r.solved_count, points=r.points,
@@ -515,7 +555,7 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
     results = order_contest_results(results, platform=contest.platform)
     apply_team_first_blood(results)
     participants = sum(r.participation_type == "official" for r in results)
-    summary = _summary(contest, utcnow(), participants, len(bound))
+    summary = _summary(contest, utcnow(), participants, len(bound), metadata)
     return OnlineContestDetailResponse(
         contest=OnlineContestDetail(**summary.model_dump(), problems=contest.problems_json),
         results=results, bound_members=bound,
@@ -544,6 +584,7 @@ def refresh_online_standings(
         db.rollback()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     db.refresh(contest)
+    practice.recalculate_season_practice_ratings(db)
     response = _online_detail(db, contest)
     db.commit()
     return response

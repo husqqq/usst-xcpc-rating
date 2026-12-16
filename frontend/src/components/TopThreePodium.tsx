@@ -3,11 +3,16 @@ import { ChevronRight, ExternalLink } from 'lucide-react'
 import { UserAvatar } from './UserAvatar'
 import type { LeaderboardRow } from '../types'
 import { formatDelta, getCfRatingTier, getExternalProfileUrl, getExternalRatingTier } from '../utils/colors'
+import { formatHalfNumber } from '../utils/practiceRating'
 
 interface TopThreePodiumProps {
   topThree: LeaderboardRow[]
   seasonId: number
   selectedGrade?: string | null
+  ratingMode?: 'total' | 'contest' | 'practice'
+  practiceCap?: number
+  dailyCap?: number
+  weeklyCap?: number
 }
 
 function MedalEmblem({ place }: { place: 1 | 2 | 3 }) {
@@ -171,13 +176,27 @@ function PodiumCard({
   place,
   seasonId,
   selectedGrade,
+  ratingMode = 'total',
+  practiceCap = 200,
+  dailyCap = 6,
+  weeklyCap = 18,
 }: {
   row: LeaderboardRow
   place: 1 | 2 | 3
   seasonId: number
   selectedGrade?: string | null
+  ratingMode?: 'total' | 'contest' | 'practice'
+  practiceCap?: number
+  dailyCap?: number
+  weeklyCap?: number
 }) {
-  const tier = getCfRatingTier(row.current_rating)
+  const hasPractice = row.practice_rating !== undefined
+  const contestRating = row.elo_rating ?? row.current_rating
+  const practiceRating = row.practice_rating ?? 0
+  const isPracticeBoard = ratingMode === 'practice' && hasPractice
+  const displayRating =
+    ratingMode === 'total' && hasPractice ? (row.total_rating ?? contestRating + practiceRating) : contestRating
+  const tier = getCfRatingTier(displayRating)
   const deltaFmt = formatDelta(row.last_delta)
 
   const styleByPlace = {
@@ -258,36 +277,93 @@ function PodiumCard({
         </div>
 
         {/* Big Rating Number */}
-        <div className="mt-5 flex items-baseline justify-center gap-2.5">
-          <span
-            className={`font-bold tracking-tight tabular-nums ${styleByPlace.ratingSize}`}
-            style={{ color: tier.color }}
-          >
-            {row.current_rating}
-          </span>
-          {row.last_delta !== null && (
-            <span className={`font-mono text-lg ${deltaFmt.className}`}>{deltaFmt.text}</span>
-          )}
-        </div>
+        {isPracticeBoard ? (
+          <>
+            <div className="mt-5 flex items-baseline justify-center gap-1.5">
+              <span className={`font-bold tracking-tight text-emerald-600 tabular-nums ${styleByPlace.ratingSize}`}>
+                +{formatHalfNumber(practiceRating)}
+              </span>
+              <span className="font-mono text-base font-medium text-[#86868B]">
+                / {formatHalfNumber(practiceCap)}
+              </span>
+            </div>
 
-        <div className="mt-1.5 text-base font-medium" style={{ color: tier.color }}>
-          {tier.title}
-        </div>
+            <div className="mt-1.5 text-base font-medium text-emerald-700">
+              本赛季线上练习分
+            </div>
+
+            <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-black/[0.06] bg-[#F5F5F7] px-3 py-1 font-mono text-xs font-medium text-[#424245] tabular-nums">
+              <span>今日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(dailyCap)}</span>
+              <span className="text-black/25">·</span>
+              <span>本周 {formatHalfNumber(row.practice_week ?? 0)}/{formatHalfNumber(weeklyCap)}</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="mt-5 flex items-baseline justify-center gap-2.5">
+              <span
+                className={`font-bold tracking-tight tabular-nums ${styleByPlace.ratingSize}`}
+                style={{ color: tier.color }}
+              >
+                {formatHalfNumber(displayRating)}
+              </span>
+              {row.last_delta !== null && (
+                <span className={`font-mono text-lg ${deltaFmt.className}`}>{deltaFmt.text}</span>
+              )}
+            </div>
+
+            <div className="mt-1.5 text-base font-medium" style={{ color: tier.color }}>
+              {tier.title}
+            </div>
+
+            {hasPractice && (
+              <div
+                className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-3 py-1 text-xs font-medium text-[#424245] tabular-nums"
+                title={`综合 Rating = 竞赛分 (${contestRating}) + 赛季练习分 (${formatHalfNumber(practiceRating)} / ${formatHalfNumber(practiceCap)})`}
+              >
+                <span>竞赛分 {contestRating}</span>
+                <span className="text-black/25">+</span>
+                <span className="font-semibold text-emerald-700">
+                  练习 {formatHalfNumber(practiceRating)}
+                </span>
+              </div>
+            )}
+          </>
+        )}
 
         {/* Stats row */}
         <div className="mt-5 grid w-full grid-cols-2 gap-2 rounded-2xl bg-[#F5F5F7]/90 px-4 py-3 text-sm">
-          <div>
-            <div className="text-[#6E6E73]">最高 Rating</div>
-            <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
-              {row.max_rating}
-            </div>
-          </div>
-          <div className="border-l border-black/[0.06]">
-            <div className="text-[#6E6E73]">参赛场次</div>
-            <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
-              {row.contests_count} 场
-            </div>
-          </div>
+          {isPracticeBoard ? (
+            <>
+              <div>
+                <div className="text-[#6E6E73]">达标线上赛</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+                  {row.practice_contests_count ?? 0} 场
+                </div>
+              </div>
+              <div className="border-l border-black/[0.06]">
+                <div className="text-[#6E6E73]">竞赛分 / 综合分</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+                  {contestRating} / {formatHalfNumber(contestRating + practiceRating)}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <div className="text-[#6E6E73]">最高竞赛分</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+                  {row.max_rating}
+                </div>
+              </div>
+              <div className="border-l border-black/[0.06]">
+                <div className="text-[#6E6E73]">参赛场次</div>
+                <div className="mt-0.5 font-mono text-base font-semibold text-[#1D1D1F] tabular-nums">
+                  {row.contests_count} 场
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Codeforces, AtCoder & NowCoder profile details */}
@@ -335,20 +411,55 @@ function PodiumCard({
   )
 }
 
-export function TopThreePodium({ topThree, seasonId, selectedGrade }: TopThreePodiumProps) {
+export function TopThreePodium({
+  topThree,
+  seasonId,
+  selectedGrade,
+  ratingMode = 'total',
+  practiceCap = 200,
+  dailyCap = 6,
+  weeklyCap = 18,
+}: TopThreePodiumProps) {
   if (topThree.length === 0) return null
 
   return (
     <section aria-label={selectedGrade ? `${selectedGrade} 前三领奖台` : '前三领奖台'} className="pt-10 pb-2">
       <div className="grid grid-cols-1 gap-12 md:grid-cols-3 md:items-end md:gap-6">
         {topThree[0] && (
-          <PodiumCard row={topThree[0]} place={1} seasonId={seasonId} selectedGrade={selectedGrade} />
+          <PodiumCard
+            row={topThree[0]}
+            place={1}
+            seasonId={seasonId}
+            selectedGrade={selectedGrade}
+            ratingMode={ratingMode}
+            practiceCap={practiceCap}
+            dailyCap={dailyCap}
+            weeklyCap={weeklyCap}
+          />
         )}
         {topThree[1] && (
-          <PodiumCard row={topThree[1]} place={2} seasonId={seasonId} selectedGrade={selectedGrade} />
+          <PodiumCard
+            row={topThree[1]}
+            place={2}
+            seasonId={seasonId}
+            selectedGrade={selectedGrade}
+            ratingMode={ratingMode}
+            practiceCap={practiceCap}
+            dailyCap={dailyCap}
+            weeklyCap={weeklyCap}
+          />
         )}
         {topThree[2] && (
-          <PodiumCard row={topThree[2]} place={3} seasonId={seasonId} selectedGrade={selectedGrade} />
+          <PodiumCard
+            row={topThree[2]}
+            place={3}
+            seasonId={seasonId}
+            selectedGrade={selectedGrade}
+            ratingMode={ratingMode}
+            practiceCap={practiceCap}
+            dailyCap={dailyCap}
+            weeklyCap={weeklyCap}
+          />
         )}
       </div>
     </section>

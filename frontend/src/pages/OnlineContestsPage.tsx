@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Calendar,
+  CheckCircle2,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -9,11 +10,23 @@ import {
   EyeOff,
   ListChecks,
   RefreshCw,
+  Search,
+  Sparkles,
   Users,
+  X,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import type { OnlineContestSummary } from '../types'
+import {
+  classifyOnlineContest,
+  createDefaultPracticeConfig,
+  formatHalfNumber,
+  formatTierStepsSummary,
+  fromApiPracticeConfig,
+  getAutoSyncBadge,
+  type PracticeRatingConfig,
+} from '../utils/practiceRating'
 
 type PlatformFilter = '' | 'codeforces' | 'atcoder' | 'nowcoder'
 type PhaseFilter = 'all' | 'upcoming' | 'finished'
@@ -81,12 +94,14 @@ function ContestRowCard({
   isAdmin,
   togglingId,
   onToggleHidden,
+  practiceConfig,
 }: {
   contest: OnlineContestSummary
   nowMs: number
   isAdmin: boolean
   togglingId: number | null
   onToggleHidden: (contest: OnlineContestSummary) => void
+  practiceConfig: PracticeRatingConfig
 }) {
   const meta = PLATFORM_META[contest.platform] ?? {
     name: contest.platform,
@@ -96,8 +111,34 @@ function ContestRowCard({
   }
   const isCoding = contest.phase === 'CODING'
   const isBefore = contest.phase === 'BEFORE'
+  const isFinished = contest.phase === 'FINISHED'
   const isHidden = Boolean(contest.is_hidden)
   const detailPath = `/online-contests/${encodeURIComponent(contest.platform)}/${encodeURIComponent(contest.external_id)}`
+  const tierKey =
+    contest.practice_tier ?? classifyOnlineContest(contest.platform, contest.external_id, contest.title)
+  const tierCfg = tierKey ? practiceConfig.tiers[tierKey as keyof typeof practiceConfig.tiers] : null
+  const seasonStartMs = practiceConfig.seasonStartAt ? new Date(`${practiceConfig.seasonStartAt}:00+08:00`).getTime() : 0
+  const inCurrentSeason = !seasonStartMs || new Date(contest.start_time).getTime() >= seasonStartMs
+  const isPracticeScored =
+    contest.is_practice_eligible !== undefined
+      ? contest.is_practice_eligible
+      : Boolean(practiceConfig.enabled && tierCfg?.enabled && inCurrentSeason && !isHidden)
+  const effectiveSteps = contest.practice_effective_steps ?? tierCfg?.steps ?? []
+  const tierShortLabel = contest.has_custom_steps
+    ? `${tierCfg?.shortLabel ?? contest.practice_tier_label ?? '自定义'}·自定义`
+    : (tierCfg?.shortLabel ?? contest.practice_tier_label ?? tierKey)
+  const syncBadge = isFinished
+    ? getAutoSyncBadge(contest.start_time, contest.duration_seconds, practiceConfig.syncSchedule, nowMs)
+    : null
+  const myProgress = !isBefore ? (contest.my_progress ?? null) : null
+  const participationText =
+    myProgress?.participation_type === 'official'
+      ? '正式赛'
+      : myProgress?.participation_type === 'virtual'
+        ? 'VP'
+        : myProgress?.participation_type === 'upsolve'
+          ? '补题'
+          : '未参与'
 
   return (
     <div
@@ -132,6 +173,44 @@ function ContestRowCard({
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
               <EyeOff className="h-3 w-3" />
               已隐藏
+            </span>
+          )}
+
+          {practiceConfig.enabled && (
+            isPracticeScored ? (
+              <span
+                title={`${contest.practice_tier_label ?? tierCfg?.label ?? '自定义规则'}：${formatTierStepsSummary(effectiveSteps)}`}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${
+                  contest.has_custom_steps
+                    ? 'bg-violet-50 text-violet-700 ring-violet-200/80'
+                    : 'bg-emerald-50 text-emerald-700 ring-emerald-200/80'
+                }`}
+              >
+                <Sparkles className="h-3 w-3" />
+                {tierShortLabel}
+              </span>
+            ) : (
+              <span
+                title={
+                  !inCurrentSeason
+                    ? '开赛时间早于当前赛季开始时间，补题不计入本赛季练习分'
+                    : contest.practice_enabled === false
+                      ? '管理员已将本场设为不计练习分'
+                      : '该赛种不在练习分统计范围内（如 AGC / 牛客多校 / 寒暑假营等）'
+                }
+                className="inline-flex shrink-0 items-center rounded-full bg-black/[0.04] px-2.5 py-0.5 text-xs font-medium text-[#86868B]"
+              >
+                {!inCurrentSeason ? '往季不计分' : '不计练习分'}
+              </span>
+            )
+          )}
+
+          {syncBadge && inCurrentSeason && (
+            <span
+              title={syncBadge.detail}
+              className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${syncBadge.toneClass}`}
+            >
+              {syncBadge.shortLabel}
             </span>
           )}
 
@@ -175,6 +254,42 @@ function ContestRowCard({
                 <span className="inline-flex items-center gap-1.5">
                   <ListChecks className="h-4 w-4 text-[#86868B]" />
                   {contest.problems_count} 题
+                </span>
+              )}
+              {myProgress && (
+                <span
+                  title={
+                    myProgress.participation_type === 'none'
+                      ? `我的记录：暂未参赛或补题（0 / ${myProgress.total_count}）`
+                      : `我的过题（${participationText}）：已通过 ${myProgress.solved_count} / ${myProgress.total_count} 题${
+                          myProgress.has_merged_subproblems
+                            ? `（子题合并后 ${myProgress.merged_slots} / ${myProgress.total_slots} 槽）`
+                            : ''
+                        }${myProgress.matched_label ? ` · 命中 ${myProgress.matched_label}` : ''}`
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                    myProgress.earned_points > 0
+                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
+                      : myProgress.solved_count > 0
+                        ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200/80'
+                        : 'bg-black/[0.04] text-[#86868B]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    我的过题{' '}
+                    <strong className="font-mono">
+                      {myProgress.has_merged_subproblems
+                        ? `${myProgress.merged_slots}/${myProgress.total_slots}`
+                        : `${myProgress.solved_count}/${myProgress.total_count}`}
+                    </strong>
+                    {myProgress.has_merged_subproblems ? ' 槽' : ''}
+                  </span>
+                  {myProgress.earned_points > 0 && (
+                    <span className="rounded-full bg-emerald-600 px-1.5 py-0.2 font-mono text-[11px] font-bold text-white">
+                      +{formatHalfNumber(myProgress.earned_points)}
+                    </span>
+                  )}
                 </span>
               )}
             </>
@@ -240,6 +355,12 @@ export function OnlineContestsPage() {
   const isAdmin = user?.role === 'admin'
   const [platform, setPlatform] = useState<PlatformFilter>('')
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>('all')
+  const [searchText, setSearchText] = useState('')
+  const [onlyScored, setOnlyScored] = useState(false)
+  const [onlyCurrentSeason, setOnlyCurrentSeason] = useState(false)
+  const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
+    createDefaultPracticeConfig()
+  )
   const [showHidden, setShowHidden] = useState(false)
   const [upcomingDays, setUpcomingDays] = useState<number | null>(null)
   const [savingWindow, setSavingWindow] = useState(false)
@@ -250,6 +371,13 @@ export function OnlineContestsPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    api
+      .getPracticeRatingConfig()
+      .then((cfg) => setPracticeConfig(fromApiPracticeConfig(cfg)))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30000)
@@ -264,7 +392,8 @@ export function OnlineContestsPage() {
         api.listOnlineContests({
           platform: platform || undefined,
           include_hidden: isAdmin && showHidden,
-          limit: 100,
+          current_season_only: onlyCurrentSeason,
+          limit: 300,
         }),
         api.getOnlineContestSettings().catch(() => ({ upcoming_days: null })),
       ])
@@ -275,7 +404,7 @@ export function OnlineContestsPage() {
     } finally {
       setLoading(false)
     }
-  }, [platform, isAdmin, showHidden])
+  }, [platform, isAdmin, showHidden, onlyCurrentSeason])
 
   useEffect(() => {
     void loadContests()
@@ -336,24 +465,54 @@ export function OnlineContestsPage() {
     }
   }
 
+  const filteredContests = useMemo(() => {
+    const kw = searchText.trim().toLowerCase()
+    const seasonStartMs = practiceConfig.seasonStartAt
+      ? new Date(`${practiceConfig.seasonStartAt}:00+08:00`).getTime()
+      : 0
+    return contests.filter((c) => {
+      if (kw && !c.title.toLowerCase().includes(kw) && !c.external_id.toLowerCase().includes(kw)) {
+        return false
+      }
+      const inSeason = !seasonStartMs || new Date(c.start_time).getTime() >= seasonStartMs
+      if (onlyCurrentSeason && c.phase === 'FINISHED' && !inSeason) {
+        return false
+      }
+      if (onlyScored) {
+        const eligible =
+          c.is_practice_eligible !== undefined
+            ? c.is_practice_eligible
+            : Boolean(
+                inSeason &&
+                  (() => {
+                    const key = classifyOnlineContest(c.platform, c.external_id, c.title)
+                    return key && practiceConfig.tiers[key]?.enabled
+                  })()
+              )
+        if (!eligible) return false
+      }
+      return true
+    })
+  }, [contests, searchText, onlyScored, onlyCurrentSeason, practiceConfig])
+
   const upcomingList = useMemo(
     () =>
-      contests
+      filteredContests
         .filter((c) => c.phase === 'CODING' || c.phase === 'BEFORE')
         .sort((a, b) => {
           if (a.phase === 'CODING' && b.phase !== 'CODING') return -1
           if (b.phase === 'CODING' && a.phase !== 'CODING') return 1
           return new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
         }),
-    [contests]
+    [filteredContests]
   )
 
   const finishedList = useMemo(
     () =>
-      contests
+      filteredContests
         .filter((c) => c.phase === 'FINISHED')
         .sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime()),
-    [contests]
+    [filteredContests]
   )
 
   return (
@@ -441,7 +600,7 @@ export function OnlineContestsPage() {
         <div className="inline-flex rounded-full bg-black/[0.06] p-1">
           {(
             [
-              { id: 'all', label: `全部 (${contests.length})` },
+              { id: 'all', label: `全部 (${filteredContests.length})` },
               { id: 'upcoming', label: `即将开始 / 进行中 (${upcomingList.length})` },
               { id: 'finished', label: `已结束 (${finishedList.length})` },
             ] as const
@@ -459,6 +618,60 @@ export function OnlineContestsPage() {
               {tab.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Practice sync info & search bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-black/[0.06] bg-white/90 p-4 shadow-xs lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#86868B]" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜索比赛名或编号..."
+              className="h-10 w-full rounded-xl border border-black/[0.08] bg-[#FAFAFC] pl-9 pr-8 text-sm text-[#1D1D1F] placeholder:text-[#86868B] focus:border-[#0071E3] focus:bg-white focus:outline-none"
+            />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-full p-1 text-[#86868B] hover:bg-black/[0.06]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-black/[0.08] bg-[#FAFAFC] px-3.5 text-sm font-medium text-[#424245] hover:bg-black/[0.03]">
+            <input
+              type="checkbox"
+              checked={onlyScored}
+              onChange={(e) => setOnlyScored(e.target.checked)}
+              className="h-4 w-4 accent-[#0071E3]"
+            />
+            仅看计练习分赛种
+          </label>
+          <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl border border-black/[0.08] bg-[#FAFAFC] px-3.5 text-sm font-medium text-[#424245] hover:bg-black/[0.03]">
+            <input
+              type="checkbox"
+              checked={onlyCurrentSeason}
+              onChange={(e) => setOnlyCurrentSeason(e.target.checked)}
+              className="h-4 w-4 accent-[#0071E3]"
+            />
+            仅看本赛季开始后
+          </label>
+        </div>
+
+        <div className="text-xs leading-relaxed text-[#6E6E73]">
+          <span className="mr-1.5 inline-flex rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+            练习分策略
+          </span>
+          已结束保留本赛季（{practiceConfig.seasonStartAt.slice(0, 10)} 起）全部比赛；结束{' '}
+          {practiceConfig.syncSchedule.hotDays} 天内每 {practiceConfig.syncSchedule.hotHours}h 自动同步，
+          {practiceConfig.syncSchedule.hotDays}~{practiceConfig.syncSchedule.warmDays} 天每{' '}
+          {Math.round(practiceConfig.syncSchedule.warmHours / 24)} 天，超过{' '}
+          {practiceConfig.syncSchedule.coldDays} 天停止自动更新，随时可进详情手动刷新。
         </div>
       </div>
 
@@ -512,6 +725,7 @@ export function OnlineContestsPage() {
                       isAdmin={isAdmin}
                       togglingId={togglingId}
                       onToggleHidden={handleToggleHidden}
+                      practiceConfig={practiceConfig}
                     />
                   ))}
                 </div>
@@ -543,6 +757,7 @@ export function OnlineContestsPage() {
                       isAdmin={isAdmin}
                       togglingId={togglingId}
                       onToggleHidden={handleToggleHidden}
+                      practiceConfig={practiceConfig}
                     />
                   ))}
                 </div>

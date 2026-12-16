@@ -41,6 +41,8 @@ export interface SeasonOut {
   replay_updated_at?: string | null
   is_frozen?: boolean
   frozen_at?: string | null
+  start_at?: string
+  end_at?: string | null
   created_at: string
   contests_count: number
 }
@@ -111,6 +113,12 @@ export interface LeaderboardRow {
   grade: string | null
   avatar_url?: string | null
   current_rating: number
+  elo_rating?: number
+  practice_rating?: number
+  practice_today?: number
+  practice_week?: number
+  practice_contests_count?: number
+  total_rating?: number
   max_rating: number
   contests_count: number
   last_delta: number | null
@@ -373,13 +381,121 @@ export interface UserProfileResponse {
   season: SeasonOut
   season_rating_visible?: boolean
   current_rating: number
+  elo_rating?: number
+  practice_rating?: number
+  practice_today?: number
+  practice_week?: number
+  practice_contests_count?: number
+  total_rating?: number
   max_rating: number
   contests_count: number
   history: ProfileRatingPoint[]
   external_ratings: ExternalRatingOut[]
   training_summary: TrainingSummaryOut
+  practice_summary?: PracticeSummaryApi | null
   honors?: UserHonorOut[]
   honor_summary?: UserHonorSummaryOut
+}
+
+export type PracticeRuleMatchApi =
+  | { kind: 'exact'; count: number }
+  | { kind: 'from_top'; offset: number }
+
+export interface PracticeTierStepApi {
+  match: PracticeRuleMatchApi
+  points: number
+}
+
+export interface PracticeTierConfigApi {
+  key: string
+  platform: 'codeforces' | 'atcoder' | 'nowcoder'
+  label: string
+  short_label: string
+  description: string
+  enabled: boolean
+  steps: PracticeTierStepApi[]
+}
+
+export interface PracticeSyncScheduleApi {
+  hot_days: number
+  hot_hours: number
+  warm_days: number
+  warm_hours: number
+  cold_days: number
+  cold_hours: number
+}
+
+export interface PracticeRatingConfigApi {
+  enabled: boolean
+  daily_cap: number
+  weekly_cap: number
+  season_cap: number
+  season_start_at: string | null
+  merge_subproblems: boolean
+  sync_schedule: PracticeSyncScheduleApi
+  tiers: Record<string, PracticeTierConfigApi>
+}
+
+export interface PracticeContributionApi {
+  id: string
+  contest_id: number
+  platform: 'codeforces' | 'atcoder' | 'nowcoder' | string
+  external_id: string
+  title: string
+  tier_key: string | null
+  contest_date: string
+  participation_type: 'official' | 'virtual' | 'upsolve' | string
+  total_slots: number
+  solved_slots: number
+  slot_labels: string[]
+  ac_time: number
+  ac_date: string
+  week_key: string
+  raw_points: number
+  matched_label: string
+}
+
+export interface PracticeDailyLedgerApi {
+  date: string
+  week_key: string
+  raw_points: number
+  after_daily_cap: number
+  daily_capped: boolean
+  contests: string[]
+}
+
+export interface PracticeWeeklyLedgerApi {
+  week_key: string
+  week_label: string
+  sum_daily_points: number
+  after_weekly_cap: number
+  weekly_capped: boolean
+  days_count: number
+}
+
+export interface PracticeSummaryApi {
+  total_points: number
+  raw_points_total: number
+  season_cap: number
+  today_points: number
+  daily_cap: number
+  this_week_points: number
+  weekly_cap: number
+  contests_scored_count: number
+  contributions: PracticeContributionApi[]
+  daily_ledger: PracticeDailyLedgerApi[]
+  weekly_ledger: PracticeWeeklyLedgerApi[]
+}
+
+export interface MyContestProgressApi {
+  solved_count: number
+  total_count: number
+  merged_slots: number
+  total_slots: number
+  has_merged_subproblems: boolean
+  participation_type: 'official' | 'virtual' | 'upsolve' | 'none' | string
+  earned_points: number
+  matched_label: string | null
 }
 
 export type MatchStatus = 'matched_id' | 'matched_name' | 'ambiguous_name' | 'unmatched' | 'manual'
@@ -536,6 +652,7 @@ export interface OnlineContestProblem {
 }
 
 export interface OnlineProblemCell {
+  ac_time?: number | null
   status: 'ac' | 'upsolved' | 'wa' | 'none'
   time_seconds?: number | null
   wrong_count?: number
@@ -557,6 +674,15 @@ export interface OnlineContestSummary {
   bound_members_count: number
   standings_synced_at: string | null
   is_hidden?: boolean
+  practice_tier?: string | null
+  practice_tier_label?: string | null
+  practice_enabled?: boolean | null
+  practice_tier_override?: string | null
+  practice_steps_override?: PracticeTierStepApi[] | null
+  practice_effective_steps?: PracticeTierStepApi[]
+  is_practice_eligible?: boolean
+  has_custom_steps?: boolean
+  my_progress?: MyContestProgressApi | null
 }
 
 export interface OnlineContestDetail extends OnlineContestSummary {
@@ -564,6 +690,8 @@ export interface OnlineContestDetail extends OnlineContestSummary {
 }
 
 export interface OnlineContestResultRow {
+  practice_points?: number
+  merged_solved_slots?: number
   participation_type?: OnlineParticipationType
   team_rank: number | null
   global_rank: number | null
@@ -614,6 +742,13 @@ export interface UpcomingContestCard {
   location?: string | null
   url?: string | null
   note?: string | null
+}
+
+export interface AdminLogsResponse {
+  channel: 'app' | 'error'
+  file_exists: boolean
+  total_matched: number
+  lines: string[]
 }
 
 export interface OfflineContestOut {
