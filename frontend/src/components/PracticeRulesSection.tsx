@@ -52,8 +52,6 @@ const PLATFORM_META: {
 
 export function PracticeRulesSection({ config }: PracticeRulesSectionProps) {
   const startDisplay = config.seasonStartAt ? config.seasonStartAt.replace('T', ' ') : '赛季开始时间'
-  const warmDaysInterval = Math.round((config.syncSchedule.warmHours / 24) * 10) / 10
-  const coldDaysInterval = Math.round((config.syncSchedule.coldHours / 24) * 10) / 10
 
   return (
     <section id="practice-rules" className="apple-card space-y-6 p-6 sm:p-7">
@@ -182,18 +180,13 @@ export function PracticeRulesSection({ config }: PracticeRulesSectionProps) {
         })}
       </div>
 
-      {/* Auto-Sync Cadence Footer */}
+      {/* Manual Sync Hint Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#0071E3]/15 bg-[#0071E3]/[0.04] px-4 py-3 text-xs text-[#424245]">
         <div className="flex flex-wrap items-center gap-2">
           <Clock className="h-4 w-4 shrink-0 text-[#0071E3]" />
           <span>
-            <strong>在线比赛自动同步机制：</strong>
-            结束 ≤ {config.syncSchedule.hotDays} 天每 <strong>{config.syncSchedule.hotHours}h</strong> 自动更新 ·{' '}
-            {config.syncSchedule.hotDays}~{config.syncSchedule.warmDays} 天每{' '}
-            <strong>{warmDaysInterval} 天</strong>更新 ·{' '}
-            {config.syncSchedule.warmDays}~{config.syncSchedule.coldDays} 天每{' '}
-            <strong>{coldDaysInterval} 天</strong>更新 · 超过{' '}
-            <strong>{config.syncSchedule.coldDays} 天</strong>停止自动同步，队员补题后随时可在对应比赛页点「刷新本场数据」即时计分。
+            <strong>过题同步说明：</strong>
+            赛后系统会自动同步近期比赛赛况，队员完成 VP 或赛后补题后，也可随时进入对应在线比赛详情页点击「刷新本场数据」即时更新练习分。
           </span>
         </div>
       </div>

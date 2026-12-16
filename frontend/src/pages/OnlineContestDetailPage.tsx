@@ -35,7 +35,6 @@ import {
   formatHalfNumber,
   formatTierStepsSummary,
   fromApiPracticeConfig,
-  getAutoSyncBadge,
   normalizeProblemSlot,
   type PracticeRatingConfig,
 } from '../utils/practiceRating'
@@ -309,10 +308,6 @@ export function OnlineContestDetailPage() {
   )
   const totalMergedSlots = mergedProblemSlots.size
   const hasMergedSubproblems = contest.problems.length > totalMergedSlots
-  const syncBadge =
-    contest.phase === 'FINISHED'
-      ? getAutoSyncBadge(contest.start_time, contest.duration_seconds, practiceConfig.syncSchedule)
-      : null
   const isAdmin = user?.role === 'admin'
 
   return (
@@ -364,14 +359,6 @@ export function OnlineContestDetailPage() {
                   {!inCurrentSeason ? '往季比赛 · 不计练习分' : '不计练习分'}
                 </span>
               )
-            )}
-            {syncBadge && inCurrentSeason && (
-              <span
-                title={syncBadge.detail}
-                className={`inline-flex rounded-full px-3 py-0.5 text-xs font-medium ${syncBadge.toneClass}`}
-              >
-                {syncBadge.label}
-              </span>
             )}
           </div>
 

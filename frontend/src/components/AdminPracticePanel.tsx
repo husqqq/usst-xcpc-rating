@@ -13,11 +13,10 @@ import {
 import { api } from '../api/client'
 import {
   createDefaultPracticeConfig,
-  evaluateContestPracticeScore,
-  formatHalfNumber,
   formatTierStepsSummary,
   fromApiPracticeConfig,
   roundHalf,
+  sortTierSteps,
   TIER_ORDER,
   toApiPracticeConfig,
   type PracticeContestTierKey,
@@ -76,11 +75,6 @@ export function AdminPracticePanel({
   const [recalculating, setRecalculating] = useState(false)
   const [dirty, setDirty] = useState(false)
 
-  // Live simulator state
-  const [simTier, setSimTier] = useState<PracticeContestTierKey>('cf_div2')
-  const [simTotalSlots, setSimTotalSlots] = useState(6)
-  const [simSolvedSlots, setSimSolvedSlots] = useState(4)
-
   const currentSeason = seasons.find((s) => s.is_current) ?? seasons[0]
 
   useEffect(() => {
@@ -113,7 +107,17 @@ export function AdminPracticePanel({
   const handleSave = async () => {
     setSaving(true)
     try {
-      const saved = await api.adminUpdatePracticeRatingConfig(toApiPracticeConfig(config))
+      const sortedConfig: PracticeRatingConfig = {
+        ...config,
+        tiers: { ...config.tiers },
+      }
+      for (const k of TIER_ORDER) {
+        sortedConfig.tiers[k] = {
+          ...sortedConfig.tiers[k],
+          steps: sortTierSteps(sortedConfig.tiers[k].steps),
+        }
+      }
+      const saved = await api.adminUpdatePracticeRatingConfig(toApiPracticeConfig(sortedConfig))
       setConfig(fromApiPracticeConfig(saved))
       setDirty(false)
       await onReloadSeasons()
@@ -148,26 +152,41 @@ export function AdminPracticePanel({
   const updateTierStep = (
     tierKey: PracticeContestTierKey,
     stepIdx: number,
-    nextStep: PracticeTierStep
+    nextStep: PracticeTierStep,
+    autoSort = false
   ) => {
     updateConfig((prev) => {
       const tier = prev.tiers[tierKey]
-      const steps = tier.steps.map((s, i) => (i === stepIdx ? nextStep : s))
+      const updated = tier.steps.map((s, i) => (i === stepIdx ? nextStep : s))
+      const steps = autoSort ? sortTierSteps(updated) : updated
       return { ...prev, tiers: { ...prev.tiers, [tierKey]: { ...tier, steps } } }
+    })
+  }
+
+  const sortTierStepsInPlace = (tierKey: PracticeContestTierKey) => {
+    setConfig((prev) => {
+      const tier = prev.tiers[tierKey]
+      return { ...prev, tiers: { ...prev.tiers, [tierKey]: { ...tier, steps: sortTierSteps(tier.steps) } } }
     })
   }
 
   const addTierStep = (tierKey: PracticeContestTierKey) => {
     updateConfig((prev) => {
       const tier = prev.tiers[tierKey]
-      const last = tier.steps[tier.steps.length - 1]
+      const sorted = sortTierSteps(tier.steps)
+      const exactSteps = sorted.filter((s) => s.match.kind === 'exact')
+      const lastExact = exactSteps[exactSteps.length - 1]
+      const last = sorted[sorted.length - 1]
       const nextStep: PracticeTierStep =
-        last && last.match.kind === 'exact'
-          ? { match: { kind: 'exact', count: last.match.count + 1 }, points: roundHalf(last.points + 0.5) }
+        lastExact && lastExact.match.kind === 'exact'
+          ? {
+              match: { kind: 'exact', count: lastExact.match.count + 1 },
+              points: roundHalf(lastExact.points + 0.5),
+            }
           : { match: { kind: 'exact', count: 4 }, points: roundHalf((last?.points ?? 0.5) + 0.5) }
       return {
         ...prev,
-        tiers: { ...prev.tiers, [tierKey]: { ...tier, steps: [...tier.steps, nextStep] } },
+        tiers: { ...prev.tiers, [tierKey]: { ...tier, steps: sortTierSteps([...sorted, nextStep]) } },
       }
     })
   }
@@ -179,8 +198,6 @@ export function AdminPracticePanel({
       return { ...prev, tiers: { ...prev.tiers, [tierKey]: { ...tier, steps } } }
     })
   }
-
-  const simResult = evaluateContestPracticeScore(config.tiers[simTier], simTotalSlots, simSolvedSlots)
 
   return (
     <div className="space-y-6">
@@ -469,60 +486,6 @@ export function AdminPracticePanel({
         </div>
       </div>
 
-      {/* Live Quick Simulator */}
-      <div className="apple-card flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="rounded-full bg-[#1D1D1F] px-3 py-1 text-xs font-semibold text-white">
-            即时试算器
-          </span>
-          <select
-            value={simTier}
-            onChange={(e) => setSimTier(e.target.value as PracticeContestTierKey)}
-            className={inputCls}
-          >
-            {TIER_ORDER.map((k) => (
-              <option key={k} value={k}>
-                {config.tiers[k].label}
-              </option>
-            ))}
-          </select>
-          <label className="inline-flex items-center gap-1.5 text-xs text-[#6E6E73]">
-            合并后总槽位 N
-            <input
-              type="number"
-              min={1}
-              max={15}
-              value={simTotalSlots}
-              onChange={(e) => setSimTotalSlots(Math.max(1, Number(e.target.value) || 1))}
-              className="h-9 w-14 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-sm text-[#1D1D1F]"
-            />
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-xs text-[#6E6E73]">
-            过题槽位 k
-            <input
-              type="number"
-              min={0}
-              max={simTotalSlots}
-              value={simSolvedSlots}
-              onChange={(e) => setSimSolvedSlots(Math.max(0, Number(e.target.value) || 0))}
-              className="h-9 w-14 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-sm text-[#1D1D1F]"
-            />
-          </label>
-        </div>
-        <div className="flex items-center gap-2 font-mono text-sm">
-          <span className="text-[#6E6E73]">单场得分：</span>
-          {simResult.points > 0 ? (
-            <span className="rounded-full bg-emerald-100 px-3 py-1 text-base font-bold text-emerald-700">
-              +{formatHalfNumber(simResult.points)}
-            </span>
-          ) : (
-            <span className="rounded-full bg-black/[0.06] px-3 py-1 text-sm font-medium text-[#6E6E73]">
-              0（未达起评档）
-            </span>
-          )}
-        </div>
-      </div>
-
       {/* Section 3: 13 Contest Tiers Editor */}
       {PLATFORM_GROUPS.map((group) => {
         const groupTiers = TIER_ORDER.map((k) => config.tiers[k]).filter((t) => t.platform === group.id)
@@ -587,7 +550,7 @@ export function AdminPracticePanel({
                                 v === 'exact'
                                   ? { kind: 'exact', count: step.match.kind === 'exact' ? step.match.count : 4 }
                                   : { kind: 'from_top', offset: Number(v.replace('from_top_', '')) }
-                              updateTierStep(tier.key, idx, { ...step, match: nextMatch })
+                              updateTierStep(tier.key, idx, { ...step, match: nextMatch }, true)
                             }}
                             className="h-8 rounded-lg border border-black/10 bg-white px-2 text-xs font-medium text-[#1D1D1F]"
                           >
@@ -611,6 +574,7 @@ export function AdminPracticePanel({
                                     match: { kind: 'exact', count: Math.max(1, Number(e.target.value) || 1) },
                                   })
                                 }
+                                onBlur={() => sortTierStepsInPlace(tier.key)}
                                 className="h-8 w-14 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-xs font-semibold"
                               />
                               <span>题</span>
@@ -631,6 +595,7 @@ export function AdminPracticePanel({
                                   points: Math.max(0.5, Number(e.target.value) || 0.5),
                                 })
                               }
+                              onBlur={() => sortTierStepsInPlace(tier.key)}
                               className="h-8 w-16 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-xs font-bold text-emerald-700"
                             />
                             <span className="text-[#6E6E73]">分</span>

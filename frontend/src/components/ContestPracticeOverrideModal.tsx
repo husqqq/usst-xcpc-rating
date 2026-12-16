@@ -3,6 +3,7 @@ import { Plus, RotateCcw, Save, SlidersHorizontal, Trash2, X } from 'lucide-reac
 import {
   formatTierStepsSummary,
   roundHalf,
+  sortTierSteps,
   TIER_ORDER,
   type PracticeRatingConfig,
   type PracticeRuleMatch,
@@ -85,18 +86,27 @@ export function ContestPracticeOverrideModal({
 
   if (!open) return null
 
-  const updateStep = (idx: number, next: PracticeTierStep) => {
-    setSteps((prev) => prev.map((s, i) => (i === idx ? next : s)))
+  const updateStep = (idx: number, next: PracticeTierStep, autoSort = false) => {
+    setSteps((prev) => {
+      const updated = prev.map((s, i) => (i === idx ? next : s))
+      return autoSort ? sortTierSteps(updated) : updated
+    })
   }
 
   const addStep = () => {
     setSteps((prev) => {
-      const last = prev[prev.length - 1]
+      const sorted = sortTierSteps(prev)
+      const exactSteps = sorted.filter((s) => s.match.kind === 'exact')
+      const lastExact = exactSteps[exactSteps.length - 1]
+      const last = sorted[sorted.length - 1]
       const next: PracticeTierStep =
-        last && last.match.kind === 'exact'
-          ? { match: { kind: 'exact', count: last.match.count + 1 }, points: roundHalf(last.points + 0.5) }
+        lastExact && lastExact.match.kind === 'exact'
+          ? {
+              match: { kind: 'exact', count: lastExact.match.count + 1 },
+              points: roundHalf(lastExact.points + 0.5),
+            }
           : { match: { kind: 'exact', count: 4 }, points: roundHalf((last?.points ?? 0.5) + 0.5) }
-      return [...prev, next]
+      return sortTierSteps([...sorted, next])
     })
   }
 
@@ -120,13 +130,15 @@ export function ContestPracticeOverrideModal({
       return
     }
     const sanitizedSteps = useCustomSteps
-      ? steps.map((s) => ({
-          match:
-            s.match.kind === 'exact'
-              ? { kind: 'exact' as const, count: Math.max(1, Math.round(s.match.count)) }
-              : { kind: 'from_top' as const, offset: Math.max(0, Math.round(s.match.offset)) },
-          points: Math.max(0.5, roundHalf(s.points)),
-        }))
+      ? sortTierSteps(
+          steps.map((s) => ({
+            match:
+              s.match.kind === 'exact'
+                ? { kind: 'exact' as const, count: Math.max(1, Math.round(s.match.count)) }
+                : { kind: 'from_top' as const, offset: Math.max(0, Math.round(s.match.offset)) },
+            points: Math.max(0.5, roundHalf(s.points)),
+          }))
+        )
       : null
 
     await onSave({
@@ -257,7 +269,7 @@ export function ContestPracticeOverrideModal({
                             v === 'exact'
                               ? { kind: 'exact', count: step.match.kind === 'exact' ? step.match.count : 4 }
                               : { kind: 'from_top', offset: Number(v.replace('from_top_', '')) }
-                          updateStep(idx, { ...step, match: nextMatch })
+                          updateStep(idx, { ...step, match: nextMatch }, true)
                         }}
                         className="h-8 rounded-lg border border-black/10 bg-[#FAFAFC] px-2 text-xs font-medium text-[#1D1D1F]"
                       >
@@ -281,6 +293,7 @@ export function ContestPracticeOverrideModal({
                                 match: { kind: 'exact', count: Math.max(1, Number(e.target.value) || 1) },
                               })
                             }
+                            onBlur={() => setSteps((prev) => sortTierSteps(prev))}
                             className="h-8 w-14 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-xs font-semibold"
                           />
                           <span>题</span>
@@ -301,6 +314,7 @@ export function ContestPracticeOverrideModal({
                               points: Math.max(0.5, Number(e.target.value) || 0.5),
                             })
                           }
+                          onBlur={() => setSteps((prev) => sortTierSteps(prev))}
                           className="h-8 w-16 rounded-lg border border-black/10 bg-white px-2 text-center font-mono text-xs font-bold text-emerald-700"
                         />
                         <span className="text-[#6E6E73]">分</span>

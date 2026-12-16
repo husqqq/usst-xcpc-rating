@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import {
   Archive,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Flame,
   Info,
@@ -53,6 +55,8 @@ function ProgressBar({ value, max, tone }: { value: number; max: number; tone: '
   )
 }
 
+const COLLAPSED_PREVIEW_COUNT = 3
+
 export function PracticeRatingCard({
   summary,
   config,
@@ -61,6 +65,9 @@ export function PracticeRatingCard({
   isFrozen = false,
 }: PracticeRatingCardProps) {
   const [innerTab, setInnerTab] = useState<'contests' | 'ledger' | 'rules'>('contests')
+  const [contestsExpanded, setContestsExpanded] = useState(false)
+  const [dailyExpanded, setDailyExpanded] = useState(false)
+  const [weeklyExpanded, setWeeklyExpanded] = useState(false)
 
   if (!isCurrentSeason || isFrozen) {
     return (
@@ -208,93 +215,134 @@ export function PracticeRatingCard({
       </div>
 
       {/* TAB 1: Contest Contributions */}
-      {innerTab === 'contests' && (
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-black/[0.06] text-sm">
-            <thead className="bg-[#FAFAFC] text-xs font-semibold text-[#6E6E73]">
-              <tr className="whitespace-nowrap">
-                <th className="px-4 py-3 text-left">线上比赛</th>
-                <th className="px-3 py-3 text-center">识别赛种</th>
-                <th className="px-3 py-3 text-center">方式</th>
-                <th className="px-3 py-3 text-center">有效过题槽位</th>
-                <th className="px-3 py-3 text-center">达标日期</th>
-                <th className="px-4 py-3 text-right">档位得分</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-black/[0.05]">
-              {summary.contributions.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-6 py-10 text-center text-sm text-[#86868B]">
-                    本赛季暂无线场比赛练习分入账，前往「在线比赛」参赛或补题并刷新榜单后即可计分
-                  </td>
+      {innerTab === 'contests' && (() => {
+        const hasMore = summary.contributions.length > COLLAPSED_PREVIEW_COUNT
+        const visibleContributions =
+          contestsExpanded || !hasMore
+            ? summary.contributions
+            : summary.contributions.slice(0, COLLAPSED_PREVIEW_COUNT)
+        return (
+        <div className="space-y-3">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-black/[0.06] text-sm">
+              <thead className="bg-[#FAFAFC] text-xs font-semibold text-[#6E6E73]">
+                <tr className="whitespace-nowrap">
+                  <th className="px-4 py-3 text-left">线上比赛</th>
+                  <th className="px-3 py-3 text-center">识别赛种</th>
+                  <th className="px-3 py-3 text-center">方式</th>
+                  <th className="px-3 py-3 text-center">有效过题槽位</th>
+                  <th className="px-3 py-3 text-center">达标日期</th>
+                  <th className="px-4 py-3 text-right">档位得分</th>
                 </tr>
-              ) : summary.contributions.map((c) => {
-                const pBadge = PLATFORM_BADGE[c.platform] ?? PLATFORM_BADGE.codeforces
-                const modeBadge = PARTICIPATION_BADGE[c.participationType] ?? PARTICIPATION_BADGE.official
-                const tierCfg = c.tierKey ? config.tiers[c.tierKey as keyof typeof config.tiers] : null
-                const detailHref = `/online-contests/${encodeURIComponent(c.platform)}/${encodeURIComponent(c.externalId)}`
-                return (
-                  <tr key={c.id} className="transition-colors hover:bg-[#F5F5F7]/65">
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-bold ${pBadge.cls}`}>
-                          {pBadge.label}
-                        </span>
-                        <Link
-                          to={detailHref}
-                          className="font-medium text-[#1D1D1F] transition-colors hover:text-[#0071E3] hover:underline"
-                        >
-                          {c.title}
-                        </Link>
-                      </div>
-                      {c.mergedNote && (
-                        <div className="mt-1 inline-flex items-center gap-1 text-xs text-[#86868B]">
-                          <Layers className="h-3 w-3" />
-                          {c.mergedNote}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 text-center whitespace-nowrap">
-                      <span className="inline-flex rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-semibold text-[#424245]">
-                        {tierCfg?.shortLabel ?? c.tierKey}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 text-center whitespace-nowrap">
-                      <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${modeBadge.cls}`}>
-                        {modeBadge.label}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3 text-center whitespace-nowrap font-mono tabular-nums">
-                      <div className="font-semibold text-[#1D1D1F]">
-                        {c.solvedSlots} / {c.totalSlots}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-[#86868B]">{c.slotLabels.join(' ')}</div>
-                    </td>
-                    <td className="px-3 py-3 text-center whitespace-nowrap font-mono text-xs text-[#6E6E73] tabular-nums">
-                      {c.acDate}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap font-mono tabular-nums">
-                      {c.rawPoints > 0 ? (
-                        <div>
-                          <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-bold text-emerald-700 ring-1 ring-emerald-200/80">
-                            +{formatHalfNumber(c.rawPoints)}
-                          </span>
-                          <div className="mt-0.5 text-[11px] text-[#86868B]">{c.matchedLabel}</div>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-[#86868B]">未达起评档 (0)</span>
-                      )}
+              </thead>
+              <tbody className="divide-y divide-black/[0.05]">
+                {summary.contributions.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-6 py-10 text-center text-sm text-[#86868B]">
+                      本赛季暂无线场比赛练习分入账，前往「在线比赛」参赛或补题并刷新榜单后即可计分
                     </td>
                   </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                ) : visibleContributions.map((c) => {
+                  const pBadge = PLATFORM_BADGE[c.platform] ?? PLATFORM_BADGE.codeforces
+                  const modeBadge = PARTICIPATION_BADGE[c.participationType] ?? PARTICIPATION_BADGE.official
+                  const tierCfg = c.tierKey ? config.tiers[c.tierKey as keyof typeof config.tiers] : null
+                  const detailHref = `/online-contests/${encodeURIComponent(c.platform)}/${encodeURIComponent(c.externalId)}`
+                  return (
+                    <tr key={c.id} className="transition-colors hover:bg-[#F5F5F7]/65">
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-bold ${pBadge.cls}`}>
+                            {pBadge.label}
+                          </span>
+                          <Link
+                            to={detailHref}
+                            className="font-medium text-[#1D1D1F] transition-colors hover:text-[#0071E3] hover:underline"
+                          >
+                            {c.title}
+                          </Link>
+                        </div>
+                        {c.mergedNote && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-xs text-[#86868B]">
+                            <Layers className="h-3 w-3" />
+                            {c.mergedNote}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <span className="inline-flex rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-semibold text-[#424245]">
+                          {tierCfg?.shortLabel ?? c.tierKey}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${modeBadge.cls}`}>
+                          {modeBadge.label}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap font-mono tabular-nums">
+                        <div className="font-semibold text-[#1D1D1F]">
+                          {c.solvedSlots} / {c.totalSlots}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#86868B]">{c.slotLabels.join(' ')}</div>
+                      </td>
+                      <td className="px-3 py-3 text-center whitespace-nowrap font-mono text-xs text-[#6E6E73] tabular-nums">
+                        {c.acDate}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap font-mono tabular-nums">
+                        {c.rawPoints > 0 ? (
+                          <div>
+                            <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-bold text-emerald-700 ring-1 ring-emerald-200/80">
+                              +{formatHalfNumber(c.rawPoints)}
+                            </span>
+                            <div className="mt-0.5 text-[11px] text-[#86868B]">{c.matchedLabel}</div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[#86868B]">未达起评档 (0)</span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          {hasMore && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setContestsExpanded((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-[#FAFAFC] px-4 py-1.5 text-xs font-medium text-[#424245] transition-colors hover:bg-black/[0.05] hover:text-[#1D1D1F]"
+              >
+                {contestsExpanded ? (
+                  <>
+                    <ChevronUp className="h-3.5 w-3.5" />
+                    收起加分记录（仅显示前 {COLLAPSED_PREVIEW_COUNT} 条）
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                    展开剩余 {summary.contributions.length - COLLAPSED_PREVIEW_COUNT} 条（共 {summary.contributions.length} 条）
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
-      )}
+        )
+      })()}
 
       {/* TAB 2: Daily & Weekly Cap Ledger */}
-      {innerTab === 'ledger' && (
+      {innerTab === 'ledger' && (() => {
+        const dailyHasMore = summary.dailyLedger.length > COLLAPSED_PREVIEW_COUNT
+        const visibleDaily =
+          dailyExpanded || !dailyHasMore
+            ? summary.dailyLedger
+            : summary.dailyLedger.slice(0, COLLAPSED_PREVIEW_COUNT)
+        const weeklyHasMore = summary.weeklyLedger.length > COLLAPSED_PREVIEW_COUNT
+        const visibleWeekly =
+          weeklyExpanded || !weeklyHasMore
+            ? summary.weeklyLedger
+            : summary.weeklyLedger.slice(0, COLLAPSED_PREVIEW_COUNT)
+        return (
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="space-y-3">
             <h3 className="flex items-center gap-2 text-sm font-semibold text-[#1D1D1F]">
@@ -305,7 +353,7 @@ export function PracticeRatingCard({
               {summary.dailyLedger.length === 0 ? (
                 <div className="p-6 text-center text-sm text-[#86868B]">暂无每日入账记录</div>
               ) : (
-                summary.dailyLedger.map((d) => (
+                visibleDaily.map((d) => (
                   <div key={d.date} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -332,6 +380,27 @@ export function PracticeRatingCard({
                 ))
               )}
             </div>
+            {dailyHasMore && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setDailyExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3.5 py-1 text-xs font-medium text-[#424245] hover:bg-black/[0.04]"
+                >
+                  {dailyExpanded ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      收起每日记录
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      展开全部 {summary.dailyLedger.length} 天
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-3">
@@ -343,7 +412,7 @@ export function PracticeRatingCard({
               {summary.weeklyLedger.length === 0 ? (
                 <div className="p-6 text-center text-sm text-[#86868B]">暂无每周入账记录</div>
               ) : (
-                summary.weeklyLedger.map((w) => (
+                visibleWeekly.map((w) => (
                   <div key={w.weekKey} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                     <div>
                       <div className="flex items-center gap-2">
@@ -368,9 +437,31 @@ export function PracticeRatingCard({
                 ))
               )}
             </div>
+            {weeklyHasMore && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setWeeklyExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3.5 py-1 text-xs font-medium text-[#424245] hover:bg-black/[0.04]"
+                >
+                  {weeklyExpanded ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      收起按周记录
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      展开全部 {summary.weeklyLedger.length} 周
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </div>
-      )}
+        )
+      })()}
 
       {/* TAB 3: Tier Rules Reference */}
       {innerTab === 'rules' && (

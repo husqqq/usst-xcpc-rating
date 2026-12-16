@@ -24,7 +24,6 @@ import {
   formatHalfNumber,
   formatTierStepsSummary,
   fromApiPracticeConfig,
-  getAutoSyncBadge,
   type PracticeRatingConfig,
 } from '../utils/practiceRating'
 
@@ -111,7 +110,6 @@ function ContestRowCard({
   }
   const isCoding = contest.phase === 'CODING'
   const isBefore = contest.phase === 'BEFORE'
-  const isFinished = contest.phase === 'FINISHED'
   const isHidden = Boolean(contest.is_hidden)
   const detailPath = `/online-contests/${encodeURIComponent(contest.platform)}/${encodeURIComponent(contest.external_id)}`
   const tierKey =
@@ -127,9 +125,6 @@ function ContestRowCard({
   const tierShortLabel = contest.has_custom_steps
     ? `${tierCfg?.shortLabel ?? contest.practice_tier_label ?? '自定义'}·自定义`
     : (tierCfg?.shortLabel ?? contest.practice_tier_label ?? tierKey)
-  const syncBadge = isFinished
-    ? getAutoSyncBadge(contest.start_time, contest.duration_seconds, practiceConfig.syncSchedule, nowMs)
-    : null
   const myProgress = !isBefore ? (contest.my_progress ?? null) : null
   const participationText =
     myProgress?.participation_type === 'official'
@@ -203,15 +198,6 @@ function ContestRowCard({
                 {!inCurrentSeason ? '往季不计分' : '不计练习分'}
               </span>
             )
-          )}
-
-          {syncBadge && inCurrentSeason && (
-            <span
-              title={syncBadge.detail}
-              className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${syncBadge.toneClass}`}
-            >
-              {syncBadge.shortLabel}
-            </span>
           )}
 
           {isBefore ? (
@@ -661,17 +647,6 @@ export function OnlineContestsPage() {
             />
             仅看本赛季开始后
           </label>
-        </div>
-
-        <div className="text-xs leading-relaxed text-[#6E6E73]">
-          <span className="mr-1.5 inline-flex rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
-            练习分策略
-          </span>
-          已结束保留本赛季（{practiceConfig.seasonStartAt.slice(0, 10)} 起）全部比赛；结束{' '}
-          {practiceConfig.syncSchedule.hotDays} 天内每 {practiceConfig.syncSchedule.hotHours}h 自动同步，
-          {practiceConfig.syncSchedule.hotDays}~{practiceConfig.syncSchedule.warmDays} 天每{' '}
-          {Math.round(practiceConfig.syncSchedule.warmHours / 24)} 天，超过{' '}
-          {practiceConfig.syncSchedule.coldDays} 天停止自动更新，随时可进详情手动刷新。
         </div>
       </div>
 

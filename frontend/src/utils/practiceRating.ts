@@ -499,9 +499,26 @@ export function formatRuleMatch(match: PracticeRuleMatch): string {
   return `N-${match.offset}`
 }
 
+/** Sort tier steps cleanly: exact count ascending (2,3,4...), then from_top descending offset (N-2, N-1, AK). */
+export function sortTierSteps(steps: PracticeTierStep[]): PracticeTierStep[] {
+  return [...steps].sort((a, b) => {
+    const aExact = a.match.kind === 'exact' ? 0 : 1
+    const bExact = b.match.kind === 'exact' ? 0 : 1
+    if (aExact !== bExact) return aExact - bExact
+    if (a.match.kind === 'exact' && b.match.kind === 'exact') {
+      if (a.match.count !== b.match.count) return a.match.count - b.match.count
+    } else if (a.match.kind === 'from_top' && b.match.kind === 'from_top') {
+      if (a.match.offset !== b.match.offset) return b.match.offset - a.match.offset
+    }
+    return a.points - b.points
+  })
+}
+
 export function formatTierStepsSummary(steps: PracticeTierStep[]): string {
   if (!steps.length) return '未设置档位'
-  return steps.map((s) => `${formatRuleMatch(s.match)} +${formatHalfNumber(s.points)}`).join(' · ')
+  return sortTierSteps(steps)
+    .map((s) => `${formatRuleMatch(s.match)} +${formatHalfNumber(s.points)}`)
+    .join(' · ')
 }
 
 export function normalizeProblemSlot(index: string, mergeSubproblems = true): string {
