@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Calendar,
   Clock,
@@ -25,7 +25,7 @@ import {
   type PracticeRuleMatch,
   type PracticeTierStep,
 } from '../utils/practiceRating'
-import type { SeasonOut } from '../types'
+import type { AdminSeasonBackfillJob, SeasonOut } from '../types'
 
 interface AdminPracticePanelProps {
   seasons: SeasonOut[]
@@ -75,7 +75,7 @@ export function AdminPracticePanel({
   const [recalculating, setRecalculating] = useState(false)
   const [dirty, setDirty] = useState(false)
 
-  const currentSeason = seasons.find((s) => s.is_current) ?? seasons[0]
+  const currentSeason = seasons.find((s) => s.is_current)
 
   useEffect(() => {
     let cancelled = false
@@ -253,6 +253,13 @@ export function AdminPracticePanel({
           </button>
         </div>
       </div>
+
+      <SeasonBackfillCard
+        currentSeason={currentSeason}
+        onFlash={onFlash}
+        onError={onError}
+        onReloadSeasons={onReloadSeasons}
+      />
 
       {/* Section 1: Caps & Season Window */}
       <div className="grid gap-5 lg:grid-cols-2">
@@ -633,5 +640,147 @@ export function AdminPracticePanel({
         )
       })}
     </div>
+  )
+}
+
+function SeasonBackfillCard({
+  currentSeason, onFlash, onError, onReloadSeasons,
+}: Omit<AdminPracticePanelProps, 'seasons'> & { currentSeason?: SeasonOut }) {
+  const [job, setJob] = useState<AdminSeasonBackfillJob | null>(null)
+  const [force, setForce] = useState(true)
+  const [includeAll, setIncludeAll] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [offline, setOffline] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const wasRunning = useRef(false)
+  const running = job?.status === 'running'
+  const locked = !job || running || submitting || !currentSeason || currentSeason.is_frozen
+  const action = 'inline-flex items-center justify-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:cursor-not-allowed disabled:opacity-50'
+
+  useEffect(() => {
+    if (submitting || (job && job.status !== 'running')) return
+    let cancelled = false
+    let timer: number
+    async function refresh() {
+      try {
+        const next = await api.adminGetSeasonPracticeBackfill()
+        if (cancelled) return
+        setOffline(false)
+        setJob(next)
+      } catch {
+        if (cancelled) return
+        setOffline(true)
+        timer = window.setTimeout(refresh, 3000)
+      }
+    }
+    if (job) timer = window.setTimeout(refresh, 3000)
+    else void refresh()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [job, submitting])
+
+  useEffect(() => {
+    const finished = wasRunning.current && (job?.status === 'completed' || job?.status === 'failed')
+    wasRunning.current = running
+    if (!finished) return
+    if (job.status === 'failed') onError(job.error || '全赛季重拉失败')
+    else onFlash(`全赛季重拉完成，成功 ${job.ok_contests} 场，失败或跳过 ${job.failed_contests} 场`)
+    void onReloadSeasons()
+  }, [job, running, onError, onFlash, onReloadSeasons])
+
+  useEffect(() => {
+    if (confirmOpen) dialog.current?.showModal()
+    else dialog.current?.close()
+  }, [confirmOpen])
+
+  async function start() {
+    if (!confirmOpen || locked) return
+    setSubmitting(true)
+    try {
+      setJob(await api.adminStartSeasonPracticeBackfill({ force, all_contests: includeAll }))
+    } catch (e) {
+      // Recheck the server after a conflict or a lost POST response before unlocking.
+      setJob(null)
+      onError(e instanceof Error ? e.message : '启动全赛季重拉失败')
+    } finally {
+      setSubmitting(false)
+      setConfirmOpen(false)
+    }
+  }
+
+  return (
+    <section className="apple-card space-y-4 p-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="text-lg font-semibold">全赛季在线比赛重拉（慢速全量回填）</h3>
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
+          <Clock className="h-4 w-4" /> 长时间后台任务（预计 20～35 分钟）
+        </span>
+      </div>
+      <p className="text-sm leading-6 text-[#424245]">
+        同步赛程，逐场更新榜单和过题记录并重算练习分。为避免平台限流，Codeforces 每场间隔约 15 秒，AtCoder 和牛客约 8 秒。
+        <strong>运行完成前不可再次发起请求。</strong>离开页面后任务仍会继续。
+      </p>
+      <div className="flex flex-wrap items-center gap-4 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={running ? job.force : force} disabled={locked}
+            onChange={e => setForce(e.target.checked)} />
+          覆盖重拉已同步场次
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={running ? job.all_contests : includeAll} disabled={locked}
+            onChange={e => setIncludeAll(e.target.checked)} />
+          包含不计练习分场次（如 AGC / 多校 / 训练营）
+        </label>
+        <button type="button" className={action} disabled={locked} onClick={() => setConfirmOpen(true)}>
+          <RefreshCw className={`h-4 w-4 ${running || submitting ? 'animate-spin' : ''}`} />
+          {running ? `全量重拉运行中 (${job.processed_contests}/${job.total_contests})...`
+            : submitting ? '正在启动...' : !job ? '正在查询任务状态...' : '全量重拉本赛季比赛'}
+        </button>
+      </div>
+      {(!currentSeason || currentSeason.is_frozen) && <p className="text-sm">仅可重拉当前未冻结赛季。</p>}
+      {offline && <p role="alert" className="text-sm text-amber-800">暂时无法更新任务状态，正在自动重试…</p>}
+      {job && job.status !== 'idle' && (
+        <div role="status" className={`space-y-2 rounded-xl p-4 text-sm ${job.status === 'failed' ? 'bg-red-50 text-red-900' : 'bg-blue-50 text-blue-950'}`}>
+          <div className="flex flex-wrap justify-between gap-2">
+            <strong>{job.season_name} · {job.error || job.message}</strong>
+            <span>{job.processed_contests} / {job.total_contests} 场</span>
+          </div>
+          {running && <progress className="block h-2 w-full accent-blue-600" max={job.total_contests || 1}
+            value={job.total_contests ? job.processed_contests : undefined} />}
+          {job.current_platform && <p className="break-words">{job.current_platform} · {job.current_contest_title}</p>}
+          <div className="flex flex-wrap justify-between gap-2">
+            <span>成功 {job.ok_contests} · 失败/跳过 {job.failed_contests} · 有分队员 {job.scored_users}</span>
+            {job.started_at && <span>开始于 {new Date(job.started_at).toLocaleString('zh-CN')}</span>}
+          </div>
+        </div>
+      )}
+      <dialog ref={dialog} aria-labelledby="season-backfill-title" onCancel={e => {
+        e.preventDefault()
+        if (!submitting) setConfirmOpen(false)
+      }} className="m-auto w-[92vw] max-w-lg space-y-5 rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/40">
+        <h3 id="season-backfill-title" className="text-lg font-semibold">确认启动全赛季在线比赛重拉？</h3>
+        <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+          <p>将重新同步各平台赛程并逐场拉取本赛季所有目标比赛的榜单与过题记录（Codeforces 间隔约 15 秒/场、AtCoder 与牛客间隔约 8 秒/场）。</p>
+          <p className="font-semibold">预计需要大量时间（全赛季通常需 20～35 分钟），遇到限流时可能更久。</p>
+          <p className="font-semibold">任务启动后将锁定入口，运行完成前无法重复发起请求。</p>
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-2 text-sm [&>dd]:text-right">
+          <dt>目标赛季</dt><dd>{currentSeason?.name}</dd>
+          <dt>起始时间</dt><dd>{currentSeason?.start_at ? new Date(currentSeason.start_at).toLocaleString('zh-CN') : '赛季开始时间'}</dd>
+          <dt>强制覆盖已同步场次</dt><dd>{force ? '是' : '否'}</dd>
+          <dt>包含不计练习分场次</dt><dd>{includeAll ? '是' : '否'}</dd>
+        </dl>
+        <div className="flex flex-wrap justify-end gap-3">
+          <button type="button" disabled={submitting} className="rounded-full border border-black/10 px-5 py-2 text-sm"
+            onClick={() => setConfirmOpen(false)}>取消</button>
+          <button type="button" disabled={locked} className={action} onClick={() => void start()}>
+            {submitting ? '正在启动...' : '确认启动全量重拉'}
+          </button>
+        </div>
+      </dialog>
+    </section>
   )
 }

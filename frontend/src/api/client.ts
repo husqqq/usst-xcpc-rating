@@ -22,6 +22,7 @@ import type {
   OfflineContestOut,
   OnlineContestDetailResponse,
   OnlineContestSummary,
+  AdminSeasonBackfillJob,
   PracticeRatingConfigApi,
   PracticeSyncJobOut,
   PracticeTierStepApi,
@@ -280,6 +281,13 @@ export const api = {
     request<PracticeRatingConfigApi>('/api/admin/practice-rating/config', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  adminGetSeasonPracticeBackfill: () =>
+    request<AdminSeasonBackfillJob>('/api/admin/practice-rating/backfill'),
+  adminStartSeasonPracticeBackfill: (payload?: { since?: string | null; force?: boolean; all_contests?: boolean }) =>
+    request<AdminSeasonBackfillJob>('/api/admin/practice-rating/backfill', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     }),
   adminRecalculatePracticeRating: () =>
     request<{ users_count: number }>('/api/admin/practice-rating/recalculate', {

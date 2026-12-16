@@ -9,7 +9,7 @@ from typing import Any, Literal
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from loguru import logger
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -29,12 +29,14 @@ from app.models import (
     SystemSetting, UpcomingOfflineContest, User, utcnow,
 )
 from app.platforms.online_contests_service import sync_online_contest_list
+from app.platforms.season_practice_backfill import BackfillAlreadyRunningError, season_backfill_manager
 from app.platforms.user_practice_backfill import handle_snapshot, handles_committed
 from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
 from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
 from app.season_snapshot_service import freeze_season_leaderboard, refresh_frozen_season_ratings
 from app.schemas import (
+    AdminSeasonBackfillJobOut, AdminSeasonPracticeBackfillRequest,
     PracticeRatingConfig, SeasonUpdateRequest,
     AdminOnlineContestSettingsUpdate,
     AdminOnlineContestUpdate,
@@ -418,6 +420,23 @@ def read_practice_config(db: Session = Depends(get_db)) -> PracticeRatingConfig:
 def save_practice_config(payload: PracticeRatingConfig, db: Session = Depends(get_db)) -> PracticeRatingConfig:
     practice.update_practice_config(db, payload)
     return practice.get_practice_config(db)
+
+
+@router.get("/practice-rating/backfill")
+def get_season_backfill() -> AdminSeasonBackfillJobOut:
+    return season_backfill_manager.get_status()
+
+
+@router.post("/practice-rating/backfill", status_code=202, response_model=AdminSeasonBackfillJobOut)
+def start_season_backfill(
+    payload: AdminSeasonPracticeBackfillRequest = Body(default_factory=AdminSeasonPracticeBackfillRequest),
+) -> AdminSeasonBackfillJobOut:
+    try:
+        return season_backfill_manager.start_job(payload)
+    except BackfillAlreadyRunningError as exc:
+        raise HTTPException(409, "全赛季重拉任务正在后台运行中，请等待本次任务完成后再发起新的请求") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/practice-rating/recalculate")

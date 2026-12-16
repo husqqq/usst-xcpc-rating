@@ -29,6 +29,28 @@ export interface SkippedMember {
 
 export type ReplayStatus = 'idle' | 'queued' | 'running' | 'failed'
 
+export interface AdminSeasonBackfillJob {
+  job_id: string | null
+  status: 'idle' | 'running' | 'completed' | 'failed'
+  season_id: number | null
+  season_name: string | null
+  since: string | null
+  force: boolean
+  all_contests: boolean
+  total_contests: number
+  processed_contests: number
+  ok_contests: number
+  failed_contests: number
+  scored_users: number
+  current_platform: string | null
+  current_contest_title: string | null
+  message: string | null
+  error: string | null
+  started_at: string | null
+  updated_at: string | null
+  finished_at: string | null
+}
+
 export interface SeasonOut {
   id: number
   name: string

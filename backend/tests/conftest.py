@@ -120,9 +120,11 @@ def migrated_pg(pg_database_url: str) -> str:
 def client(migrated_pg: str) -> TestClient:
     from app.database import SessionLocal
     from app.main import bootstrap_initial_data, create_app
+    from app.platforms.season_practice_backfill import season_backfill_manager
     from app.platforms.user_practice_backfill import practice_backfill_manager
     from app.rating.replay_worker import replay_manager
 
+    season_backfill_manager.reset_state()
     practice_backfill_manager.reset_state()
     replay_manager.reset_state()
     with SessionLocal() as db:
@@ -141,5 +143,6 @@ def client(migrated_pg: str) -> TestClient:
     app = create_app()
     with TestClient(app) as c:
         yield c
+    season_backfill_manager.reset_state()
     practice_backfill_manager.reset_state()
     replay_manager.reset_state()
