@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Archive, ExternalLink, GraduationCap, RefreshCw, Search, Sparkles, X } from 'lucide-react'
+import { Archive, Calendar, ExternalLink, GraduationCap, RefreshCw, Search, Sparkles, X } from 'lucide-react'
 import { api } from '../api/client'
 import { PracticeRulesSection } from '../components/PracticeRulesSection'
 import { RatingBadge } from '../components/RatingBadge'
@@ -81,6 +81,7 @@ export function LeaderboardPage() {
   const [search, setSearch] = useState('')
   const [onlyPlayed, setOnlyPlayed] = useState(false)
   const [ratingMode, setRatingMode] = useState<'total' | 'contest' | 'practice'>('total')
+  const [practicePeriod, setPracticePeriod] = useState<'all' | 'month' | 'week' | 'day'>('all')
   const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
     createDefaultPracticeConfig()
   )
@@ -129,6 +130,7 @@ export function LeaderboardPage() {
         search: search.trim() || undefined,
         only_played: onlyPlayed,
         sort_by: ratingMode,
+        practice_period: ratingMode === 'practice' ? practicePeriod : undefined,
       })
       .then((res) => {
         if (cancelled) return
@@ -146,7 +148,7 @@ export function LeaderboardPage() {
     return () => {
       cancelled = true
     }
-  }, [selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode, seasons.length])
+  }, [selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode, practicePeriod, seasons.length])
 
   const isReplaying =
     data?.season.replay_status === 'queued' || data?.season.replay_status === 'running'
@@ -161,6 +163,7 @@ export function LeaderboardPage() {
           search: search.trim() || undefined,
           only_played: onlyPlayed,
           sort_by: ratingMode,
+          practice_period: ratingMode === 'practice' ? practicePeriod : undefined,
         })
         .then((res) => {
           setData(res)
@@ -171,7 +174,7 @@ export function LeaderboardPage() {
         .catch(() => {})
     }, 2000)
     return () => window.clearInterval(timer)
-  }, [isReplaying, selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode])
+  }, [isReplaying, selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode, practicePeriod])
 
   const isPracticeActive = Boolean(
     data && data.season.is_current && !data.is_frozen && practiceConfig.enabled
@@ -373,6 +376,55 @@ export function LeaderboardPage() {
               )}
             </div>
           )}
+
+          {/* Practice Sub-Period Bar (shown inside 练习分榜) */}
+          {effectiveRatingMode === 'practice' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <div
+                role="tablist"
+                aria-label="练习分榜统计周期"
+                className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl border border-emerald-200/80 bg-white/95 p-1.5 shadow-xs"
+              >
+                <span className="inline-flex items-center gap-1.5 px-2.5 text-sm font-medium text-emerald-800">
+                  <Calendar className="h-4 w-4 text-emerald-600" />
+                  练习周期
+                </span>
+                {(
+                  [
+                    { id: 'all', label: '总榜', hint: '本赛季' },
+                    { id: 'month', label: '月榜', hint: '本月' },
+                    { id: 'week', label: '周榜', hint: '本周' },
+                    { id: 'day', label: '日榜', hint: '今日' },
+                  ] as const
+                ).map((item) => {
+                  const active = practicePeriod === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setPracticePeriod(item.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-medium transition-all ${
+                        active
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-[#424245] hover:bg-emerald-50 hover:text-emerald-800'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      <span
+                        className={`text-xs ${
+                          active ? 'text-emerald-100' : 'text-[#86868B]'
+                        }`}
+                      >
+                        {item.hint}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right: Upcoming Contests (Max 3: Offline first + Online auto-fill) */}
@@ -439,6 +491,7 @@ export function LeaderboardPage() {
           seasonId={data.season.id}
           selectedGrade={selectedGrade || null}
           ratingMode={effectiveRatingMode}
+          practicePeriod={practicePeriod}
           practiceCap={practiceConfig.seasonCap}
           dailyCap={practiceConfig.dailyCap}
           weeklyCap={practiceConfig.weeklyCap}
@@ -468,8 +521,18 @@ export function LeaderboardPage() {
                   <th className="min-w-[82px] px-2.5 py-3.5 text-center xl:px-3.5">年级</th>
                   {effectiveRatingMode === 'practice' ? (
                     <>
-                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">本赛季练习分</th>
-                      <th className="min-w-[96px] px-2.5 py-3.5 text-center xl:px-3.5">今日 / 本周</th>
+                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">
+                        {practicePeriod === 'day'
+                          ? '今日练习分'
+                          : practicePeriod === 'week'
+                            ? '本周练习分'
+                            : practicePeriod === 'month'
+                              ? '本月练习分'
+                              : '本赛季练习分'}
+                      </th>
+                      <th className="min-w-[108px] px-2.5 py-3.5 text-center xl:px-3.5">
+                        {practicePeriod === 'all' ? '本月 / 周 / 日' : '赛季总练习分'}
+                      </th>
                       <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">达标场次</th>
                       <th className="min-w-[80px] px-2.5 py-3.5 text-center xl:px-3.5">竞赛分</th>
                     </>
@@ -577,36 +640,68 @@ export function LeaderboardPage() {
                             '-'
                           )}
                         </td>
-                        {effectiveRatingMode === 'practice' ? (
+                        {effectiveRatingMode === 'practice' ? (() => {
+                          const periodScore =
+                            practicePeriod === 'day'
+                              ? (row.practice_today ?? 0)
+                              : practicePeriod === 'week'
+                                ? (row.practice_week ?? 0)
+                                : practicePeriod === 'month'
+                                  ? (row.practice_month ?? 0)
+                                  : (practiceVal ?? 0)
+                          const periodCap =
+                            practicePeriod === 'day'
+                              ? practiceConfig.dailyCap
+                              : practicePeriod === 'week'
+                                ? practiceConfig.weeklyCap
+                                : practicePeriod === 'all'
+                                  ? practiceConfig.seasonCap
+                                  : null
+                          return (
                           <>
                             <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
                               <div className="mx-auto inline-flex w-32 flex-col items-center gap-1">
                                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-0.5 font-mono text-base font-bold text-emerald-700 ring-1 ring-emerald-200/80 tabular-nums">
-                                  +{formatHalfNumber(practiceVal ?? 0)}
-                                  <span className="text-xs font-normal text-emerald-700/70">
-                                    / {formatHalfNumber(practiceConfig.seasonCap)}
-                                  </span>
+                                  +{formatHalfNumber(periodScore)}
+                                  {periodCap !== null && (
+                                    <span className="text-xs font-normal text-emerald-700/70">
+                                      / {formatHalfNumber(periodCap)}
+                                    </span>
+                                  )}
                                 </span>
-                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.06]">
-                                  <div
-                                    className="h-full rounded-full bg-emerald-500"
-                                    style={{
-                                      width: `${Math.min(
-                                        100,
-                                        Math.round(((practiceVal ?? 0) / Math.max(1, practiceConfig.seasonCap)) * 100)
-                                      )}%`,
-                                    }}
-                                  />
-                                </div>
+                                {periodCap !== null && (
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.06]">
+                                    <div
+                                      className="h-full rounded-full bg-emerald-500"
+                                      style={{
+                                        width: `${Math.min(
+                                          100,
+                                          Math.round((periodScore / Math.max(1, periodCap)) * 100)
+                                        )}%`,
+                                      }}
+                                    />
+                                  </div>
+                                )}
                               </div>
                             </td>
-                            <td className="min-w-[96px] px-2.5 py-3.5 text-center font-mono text-xs whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
-                              <div>
-                                日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(practiceConfig.dailyCap)}
-                              </div>
-                              <div className="mt-0.5 text-[#6E6E73]">
-                                周 {formatHalfNumber(row.practice_week ?? 0)}/{formatHalfNumber(practiceConfig.weeklyCap)}
-                              </div>
+                            <td className="min-w-[108px] px-2.5 py-3.5 text-center font-mono text-xs whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                              {practicePeriod === 'all' ? (
+                                <>
+                                  <div>月 {formatHalfNumber(row.practice_month ?? 0)} · 周 {formatHalfNumber(row.practice_week ?? 0)}</div>
+                                  <div className="mt-0.5 text-[#6E6E73]">
+                                    日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(practiceConfig.dailyCap)}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="font-semibold text-emerald-700">
+                                    +{formatHalfNumber(practiceVal ?? 0)}/{formatHalfNumber(practiceConfig.seasonCap)}
+                                  </div>
+                                  <div className="mt-0.5 text-[#6E6E73]">
+                                    月 {formatHalfNumber(row.practice_month ?? 0)} · 周 {formatHalfNumber(row.practice_week ?? 0)}
+                                  </div>
+                                </>
+                              )}
                             </td>
                             <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
                               {row.practice_contests_count ?? 0}
@@ -615,7 +710,8 @@ export function LeaderboardPage() {
                               {eloVal}
                             </td>
                           </>
-                        ) : (
+                          )
+                        })() : (
                           <>
                             <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
                               <div className="inline-flex flex-col items-center gap-1">

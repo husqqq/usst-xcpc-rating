@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, load_only, selectinload
 from app.models import (
     ExternalRating, RatingHistory, Season, SeasonLeaderboardSnapshot, SeasonRating, SeasonPracticeRating, User, utcnow,
 )
-from app.practice_rating_service import period_points
+from app.practice_rating_service import month_points, period_points
 from app.platforms.sync_service import pick_primary_external
 
 
@@ -37,13 +37,22 @@ def _rating_fields(season: Season, result: tuple[SeasonRating, int | None] | Non
     }
 
 
-def _rank(all_items: list[dict], sort_by="total") -> None:
-    field = {"total": "total_rating", "contest": "current_rating", "practice": "practice_rating"}[sort_by]
+def _rank(all_items: list[dict], sort_by="total", practice_period="all") -> None:
+    if sort_by == "practice":
+        field = {
+            "all": "practice_rating",
+            "month": "practice_month",
+            "week": "practice_week",
+            "day": "practice_today",
+        }.get(practice_period, "practice_rating")
+    else:
+        field = {"total": "total_rating", "contest": "current_rating"}[sort_by]
     for item in all_items:
         item["total_rating"] = item["current_rating"] + item["practice_rating"]
     all_items.sort(
         key=lambda r: (
-            -r[field],
+            -r.get(field, 0),
+            -r["practice_rating"] if sort_by == "practice" else -r["current_rating"],
             -r["current_rating"],
             -r["contests_count"],
             -r["max_rating"],
@@ -55,7 +64,7 @@ def _rank(all_items: list[dict], sort_by="total") -> None:
         item["overall_rank"] = rank
 
 
-def _live_items(db: Session, season: Season, sort_by="total") -> list[dict]:
+def _live_items(db: Session, season: Season, sort_by="total", practice_period="all") -> list[dict]:
     user_stmt = (
         select(User)
         .where(User.role == "member", User.is_active.is_(True))
@@ -86,6 +95,7 @@ def _live_items(db: Session, season: Season, sort_by="total") -> list[dict]:
             external[f"{prefix}_rank_title"] = primary.rank_title if primary else None
         score = practice.get(u.id)
         today, week = period_points(score, now) if season.is_current else (0, 0)
+        month = month_points(score, now) if season.is_current else 0.0
         all_items.append(
             {
                 "student_id": u.student_id,
@@ -98,17 +108,18 @@ def _live_items(db: Session, season: Season, sort_by="total") -> list[dict]:
                 "practice_contests_count": score.contests_scored_count if score else 0,
                 "practice_today": today,
                 "practice_week": week,
+                "practice_month": month,
                 **external,
             }
         )
 
-    _rank(all_items, sort_by)
+    _rank(all_items, sort_by, practice_period)
     return all_items
 
 
-def leaderboard_items(db: Session, season: Season, sort_by="total") -> list[dict]:
+def leaderboard_items(db: Session, season: Season, sort_by="total", practice_period="all") -> list[dict]:
     if not season.is_frozen:
-        return _live_items(db, season, sort_by)
+        return _live_items(db, season, sort_by, practice_period)
 
     snapshot = SeasonLeaderboardSnapshot
     rows = db.execute(
@@ -123,10 +134,10 @@ def leaderboard_items(db: Session, season: Season, sort_by="total") -> list[dict
         item = dict(row)
         user = item.pop("User")
         item["avatar_url"] = user.avatar_url if user else None
-        item.update(practice_today=0, practice_week=0)
+        item.update(practice_today=0, practice_week=0, practice_month=0)
         items.append(item)
     if sort_by != "total":
-        _rank(items, sort_by)
+        _rank(items, sort_by, practice_period)
     return items
 
 
@@ -139,6 +150,7 @@ def freeze_season_leaderboard(db: Session, season: Season) -> int:
         item.pop("avatar_url")
         item.pop("practice_today")
         item.pop("practice_week")
+        item.pop("practice_month")
         item["season_id"] = season.id
     if items:
         db.execute(insert(SeasonLeaderboardSnapshot), items)

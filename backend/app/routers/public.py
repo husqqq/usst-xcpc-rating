@@ -112,6 +112,7 @@ def practice_config(db: Session = Depends(get_db)) -> PracticeRatingConfig:
 @router.get("/leaderboard", response_model=LeaderboardResponse)
 def get_leaderboard(
     sort_by: Literal["total", "contest", "practice"] = "total",
+    practice_period: Literal["all", "month", "week", "day"] = "all",
     season_id: int | None = Query(default=None),
     grade: str | None = Query(default=None),
     search: str | None = Query(default=None),
@@ -120,7 +121,7 @@ def get_leaderboard(
 ) -> LeaderboardResponse:
     season = _resolve_season(db, season_id)
 
-    all_items = leaderboard_items(db, season, sort_by)
+    all_items = leaderboard_items(db, season, sort_by, practice_period)
     if only_played:
         all_items = [item for item in all_items if item["contests_count"] > 0]
 

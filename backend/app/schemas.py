@@ -225,6 +225,7 @@ class LeaderboardRow(BaseModel):
     practice_rating: float
     practice_today: float
     practice_week: float
+    practice_month: float = 0
     practice_contests_count: int
     total_rating: float
     rank: int

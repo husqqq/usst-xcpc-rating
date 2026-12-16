@@ -278,3 +278,57 @@ def test_reactivation_keeps_roster_and_updates_totals(client, admin):
     assert client.post("/api/admin/seasons/2/activate", headers=admin).is_success
     assert client.get(archived).json()["rows"][0]["total_rating"] == 1400.5
     assert client.get(PROFILE + "?season_id=1").json()["practice_summary"]["total_points"] == 0.5
+
+
+def test_practice_leaderboard_periods(client, admin):
+    now_bj = utcnow().astimezone(practice.BEIJING)
+    today_ts = int(now_bj.timestamp())
+    today_iso = now_bj.date().isoformat()
+    today_week = practice._week(now_bj.date())
+    # Earlier day in the same month (or same day if 1st of month)
+    first_of_month = now_bj.replace(day=1, hour=10, minute=0, second=0, microsecond=0)
+    prev_month_day = (first_of_month - timedelta(days=5)).date()
+    prev_month_iso = prev_month_day.isoformat()
+    prev_month_week = practice._week(prev_month_day)
+
+    with SessionLocal() as db:
+        season = practice.current_season(db)
+        u1 = db.scalar(select(User).where(User.student_id == "2026010001"))
+        u2 = db.scalar(select(User).where(User.student_id == "2026010002"))
+        # u1: high season total (from previous month), 0 today/this month
+        db.add(SeasonPracticeRating(
+            season_id=season.id, user_id=u1.id,
+            practice_half_points=20, raw_half_points=20, today_half_points=0, week_half_points=0,
+            contests_scored_count=5, updated_at=utcnow(),
+            details_json={
+                "season_cap": 200.0,
+                "daily_ledger": [{"date": prev_month_iso, "week_key": prev_month_week, "raw_points": 10.0, "after_daily_cap": 10.0, "daily_capped": False, "contests": ["old"]}],
+                "weekly_ledger": [{"week_key": prev_month_week, "week_label": "prev", "sum_daily_points": 10.0, "after_weekly_cap": 10.0, "weekly_capped": False, "days_count": 1}],
+                "contributions": [],
+            },
+        ))
+        # u2: lower season total (3.0), all earned today (same week & same month)
+        db.add(SeasonPracticeRating(
+            season_id=season.id, user_id=u2.id,
+            practice_half_points=6, raw_half_points=6, today_half_points=6, week_half_points=6,
+            contests_scored_count=2, updated_at=utcnow(),
+            details_json={
+                "season_cap": 200.0,
+                "daily_ledger": [{"date": today_iso, "week_key": today_week, "raw_points": 3.0, "after_daily_cap": 3.0, "daily_capped": False, "contests": ["today"]}],
+                "weekly_ledger": [{"week_key": today_week, "week_label": "now", "sum_daily_points": 3.0, "after_weekly_cap": 3.0, "weekly_capped": False, "days_count": 1}],
+                "contributions": [],
+            },
+        ))
+        db.commit()
+
+    all_rows = client.get("/api/leaderboard?sort_by=practice&practice_period=all").json()["rows"]
+    assert all_rows[0]["student_id"] == "2026010001"
+    assert all_rows[0]["practice_rating"] == 10.0
+
+    for period in ("month", "week", "day"):
+        rows = client.get(f"/api/leaderboard?sort_by=practice&practice_period={period}").json()["rows"]
+        assert rows[0]["student_id"] == "2026010002"
+        assert rows[0]["practice_month"] == 3.0
+        assert rows[0]["practice_week"] == 3.0
+        assert rows[0]["practice_today"] == 3.0
+        assert rows[1]["practice_month"] == 0.0

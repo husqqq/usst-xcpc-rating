@@ -101,6 +101,7 @@ export const api = {
     search?: string
     only_played?: boolean
     sort_by?: 'total' | 'contest' | 'practice'
+    practice_period?: 'all' | 'month' | 'week' | 'day'
   }) => {
     const q = new URLSearchParams()
     if (params?.season_id) q.set('season_id', String(params.season_id))
@@ -108,6 +109,7 @@ export const api = {
     if (params?.search) q.set('search', params.search)
     if (params?.only_played) q.set('only_played', 'true')
     if (params?.sort_by) q.set('sort_by', params.sort_by)
+    if (params?.practice_period) q.set('practice_period', params.practice_period)
     const qs = q.toString()
     return request<LeaderboardResponse>(`/api/leaderboard${qs ? `?${qs}` : ''}`)
   },

@@ -117,6 +117,7 @@ export interface LeaderboardRow {
   practice_rating?: number
   practice_today?: number
   practice_week?: number
+  practice_month?: number
   practice_contests_count?: number
   total_rating?: number
   max_rating: number
@@ -385,6 +386,7 @@ export interface UserProfileResponse {
   practice_rating?: number
   practice_today?: number
   practice_week?: number
+  practice_month?: number
   practice_contests_count?: number
   total_rating?: number
   max_rating: number

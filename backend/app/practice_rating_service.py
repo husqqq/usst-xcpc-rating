@@ -261,9 +261,42 @@ def period_points(row, now):
     if not row:
         return 0, 0
     today = now.astimezone(BEIJING).date()
+    today_iso = today.isoformat()
+    week_key = _week(today)
+    details = row.details_json or {}
+    daily_ledger = details.get("daily_ledger")
+    weekly_ledger = details.get("weekly_ledger")
+    if isinstance(daily_ledger, list) and isinstance(weekly_ledger, list):
+        day_pts = next((float(d.get("after_daily_cap", 0)) for d in daily_ledger if d.get("date") == today_iso), 0.0)
+        wk_pts = next((float(w.get("after_weekly_cap", 0)) for w in weekly_ledger if w.get("week_key") == week_key), 0.0)
+        return day_pts, wk_pts
     updated = row.updated_at.astimezone(BEIJING).date()
     return (row.today_half_points / 2 if updated == today else 0,
-            row.week_half_points / 2 if _week(updated) == _week(today) else 0)
+            row.week_half_points / 2 if _week(updated) == week_key else 0)
+
+
+def month_points(row, now) -> float:
+    if not row:
+        return 0.0
+    details = row.details_json or {}
+    daily_ledger = details.get("daily_ledger") or []
+    if not daily_ledger:
+        return 0.0
+    month_prefix = now.astimezone(BEIJING).strftime("%Y-%m-")
+    weekly_caps = {
+        str(w["week_key"]): round(float(w.get("after_weekly_cap", 0)) * 2)
+        for w in (details.get("weekly_ledger") or [])
+        if "week_key" in w
+    }
+    by_week: dict[str, int] = defaultdict(int)
+    for d in daily_ledger:
+        if str(d.get("date") or "").startswith(month_prefix):
+            by_week[str(d.get("week_key") or "")] += round(float(d.get("after_daily_cap", 0)) * 2)
+    total_half = sum(min(half_sum, weekly_caps.get(wk, half_sum)) for wk, half_sum in by_week.items())
+    season_cap = details.get("season_cap")
+    if isinstance(season_cap, (int, float)):
+        total_half = min(total_half, round(float(season_cap) * 2))
+    return total_half / 2
 
 
 def practice_summary(db, season, user_id):

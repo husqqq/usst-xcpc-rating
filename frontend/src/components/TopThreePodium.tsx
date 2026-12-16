@@ -10,6 +10,7 @@ interface TopThreePodiumProps {
   seasonId: number
   selectedGrade?: string | null
   ratingMode?: 'total' | 'contest' | 'practice'
+  practicePeriod?: 'all' | 'month' | 'week' | 'day'
   practiceCap?: number
   dailyCap?: number
   weeklyCap?: number
@@ -177,6 +178,7 @@ function PodiumCard({
   seasonId,
   selectedGrade,
   ratingMode = 'total',
+  practicePeriod = 'all',
   practiceCap = 200,
   dailyCap = 6,
   weeklyCap = 18,
@@ -186,6 +188,7 @@ function PodiumCard({
   seasonId: number
   selectedGrade?: string | null
   ratingMode?: 'total' | 'contest' | 'practice'
+  practicePeriod?: 'all' | 'month' | 'week' | 'day'
   practiceCap?: number
   dailyCap?: number
   weeklyCap?: number
@@ -194,6 +197,30 @@ function PodiumCard({
   const contestRating = row.elo_rating ?? row.current_rating
   const practiceRating = row.practice_rating ?? 0
   const isPracticeBoard = ratingMode === 'practice' && hasPractice
+  const practiceDisplayValue =
+    practicePeriod === 'day'
+      ? (row.practice_today ?? 0)
+      : practicePeriod === 'week'
+        ? (row.practice_week ?? 0)
+        : practicePeriod === 'month'
+          ? (row.practice_month ?? 0)
+          : practiceRating
+  const practiceDisplayCap =
+    practicePeriod === 'day'
+      ? dailyCap
+      : practicePeriod === 'week'
+        ? weeklyCap
+        : practicePeriod === 'all'
+          ? practiceCap
+          : null
+  const practicePeriodTitle =
+    practicePeriod === 'day'
+      ? '今日线上练习分'
+      : practicePeriod === 'week'
+        ? '本周线上练习分'
+        : practicePeriod === 'month'
+          ? '本月线上练习分'
+          : '本赛季线上练习分'
   const displayRating =
     ratingMode === 'total' && hasPractice ? (row.total_rating ?? contestRating + practiceRating) : contestRating
   const tier = getCfRatingTier(displayRating)
@@ -281,21 +308,35 @@ function PodiumCard({
           <>
             <div className="mt-5 flex items-baseline justify-center gap-1.5">
               <span className={`font-bold tracking-tight text-emerald-600 tabular-nums ${styleByPlace.ratingSize}`}>
-                +{formatHalfNumber(practiceRating)}
+                +{formatHalfNumber(practiceDisplayValue)}
               </span>
-              <span className="font-mono text-base font-medium text-[#86868B]">
-                / {formatHalfNumber(practiceCap)}
-              </span>
+              {practiceDisplayCap !== null && (
+                <span className="font-mono text-base font-medium text-[#86868B]">
+                  / {formatHalfNumber(practiceDisplayCap)}
+                </span>
+              )}
             </div>
 
             <div className="mt-1.5 text-base font-medium text-emerald-700">
-              本赛季线上练习分
+              {practicePeriodTitle}
             </div>
 
             <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-black/[0.06] bg-[#F5F5F7] px-3 py-1 font-mono text-xs font-medium text-[#424245] tabular-nums">
-              <span>今日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(dailyCap)}</span>
-              <span className="text-black/25">·</span>
-              <span>本周 {formatHalfNumber(row.practice_week ?? 0)}/{formatHalfNumber(weeklyCap)}</span>
+              {practicePeriod === 'all' ? (
+                <>
+                  <span>本月 {formatHalfNumber(row.practice_month ?? 0)}</span>
+                  <span className="text-black/25">·</span>
+                  <span>本周 {formatHalfNumber(row.practice_week ?? 0)}/{formatHalfNumber(weeklyCap)}</span>
+                  <span className="text-black/25">·</span>
+                  <span>今日 {formatHalfNumber(row.practice_today ?? 0)}/{formatHalfNumber(dailyCap)}</span>
+                </>
+              ) : (
+                <>
+                  <span>赛季总练习 {formatHalfNumber(practiceRating)}/{formatHalfNumber(practiceCap)}</span>
+                  <span className="text-black/25">·</span>
+                  <span>本月 {formatHalfNumber(row.practice_month ?? 0)}</span>
+                </>
+              )}
             </div>
           </>
         ) : (
@@ -416,6 +457,7 @@ export function TopThreePodium({
   seasonId,
   selectedGrade,
   ratingMode = 'total',
+  practicePeriod = 'all',
   practiceCap = 200,
   dailyCap = 6,
   weeklyCap = 18,
@@ -432,6 +474,7 @@ export function TopThreePodium({
             seasonId={seasonId}
             selectedGrade={selectedGrade}
             ratingMode={ratingMode}
+            practicePeriod={practicePeriod}
             practiceCap={practiceCap}
             dailyCap={dailyCap}
             weeklyCap={weeklyCap}
@@ -444,6 +487,7 @@ export function TopThreePodium({
             seasonId={seasonId}
             selectedGrade={selectedGrade}
             ratingMode={ratingMode}
+            practicePeriod={practicePeriod}
             practiceCap={practiceCap}
             dailyCap={dailyCap}
             weeklyCap={weeklyCap}
@@ -456,6 +500,7 @@ export function TopThreePodium({
             seasonId={seasonId}
             selectedGrade={selectedGrade}
             ratingMode={ratingMode}
+            practicePeriod={practicePeriod}
             practiceCap={practiceCap}
             dailyCap={dailyCap}
             weeklyCap={weeklyCap}
