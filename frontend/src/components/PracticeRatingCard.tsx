@@ -9,9 +9,11 @@ import {
   Flame,
   Info,
   Layers,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
+import { PracticeSyncStatusBanner, usePracticeSyncJob } from './PracticeSyncStatusBanner'
 import {
   formatHalfNumber,
   formatTierStepsSummary,
@@ -26,6 +28,9 @@ interface PracticeRatingCardProps {
   seasonName: string
   isCurrentSeason: boolean
   isFrozen?: boolean
+  isOwnProfile?: boolean
+  hasExternalHandles?: boolean
+  onPracticeSynced?: () => void
 }
 
 const PLATFORM_BADGE: Record<string, { label: string; cls: string }> = {
@@ -63,11 +68,20 @@ export function PracticeRatingCard({
   seasonName,
   isCurrentSeason,
   isFrozen = false,
+  isOwnProfile = false,
+  hasExternalHandles = false,
+  onPracticeSynced,
 }: PracticeRatingCardProps) {
   const [innerTab, setInnerTab] = useState<'contests' | 'ledger' | 'rules'>('contests')
   const [contestsExpanded, setContestsExpanded] = useState(false)
   const [dailyExpanded, setDailyExpanded] = useState(false)
   const [weeklyExpanded, setWeeklyExpanded] = useState(false)
+  const practiceSync = usePracticeSyncJob({
+    enabled: Boolean(isOwnProfile && isCurrentSeason && !isFrozen && config.enabled),
+    onCompleted: () => {
+      onPracticeSynced?.()
+    },
+  })
 
   if (!isCurrentSeason || isFrozen) {
     return (
@@ -113,14 +127,36 @@ export function PracticeRatingCard({
           </p>
         </div>
 
-        <Link
-          to="/online-contests"
-          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08]"
-        >
-          去在线比赛手动同步
-          <ExternalLink className="h-3.5 w-3.5 text-[#6E6E73]" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {isOwnProfile && hasExternalHandles && (
+            <button
+              type="button"
+              onClick={() => void practiceSync.triggerSync()}
+              disabled={practiceSync.triggering || practiceSync.active}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${practiceSync.active || practiceSync.triggering ? 'animate-spin' : ''}`} />
+              {practiceSync.active ? '同步本赛季中...' : '同步本赛季练习分'}
+            </button>
+          )}
+          <Link
+            to="/online-contests"
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08]"
+          >
+            去在线比赛手动同步
+            <ExternalLink className="h-3.5 w-3.5 text-[#6E6E73]" />
+          </Link>
+        </div>
       </div>
+
+      {isOwnProfile && (
+        <PracticeSyncStatusBanner
+          job={practiceSync.job}
+          triggerError={practiceSync.triggerError}
+          onRetry={() => void practiceSync.triggerSync()}
+          retrying={practiceSync.triggering}
+        />
+      )}
 
       {/* Three Cap Quota Cards */}
       <div className="grid gap-4 sm:grid-cols-3">

@@ -19,6 +19,7 @@ from app.practice_rating_service import CONFIG_KEY
 from app.schemas import PracticeRatingConfig
 from app.platforms.online_contests_service import auto_refresh_due_online_contests, sync_online_contest_list
 from app.platforms.sync_service import sync_all_bound_users
+from app.platforms.user_practice_backfill import practice_backfill_manager
 from app.rating.replay_worker import replay_manager
 from app.routers import admin, auth, honors_admin, profile, public
 from app.security import hash_password
@@ -116,6 +117,7 @@ async def _periodic_external_sync() -> None:
 async def lifespan(_app: FastAPI):
     settings = get_settings()
     bootstrap_initial_data()
+    practice_backfill_manager.start()
     replay_manager.start()
     replay_manager.recover_pending()
     tasks = []
@@ -127,6 +129,7 @@ async def lifespan(_app: FastAPI):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        practice_backfill_manager.stop(timeout=10.0)
         replay_manager.stop(timeout=10.0)
 
 

@@ -298,15 +298,19 @@ def _cf_post_contest(contest, account, problems, end, submissions, official=None
         return _unranked_result(contest, account, cells)
 
 
-def _codeforces(client, contest, accounts):
-    cid = contest.external_id
-    standings = _get(client, f"{CF_API}/contest.standings", contestId=cid)["result"]
-    problems = [
+def _cf_problems(cid, standings):
+    return [
         dict(index=p["index"], problem_id=f"{cid}{p['index']}", title=p["name"],
              url=f"https://codeforces.com/contest/{cid}/problem/{p['index']}",
              rating=p.get("rating"), points=p.get("points"))
         for p in standings["problems"]
     ]
+
+
+def _codeforces(client, contest, accounts):
+    cid = contest.external_id
+    standings = _get(client, f"{CF_API}/contest.standings", contestId=cid)["result"]
+    problems = _cf_problems(cid, standings)
     changes = _optional(client, f"{CF_API}/contest.ratingChanges", contestId=cid) or {}
     ratings = {r["handle"].lower(): r for r in changes.get("result") or []}
     handles = {a.handle.lower(): a for a in accounts}
@@ -350,9 +354,7 @@ def _codeforces(client, contest, accounts):
     return problems, results
 
 
-def _atcoder_problems(client, cid):
-    rows = _get(client, f"{KENKOOOO}/resources/contest-problem.json")
-    models = _optional(client, f"{KENKOOOO}/resources/problem-models.json") or {}
+def _atcoder_problem_rows(cid, rows, models):
     problems = []
     for row in rows:
         if row["contest_id"] != cid:
@@ -368,14 +370,22 @@ def _atcoder_problems(client, cid):
     return sorted(problems, key=lambda p: p["index"])
 
 
-def _submissions(client, handle, cid, start):
+def _atcoder_problems(client, cid):
+    rows = _get(client, f"{KENKOOOO}/resources/contest-problem.json")
+    models = _optional(client, f"{KENKOOOO}/resources/problem-models.json") or {}
+    return _atcoder_problem_rows(cid, rows, models)
+
+
+def _submissions(client, handle, cid, start, *, strict=False):
     cursor = start
     seen = set()
     submissions = []
     for _ in range(ATCODER_MAX_PAGES):
         page = _get(client, f"{KENKOOOO}/atcoder-api/v3/user/submissions", user=handle, from_second=cursor)
+        if strict and not isinstance(page, list):
+            raise ValueError("Invalid AtCoder submissions")
         for row in page:
-            if row.get("contest_id") != cid or row["epoch_second"] < start:
+            if (cid is not None and row.get("contest_id") != cid) or row["epoch_second"] < start:
                 continue
             if "id" in row:
                 if row["id"] in seen:
@@ -386,8 +396,13 @@ def _submissions(client, handle, cid, start):
             break
         latest = max(r["epoch_second"] for r in page)
         if latest <= cursor:
+            if strict:
+                raise ValueError("AtCoder cursor stalled")
             break
         cursor = latest
+    else:
+        if strict:
+            raise ValueError("AtCoder submission limit reached")
     return sorted(submissions, key=lambda row: row["epoch_second"])
 
 
@@ -420,15 +435,10 @@ def _atcoder_attempt(sub, problem, cells, elapsed):
                         sub.get("point", problem["points"]), sub["epoch_second"])
 
 
-def _atcoder(client, contest, accounts):
+def _atcoder_results(contest, accounts, problems, ratings, submissions_for):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
-    problems = _atcoder_problems(client, cid)
     by_pid = {p["problem_id"]: p for p in problems}
-    data = _optional(client, f"https://atcoder.jp/contests/{cid}/results/json")
-    if not isinstance(data, list):
-        data = []
-    ratings = {r["UserScreenName"].lower(): r for r in data if r.get("UserScreenName")}
     end = start + contest.duration_seconds
     results = []
     for account in accounts:
@@ -436,7 +446,7 @@ def _atcoder(client, contest, accounts):
         cached = _history(account, cid)
         # Even an account synced after the contest may have started a VP since that sync.
         cells = {p["index"]: _cell() for p in problems}
-        submissions = [sub for sub in _submissions(client, account.handle, cid, start)
+        submissions = [sub for sub in submissions_for(account)
                        if sub["problem_id"] in by_pid]
         participated = bool(rating or cached or (submissions and submissions[0]["epoch_second"] < end))
         if not participated:
@@ -474,6 +484,18 @@ def _atcoder(client, contest, accounts):
     return problems, results
 
 
+def _atcoder(client, contest, accounts):
+    cid = contest.external_id
+    start = int(contest.start_time.timestamp())
+    problems = _atcoder_problems(client, cid)
+    data = _optional(client, f"https://atcoder.jp/contests/{cid}/results/json")
+    if not isinstance(data, list):
+        data = []
+    ratings = {r["UserScreenName"].lower(): r for r in data if r.get("UserScreenName")}
+    return _atcoder_results(contest, accounts, problems, ratings,
+                            lambda a: _submissions(client, a.handle, cid, start))
+
+
 def _nowcoder_cells(problems, scores, start):
     by_id = {str(s["problemId"]): s for s in scores if s.get("problemId") is not None}
     cells = {}
@@ -491,8 +513,11 @@ def _nowcoder_cells(problems, scores, start):
     return cells
 
 
-def _upsolves(client, cid, uid, nickname, end, problems, cells):
-    data = _optional(client, f"{NC_API}/status-list", id=cid, searchUserName=nickname) or {}
+def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False):
+    fetch = _get if strict else _optional
+    data = fetch(client, f"{NC_API}/status-list", id=cid, searchUserName=nickname) or {}
+    if strict and data.get("data") is None:
+        raise ValueError("Missing NowCoder status data")
     rows = data.get("data") or []
     if isinstance(rows, dict):
         rows = rows.get("data") or rows.get("list") or []
@@ -509,17 +534,41 @@ def _upsolves(client, cid, uid, nickname, end, problems, cells):
             cells[index].update(status="upsolved", ac_time=min(stamp, cells[index].get("ac_time") or stamp))
 
 
+def _nowcoder_problems(cid, data):
+    return [
+        dict(index=p["name"], problem_id=str(p["problemId"]), title=p["name"],
+             url=f"{BASE}/{cid}/{p['name']}", points=p.get("score"), rating=None)
+        for p in data["problemData"]
+    ]
+
+
+def _nowcoder_result(client, contest, account, problems, nickname, matches, *, strict=False):
+    cid, uid = contest.external_id, account.handle
+    end = int(contest.start_time.timestamp()) + contest.duration_seconds
+    row = next((r for r in matches if str(r.get("uid")) == uid), None)
+    cells = _nowcoder_cells(problems, row["scoreList"] if row else [], end - contest.duration_seconds)
+    if end <= utcnow().timestamp():
+        _upsolves(client, cid, uid, nickname, end, problems, cells, strict=strict)
+    if not row:
+        if any(c["status"] == "upsolved" for c in cells.values()):
+            return _unranked_result(contest, account, cells, display=nickname[:128])
+        return None
+    rating = _history(account, cid)
+    return ExternalContestResult(
+        contest_id=contest.id, user_id=account.user_id, handle=uid, handle_display=nickname[:128],
+        participation_type="official", global_rank=row.get("ranking"),
+        solved_count=row["acceptedCount"], points=row.get("totalScore"),
+        penalty_seconds=int(row.get("penaltyTime") or 0) // 1000, problems_json=cells,
+        **_rating_fields(rating.get("old_rating"), rating.get("new_rating")),
+    )
+
+
 def _nowcoder(client, contest, accounts):
     cid = contest.external_id
     url = f"{NC_API}/real-time-rank-data"
     params = dict(id=cid, page=1, limit=50)
     data = _get(client, url, **params)["data"]
-    problems = [
-        dict(index=p["name"], problem_id=str(p["problemId"]), title=p["name"],
-             url=f"{BASE}/{cid}/{p['name']}", points=p.get("score"), rating=None)
-        for p in data["problemData"]
-    ]
-    end = int(contest.start_time.timestamp()) + contest.duration_seconds
+    problems = _nowcoder_problems(cid, data)
     results = []
     for account in accounts:
         uid = account.handle
@@ -532,22 +581,9 @@ def _nowcoder(client, contest, accounts):
             if not nickname:
                 continue
         matches = _get(client, url, **params, searchUserName=nickname)["data"]["rankData"]
-        row = next((r for r in matches if str(r.get("uid")) == uid), None)
-        cells = _nowcoder_cells(problems, row["scoreList"] if row else [], end - contest.duration_seconds)
-        if end <= utcnow().timestamp():
-            _upsolves(client, cid, uid, nickname, end, problems, cells)
-        if not row:
-            if any(c["status"] == "upsolved" for c in cells.values()):
-                results.append(_unranked_result(contest, account, cells, display=nickname[:128]))
-            continue
-        rating = _history(account, cid)
-        results.append(ExternalContestResult(
-            contest_id=contest.id, user_id=account.user_id, handle=uid, handle_display=nickname[:128],
-            participation_type="official", global_rank=row.get("ranking"),
-            solved_count=row["acceptedCount"], points=row.get("totalScore"),
-            penalty_seconds=int(row.get("penaltyTime") or 0) // 1000, problems_json=cells,
-            **_rating_fields(rating.get("old_rating"), rating.get("new_rating")),
-        ))
+        result = _nowcoder_result(client, contest, account, problems, nickname, matches)
+        if result:
+            results.append(result)
     return problems, results
 
 

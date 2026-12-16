@@ -23,6 +23,7 @@ import type {
   OnlineContestDetailResponse,
   OnlineContestSummary,
   PracticeRatingConfigApi,
+  PracticeSyncJobOut,
   PracticeTierStepApi,
   SeasonOut,
   SeasonReplayStatusOut,
@@ -182,6 +183,13 @@ export const api = {
     }),
   refreshExternal: () =>
     request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
+  getPracticeSyncStatus: () =>
+    request<PracticeSyncJobOut>('/api/profile/practice-sync'),
+  triggerPracticeSync: (platforms?: string[]) =>
+    request<PracticeSyncJobOut>('/api/profile/practice-sync', {
+      method: 'POST',
+      body: JSON.stringify(platforms && platforms.length > 0 ? { platforms } : {}),
+    }),
   uploadMyAvatar: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)

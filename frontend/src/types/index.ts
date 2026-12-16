@@ -772,3 +772,23 @@ export interface AdminOfflineContestCreate {
   url?: string | null
   note?: string | null
 }
+
+export interface PracticeSyncJobOut {
+  job_id: string | null
+  status: 'idle' | 'queued' | 'running' | 'completed' | 'failed'
+  trigger: 'bind' | 'manual' | 'admin' | null
+  platforms: string[]
+  total_contests: number
+  processed_contests: number
+  matched_contests: number
+  failed_contests: number
+  current_platform: string | null
+  current_contest_title: string | null
+  practice_rating_before: number | null
+  practice_rating_after: number | null
+  message: string | null
+  error: string | null
+  started_at: string | null
+  finished_at: string | null
+  updated_at: string | null
+}

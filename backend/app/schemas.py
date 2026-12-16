@@ -1091,3 +1091,27 @@ class OfflineContestOut(OfflineContestCreate):
 
     id: int
     created_at: datetime
+
+
+class PracticeSyncTriggerRequest(BaseModel):
+    platforms: list[Literal["codeforces", "atcoder", "nowcoder"]] | None = None
+
+
+class PracticeSyncJobOut(BaseModel):
+    job_id: str | None = None
+    status: Literal["idle", "queued", "running", "completed", "failed"] = "idle"
+    trigger: Literal["bind", "manual", "admin"] | None = None
+    platforms: list[str] = Field(default_factory=list)
+    total_contests: int = 0
+    processed_contests: int = 0
+    matched_contests: int = 0
+    failed_contests: int = 0
+    current_platform: str | None = None
+    current_contest_title: str | None = None
+    practice_rating_before: float | None = None
+    practice_rating_after: float | None = None
+    message: str | None = None
+    error: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    updated_at: datetime | None = None

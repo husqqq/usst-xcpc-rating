@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Camera, Plus, RefreshCw, Save, Star, Trash2, X } from 'lucide-react'
+import { Camera, Plus, RefreshCw, Save, Sparkles, Star, Trash2, X } from 'lucide-react'
 import { api } from '../api/client'
+import { PracticeSyncStatusBanner, usePracticeSyncJob } from '../components/PracticeSyncStatusBanner'
 import { UserAvatar } from '../components/UserAvatar'
 import { useAuth } from '../context/AuthContext'
 import { prepareAvatarFile } from '../utils/avatar'
@@ -164,6 +165,9 @@ export function SettingsPage() {
   const [handleErr, setHandleErr] = useState<string | null>(null)
   const [savingHandles, setSavingHandles] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const practiceSync = usePracticeSyncJob({
+    enabled: user?.role === 'member',
+  })
 
   const [oldPwd, setOldPwd] = useState('')
   const [newPwd, setNewPwd] = useState('')
@@ -216,6 +220,7 @@ export function SettingsPage() {
     setNowcoderDraft('')
 
     setSavingHandles(true)
+    practiceSync.setTriggerError(null)
     try {
       await api.bindHandles({
         cf_handles: finalCf,
@@ -224,7 +229,14 @@ export function SettingsPage() {
         verify_online: true,
       })
       await refreshMe()
-      setHandleMsg('绑定成功并已完成全部账号的最新 Rating 与刷题同步（相同过题已自动去重）！')
+      const syncJob = await practiceSync.fetchStatus()
+      if (syncJob && (syncJob.status === 'queued' || syncJob.status === 'running')) {
+        setHandleMsg(
+          '绑定成功！已同步最新 Rating 与刷题数据，系统正在后台自动回溯本赛季在线比赛记录并计算练习分。'
+        )
+      } else {
+        setHandleMsg('绑定成功并已完成全部账号的最新 Rating 与刷题同步（相同过题已自动去重）！')
+      }
     } catch (err) {
       setHandleErr(err instanceof Error ? err.message : '绑定失败')
     } finally {
@@ -364,18 +376,43 @@ export function SettingsPage() {
             <div>
               <h2 className="text-xl font-semibold text-[#1D1D1F]">绑定外部竞赛账号</h2>
               <p className="mt-1 text-base text-[#6E6E73]">
-                支持关联多个大号 / 小号；总榜优先展示主号，刷题统计自动按题号去重
+                支持关联多个大号 / 小号；保存新账号后会自动回溯同步本赛季历史比赛过题数并重算练习分
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="inline-flex h-10 items-center gap-2 rounded-full border border-black/10 bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-50"
-            >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-              立即刷新
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void practiceSync.triggerSync()}
+                disabled={
+                  practiceSync.triggering ||
+                  practiceSync.active ||
+                  (cfHandles.length === 0 && atcoderHandles.length === 0 && nowcoderHandles.length === 0)
+                }
+                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
+              >
+                <Sparkles className={`h-4 w-4 ${practiceSync.active || practiceSync.triggering ? 'animate-pulse' : ''}`} />
+                {practiceSync.active ? '回溯练习分中...' : '同步本赛季练习分'}
+              </button>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={refreshing}
+                className="inline-flex h-10 items-center gap-2 rounded-full border border-black/10 bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+                立即刷新
+              </button>
+            </div>
+          </div>
+
+          <div className="mb-4">
+            <PracticeSyncStatusBanner
+              job={practiceSync.job}
+              triggerError={practiceSync.triggerError}
+              onRetry={() => void practiceSync.triggerSync()}
+              retrying={practiceSync.triggering}
+              profileLink={user.student_id ? `/users/${encodeURIComponent(user.student_id)}` : undefined}
+            />
           </div>
 
           {handleMsg && (

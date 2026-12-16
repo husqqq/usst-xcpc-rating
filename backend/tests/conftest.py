@@ -120,8 +120,10 @@ def migrated_pg(pg_database_url: str) -> str:
 def client(migrated_pg: str) -> TestClient:
     from app.database import SessionLocal
     from app.main import bootstrap_initial_data, create_app
+    from app.platforms.user_practice_backfill import practice_backfill_manager
     from app.rating.replay_worker import replay_manager
 
+    practice_backfill_manager.reset_state()
     replay_manager.reset_state()
     with SessionLocal() as db:
         if db.get_bind().url != make_url(migrated_pg):
@@ -139,4 +141,5 @@ def client(migrated_pg: str) -> TestClient:
     app = create_app()
     with TestClient(app) as c:
         yield c
+    practice_backfill_manager.reset_state()
     replay_manager.reset_state()

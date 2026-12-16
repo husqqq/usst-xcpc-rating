@@ -312,7 +312,7 @@ export function ProfilePage() {
         <ExternalRatingCard platform="nowcoder" handles={ncHandles} accounts={ncAccounts} />
       </div>
 
-      {/* Season Online Practice Rating Breakdown (Mock Preview) */}
+      {/* Season Online Practice Rating Breakdown */}
       {showSeasonRating && (
         <PracticeRatingCard
           summary={practiceSummary}
@@ -320,6 +320,15 @@ export function ProfilePage() {
           seasonName={profile.season.name}
           isCurrentSeason={profile.season.is_current}
           isFrozen={profile.season.is_frozen}
+          isOwnProfile={isOwnProfile}
+          hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0}
+          onPracticeSynced={() => {
+            if (!studentId) return
+            api
+              .getUserProfile(studentId, selectedSeasonId)
+              .then(setProfile)
+              .catch(() => {})
+          }}
         />
       )}
 

@@ -29,6 +29,7 @@ from app.models import (
     SystemSetting, UpcomingOfflineContest, User, utcnow,
 )
 from app.platforms.online_contests_service import sync_online_contest_list
+from app.platforms.user_practice_backfill import handle_snapshot, handles_committed
 from app.platforms.sync_service import HandleConflict, sync_all_bound_users, sync_user_platform_handles
 from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
@@ -236,6 +237,7 @@ def admin_update_user(
         user.is_active = payload.is_active
 
     try:
+        before = handle_snapshot(db, user.id)
         for platform, clear, handles, single, existing in (
             ("codeforces", payload.clear_cf_handle, payload.cf_handles, payload.cf_handle, user.cf_handles),
             ("atcoder", payload.clear_atcoder_handle, payload.atcoder_handles, payload.atcoder_handle, user.atcoder_handles),
@@ -252,10 +254,13 @@ def admin_update_user(
                     handles = [cleaned] + [h for h in existing if h.lower() != cleaned.lower()]
                     handles = handles[:MAX_EXTERNAL_HANDLES_PER_PLATFORM]
             sync_user_platform_handles(db, user, platform, handles, verify_online=False)
+        after = handle_snapshot(db, user.id)
         db.commit()
     except (IntegrityError, HandleConflict) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="该平台账号已被其他队员绑定或发生并发冲突，请重试") from exc
+
+    handles_committed(db, user, before, after, "admin")
 
     db.refresh(user, ["external_ratings"])
     return UserSummary.model_validate(user)

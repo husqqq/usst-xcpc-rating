@@ -11,6 +11,9 @@ from app.avatar_service import delete_user_avatar, read_validated_avatar, save_u
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import ExternalRating, User
+from app.platforms.user_practice_backfill import handle_snapshot, handles_committed, practice_backfill_manager
+from app.practice_rating_service import current_season
+from app.schemas import PracticeSyncJobOut, PracticeSyncTriggerRequest
 from app.platforms.sync_service import (
     HandleConflict,
     check_manual_sync_cooldown,
@@ -76,16 +79,20 @@ def bind_external_handles(
         )
         if user is None:
             raise HTTPException(status_code=404, detail="用户不存在")
+        before = handle_snapshot(db, user.id)
         for platform, handles in requested.items():
             synced, _ = sync_user_platform_handles(
                 db, user, platform, handles, verify_online=payload.verify_online,
                 resolved=resolved.get(platform),
             )
             rows.extend(synced)
+        after = handle_snapshot(db, user.id)
         db.commit()
     except (IntegrityError, HandleConflict) as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="该平台账号已被其他队员绑定或发生并发冲突，请重试") from exc
+
+    handles_committed(db, user, before, after, "bind")
 
     return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(rows)]
 
@@ -131,3 +138,30 @@ def remove_my_avatar(
 ) -> UserSummary:
     user = delete_user_avatar(db, current_user.id)
     return UserSummary.model_validate(user)
+
+
+@router.get("/practice-sync", response_model=PracticeSyncJobOut)
+def practice_sync_status(current_user: User = Depends(get_current_user)):
+    return practice_backfill_manager.get_status(current_user.id)
+
+
+@router.post("/practice-sync", response_model=PracticeSyncJobOut)
+def trigger_practice_sync(
+    payload: PracticeSyncTriggerRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role != "member":
+        raise HTTPException(status_code=403, detail="仅队员可同步练习积分")
+    season = current_season(db)
+    if not season or season.is_frozen:
+        raise HTTPException(status_code=400, detail="当前无可同步的赛季或赛季已冻结")
+    handles = handle_snapshot(db, current_user.id)
+    requested = payload.platforms if payload else None
+    targets = [p for p in handles if handles[p] and (requested is None or p in requested)]
+    if not targets:
+        raise HTTPException(status_code=400, detail="请先绑定至少一个外部竞赛账号")
+    job, remaining = practice_backfill_manager.request_manual(current_user.id, targets)
+    if remaining:
+        raise HTTPException(status_code=429, detail=f"同步过于频繁，请在 {remaining} 秒后再试")
+    return job
