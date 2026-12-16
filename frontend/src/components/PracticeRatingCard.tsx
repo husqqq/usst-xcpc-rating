@@ -7,7 +7,6 @@ import {
   ChevronUp,
   ExternalLink,
   Flame,
-  Info,
   Layers,
   RefreshCw,
   ShieldCheck,
@@ -16,8 +15,6 @@ import {
 import { PracticeSyncStatusBanner, usePracticeSyncJob } from './PracticeSyncStatusBanner'
 import {
   formatHalfNumber,
-  formatTierStepsSummary,
-  TIER_ORDER,
   type MemberPracticeSummary,
   type PracticeRatingConfig,
 } from '../utils/practiceRating'
@@ -72,7 +69,7 @@ export function PracticeRatingCard({
   hasExternalHandles = false,
   onPracticeSynced,
 }: PracticeRatingCardProps) {
-  const [innerTab, setInnerTab] = useState<'contests' | 'ledger' | 'rules'>('contests')
+  const [innerTab, setInnerTab] = useState<'contests' | 'ledger'>('contests')
   const [contestsExpanded, setContestsExpanded] = useState(false)
   const [dailyExpanded, setDailyExpanded] = useState(false)
   const [weeklyExpanded, setWeeklyExpanded] = useState(false)
@@ -227,7 +224,6 @@ export function PracticeRatingCard({
             [
               { id: 'contests', label: `近期场次明细 (${summary.contributions.length})` },
               { id: 'ledger', label: '日 / 周上限流水' },
-              { id: 'rules', label: '分档规则速查' },
             ] as const
           ).map((t) => (
             <button
@@ -499,43 +495,6 @@ export function PracticeRatingCard({
         )
       })()}
 
-      {/* TAB 3: Tier Rules Reference */}
-      {innerTab === 'rules' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-start gap-2 rounded-2xl border border-[#0071E3]/15 bg-[#0071E3]/[0.04] px-4 py-3 text-xs text-[#424245]">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0071E3]" />
-            <span>
-              仅统计本赛季开始时间（<strong className="font-mono">{startDateDisplay}</strong>）之后开赛的在线常规赛；
-              <strong>AtCoder AGC、牛客多校、牛客寒暑假训练营</strong>与往季老比赛补题均不计分；同字母拆分子题（如{' '}
-              <code className="rounded bg-black/[0.06] px-1">A1/A2</code>、
-              <code className="rounded bg-black/[0.06] px-1">D1/D2</code>）合并为 1 个槽位。
-            </span>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {TIER_ORDER.map((key) => {
-              const t = config.tiers[key]
-              if (!t || !t.enabled) return null
-              const pBadge = PLATFORM_BADGE[t.platform]
-              return (
-                <div
-                  key={key}
-                  className="rounded-2xl border border-black/[0.06] bg-[#FAFAFC] p-3.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#1D1D1F]">{t.label}</span>
-                    <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${pBadge.cls}`}>
-                      {pBadge.label}
-                    </span>
-                  </div>
-                  <div className="mt-2 font-mono text-xs font-medium text-emerald-700">
-                    {formatTierStepsSummary(t.steps)}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
     </section>
   )
 }

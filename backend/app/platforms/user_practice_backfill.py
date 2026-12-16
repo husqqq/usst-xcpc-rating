@@ -69,7 +69,7 @@ def _cf_result(contest, account, problems, subs):
     end = start + contest.duration_seconds
     history = standings._history(account, contest.external_id)
     by_index = {p["index"]: p for p in problems}
-    official = [s for s in subs if (s.get("author") or {}).get("participantType") == "CONTESTANT"
+    official = [s for s in subs if (s.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
                 and s["problem"]["index"] in by_index]
     if not official and not history:
         return standings._cf_post_contest(contest, account, problems, end, subs)
@@ -118,8 +118,8 @@ def _bulk_results(http, platform, accounts, contests, start):
             return problems, []
         if not problems:
             if platform == "codeforces":
-                data = standings._get(http, f"{standings.CF_API}/contest.standings",
-                                      contestId=cid, count=1, **{"from": 1})
+                # Codeforces rejects from/count query parameters on anonymous non-gym contest.standings.
+                data = standings._get(http, f"{standings.CF_API}/contest.standings", contestId=cid)
                 problems = standings._cf_problems(cid, data["result"])
             else:
                 if resources is None:

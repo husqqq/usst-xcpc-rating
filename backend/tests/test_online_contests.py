@@ -558,3 +558,78 @@ def test_account_priority_and_invalid_first_blood_times():
     assert [r.handle for r in results] == ["i", "e", "b", "h", "g"]
     assert [r.team_rank for r in results] == [None, None, 1, 1, None]
     assert all(not c["first_blood"] for r in results for c in r.problems_json.values())
+
+
+def test_cf_newcomer_and_out_of_competition_missing_from_standings():
+    start = utcnow() - timedelta(days=1)
+    epoch = int(start.timestamp())
+    end = epoch + 7200
+    contest = _contest("codeforces", "2267", start)
+    accounts = [
+        ExternalRating(user_id=1, platform="codeforces", handle="ooc_player"),
+        ExternalRating(user_id=2, platform="codeforces", handle="throttled_peer"),
+        ExternalRating(user_id=3, platform="codeforces", handle="newcomer"),
+        ExternalRating(
+            user_id=4, platform="codeforces", handle="cached_newcomer",
+            history_json=[dict(contest_id=2267, rank=2100, old_rating=500, new_rating=900)],
+            stats_json={"solved_problems": {"2267A": [epoch + 300], "2267C": [end + 600]}},
+        ),
+    ]
+    status_calls = []
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("contest.standings"):
+            assert dict(request.url.params) == {"contestId": "2267"}
+            return httpx.Response(200, json={"result": {
+                "problems": [dict(index=i, name=i, points=500) for i in "ABC"],
+                "rows": [],
+            }})
+        if path.endswith("contest.ratingChanges"):
+            return httpx.Response(200, json={"result": [
+                dict(handle="newcomer", rank=1375, oldRating=622, newRating=1011),
+            ]})
+        assert path.endswith("contest.status")
+        handle = request.url.params["handle"]
+        status_calls.append(handle)
+        if handle == "newcomer":
+            return httpx.Response(200, json={"result": [
+                dict(id=1, problem={"index": "A"}, relativeTimeSeconds=323, creationTimeSeconds=epoch + 323,
+                     verdict="OK", author={"participantType": "CONTESTANT"}),
+                dict(id=2, problem={"index": "B"}, relativeTimeSeconds=900, creationTimeSeconds=epoch + 900,
+                     verdict="WRONG_ANSWER", author={"participantType": "CONTESTANT"}),
+                dict(id=3, problem={"index": "B"}, relativeTimeSeconds=1200, creationTimeSeconds=epoch + 1200,
+                     verdict="OK", author={"participantType": "CONTESTANT"}),
+                dict(id=4, problem={"index": "C"}, relativeTimeSeconds=2147483647, creationTimeSeconds=end + 100,
+                     verdict="OK", author={"participantType": "PRACTICE"}),
+            ]})
+        if handle == "ooc_player":
+            return httpx.Response(200, json={"result": [
+                dict(id=5, problem={"index": "A"}, relativeTimeSeconds=200, creationTimeSeconds=epoch + 200,
+                     verdict="OK", author={"participantType": "OUT_OF_COMPETITION"}),
+            ]})
+        if handle == "cached_newcomer":
+            return httpx.Response(200, json={"result": []})
+        return httpx.Response(429)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _, rows = FETCH_STANDINGS["codeforces"](http, contest, accounts)
+    # Missing official accounts (ratingChanges / cached history) are fetched before other handles.
+    assert status_calls[:2] == ["newcomer", "cached_newcomer"]
+    ranked = rank_results(rows, platform="codeforces")
+    by_handle = {r.handle: r for r in ranked}
+    assert set(by_handle) == {"newcomer", "cached_newcomer", "ooc_player"}
+
+    nc = by_handle["newcomer"]
+    assert (nc.participation_type, nc.global_rank, nc.team_rank, nc.solved_count) == ("official", 1375, 1, 2)
+    assert (nc.old_rating, nc.new_rating, nc.rating_delta) == (622, 1011, 389)
+    assert nc.problems_json["A"]["status"] == "ac" and nc.problems_json["B"]["wrong_count"] == 1
+    assert nc.problems_json["C"]["status"] == "upsolved"
+
+    cn = by_handle["cached_newcomer"]
+    assert (cn.participation_type, cn.global_rank, cn.team_rank, cn.solved_count) == ("official", 2100, 2, 1)
+    assert cn.problems_json["A"]["status"] == "ac" and cn.problems_json["C"]["status"] == "upsolved"
+
+    ooc = by_handle["ooc_player"]
+    assert (ooc.participation_type, ooc.global_rank, ooc.team_rank, ooc.solved_count) == ("official", None, 3, 1)
+    assert ooc.problems_json["A"]["first_blood"] is True

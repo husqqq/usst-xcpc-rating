@@ -9,7 +9,7 @@ from loguru import logger
 import pytest
 
 from app.config import get_settings
-from app.logging_config import get_request_id, setup_logging
+from app.logging_config import get_request_id, read_log_tail, setup_logging
 
 
 @pytest.fixture
@@ -115,8 +115,25 @@ def test_log_access(logs, client):
     assert client.post("/api/admin/users", headers=admin, json=member).status_code == 201
     headers = _login(client, member["student_id"], member["password"])
     assert client.get("/api/admin/logs", headers=headers).status_code == 403
+    for status in (401, 403):
+        assert any(
+            "WARNING" in line and "/api/admin/logs" in line and f"status={status}" in line
+            for line in _read(logs, "error").splitlines()
+        )
     for params in ({"channel": "../other"}, {"limit": 0}, {"limit": 1001}):
         assert client.get("/api/admin/logs", headers=admin, params=params).status_code == 422
+
+
+def test_log_queries_only_at_debug(logs, client):
+    headers = _login(client)
+    assert client.get("/api/admin/logs", headers=headers).status_code == 200
+    assert "/api/admin/logs" not in _read(logs)
+    settings = get_settings()
+    settings.log_level = "DEBUG"
+    setup_logging(settings)
+    assert client.get("/api/admin/logs", headers=headers).status_code == 200
+    lines = [line for line in _read(logs).splitlines() if "/api/admin/logs" in line]
+    assert len(lines) == 1 and "DEBUG" in lines[0] and "status=200" in lines[0]
 
 
 @pytest.mark.parametrize("mode", ["json", "text"])
@@ -149,13 +166,40 @@ def test_filtered_tail(logs, client, mode):
     assert error["channel"] == "error" and error["total_matched"] == 5
     assert "Marker final" in error["lines"][-1]
 
+    for exclude, count, last in (
+        (" MaRker 3 ", 3, [1, 2]),
+        (["marker 1", "MARKER 3"], 2, [0, 2]),
+        ("marker 1, , Marker 3", 2, [0, 2]),
+        ("marker 1，marker 3\nmarker 2", 1, [0]),
+    ):
+        params = {"level": "warning", "limit": 2, "search": "MARKER", "exclude": exclude}
+        result = client.get("/api/admin/logs", headers=headers, params=params).json()
+        assert result["total_matched"] == count
+        assert len(result["lines"]) == len(last)
+        for index, line in zip(last, result["lines"]):
+            assert f"Marker {index}" in line
+
+
+def test_single_string_exclusion(tmp_path):
+    settings = get_settings().model_copy(update={"log_dir": str(tmp_path)})
+    (tmp_path / "app.log").write_text("keep\nnoise\nother\n", encoding="utf-8")
+    result = read_log_tail(settings, "app", 1, None, None, " NOISE，\nother ")
+    assert result["lines"] == ["keep"]
+    assert result["total_matched"] == 1
+
 
 def test_missing_file_and_symlink(logs, client):
     headers = _login(client)
     logger.complete()
+    logger.remove()  # Release the open file before unlinking it on Windows.
     path = logs / "error.log"
     path.unlink()
     expected = {"channel": "error", "file_exists": False, "total_matched": 0, "lines": []}
     assert client.get("/api/admin/logs?channel=error", headers=headers).json() == expected
-    path.symlink_to(logs / "app.log")
+    try:
+        path.symlink_to(logs / "app.log")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks permission to create symlinks")
+        raise
     assert client.get("/api/admin/logs?channel=error", headers=headers).json() == expected

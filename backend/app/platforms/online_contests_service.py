@@ -229,8 +229,8 @@ def auto_refresh_due_online_contests(db: Session, *, client=None, max_contests=1
                 continue
             try:
                 sync_online_contest_standings(db, contest, client=http)
-            except StandingsUnavailable:
-                logger.warning("Unable to auto-refresh online contest {}", cid)
+            except StandingsUnavailable as exc:
+                logger.warning("Unable to auto-refresh online contest {}: {}", cid, type(exc.__cause__ or exc).__name__)
                 continue
             refreshed += 1
     if refreshed:

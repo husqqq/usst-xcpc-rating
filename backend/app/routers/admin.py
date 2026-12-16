@@ -86,8 +86,9 @@ def admin_logs(
     limit: int = Query(default=200, ge=1, le=1000),
     level: str | None = Query(default=None),
     search: str | None = Query(default=None),
+    exclude: list[str] | None = Query(default=None),
 ) -> dict:
-    return read_log_tail(get_settings(), channel, limit, level, search)
+    return read_log_tail(get_settings(), channel, limit, level, search, exclude)
 
 
 # ============================================================

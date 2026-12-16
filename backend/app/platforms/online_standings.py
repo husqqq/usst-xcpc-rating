@@ -186,17 +186,25 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
     return results
 
 
-def _cf_upsolved_indices(account, problems, end):
+def _cf_cached_problem_stamps(account, problems):
     solved = (account.stats_json or {}).get("solved_problems") or {}
-    indices = {}
+    stamps = {}
     for problem in problems:
         meta = solved.get(problem["problem_id"])
         first = meta.get("first_ac") if isinstance(meta, dict) else None
         if isinstance(meta, list) and meta:
             first = meta[0]
-        if first is not None and first >= end:
-            indices[problem["index"]] = first
-    return indices
+        if first is not None:
+            stamps[problem["index"]] = first
+    return stamps
+
+
+def _cf_upsolved_indices(account, problems, end):
+    return {index: first for index, first in _cf_cached_problem_stamps(account, problems).items() if first >= end}
+
+
+def _cf_cached_in_contest_indices(account, problems, start, end):
+    return {index: first for index, first in _cf_cached_problem_stamps(account, problems).items() if start <= first < end}
 
 
 def _cf_cells(account, problems, row, end, start):
@@ -311,10 +319,12 @@ def _codeforces(client, contest, accounts):
     cid = contest.external_id
     standings = _get(client, f"{CF_API}/contest.standings", contestId=cid)["result"]
     problems = _cf_problems(cid, standings)
+    by_index = {p["index"]: p for p in problems}
     changes = _optional(client, f"{CF_API}/contest.ratingChanges", contestId=cid) or {}
     ratings = {r["handle"].lower(): r for r in changes.get("result") or []}
     handles = {a.handle.lower(): a for a in accounts}
-    end = int(contest.start_time.timestamp()) + contest.duration_seconds
+    start = int(contest.start_time.timestamp())
+    end = start + contest.duration_seconds
     results = []
     official_handles = {}
     for row in standings["rows"]:
@@ -323,7 +333,7 @@ def _codeforces(client, contest, accounts):
             if key not in handles:
                 continue
             account = handles[key]
-            cells = _cf_cells(account, problems, row, end, end - contest.duration_seconds)
+            cells = _cf_cells(account, problems, row, end, start)
             official_handles[key] = cells
             rating = ratings.get(key, {})
             cached = _history(account, cid)
@@ -336,8 +346,20 @@ def _codeforces(client, contest, accounts):
                                  rating.get("newRating", cached.get("new_rating"))),
             ))
     if end <= utcnow().timestamp():
+        # Anonymous contest.standings omits newcomer/probationary contestants and
+        # out-of-competition live entries. Prioritize accounts present in ratingChanges
+        # or cached history so they are fetched before any CF rate limit can trigger.
+        missing_official = {
+            a.handle.lower()
+            for a in accounts
+            if a.handle.lower() not in official_handles and (a.handle.lower() in ratings or _history(a, cid))
+        }
+        ordered_accounts = [a for a in accounts if a.handle.lower() in missing_official] + [
+            a for a in accounts if a.handle.lower() not in missing_official
+        ]
+        has_points = any(p["points"] is not None for p in problems)
         throttled = False
-        for account in accounts:
+        for account in ordered_accounts:
             submissions = []
             if not throttled:
                 try:
@@ -347,8 +369,40 @@ def _codeforces(client, contest, accounts):
                     throttled = exc.response.status_code == 429
                 except (httpx.RequestError, ValueError):
                     pass  # Cached solves remain usable when status is unavailable.
-            result = _cf_post_contest(contest, account, problems, end, submissions,
-                                      official_handles.get(account.handle.lower()))
+            key = account.handle.lower()
+            if key in official_handles:
+                _cf_post_contest(contest, account, problems, end, submissions, official_handles[key])
+                continue
+            rating = ratings.get(key, {})
+            cached = _history(account, cid)
+            official_subs = [
+                sub for sub in submissions
+                if (sub.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
+                and sub["problem"]["index"] in by_index
+            ]
+            if official_subs or rating or cached:
+                (negative_count, penalty, _), cells = _cf_session(start, official_subs, by_index)
+                if not official_subs:
+                    for index, stamp in _cf_cached_in_contest_indices(account, problems, start, end).items():
+                        if cells[index]["status"] != "ac":
+                            cells[index] = _cell("ac", stamp - start, 0, by_index[index]["points"], stamp)
+                    ac = [c for c in cells.values() if c["status"] == "ac"]
+                    solved_count = len(ac)
+                    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + 1200 * c["wrong_count"] for c in ac)
+                else:
+                    solved_count = -negative_count
+                _cf_post_contest(contest, account, problems, end, submissions, cells)
+                official_handles[key] = cells
+                points = sum(c["points"] or 0 for c in cells.values() if c["status"] == "ac") if has_points else None
+                results.append(ExternalContestResult(
+                    contest_id=contest.id, user_id=account.user_id, handle=account.handle,
+                    participation_type="official", global_rank=rating.get("rank", cached.get("rank")),
+                    points=points, penalty_seconds=penalty, solved_count=solved_count, problems_json=cells,
+                    **_rating_fields(rating.get("oldRating", cached.get("old_rating")),
+                                     rating.get("newRating", cached.get("new_rating"))),
+                ))
+                continue
+            result = _cf_post_contest(contest, account, problems, end, submissions)
             if result:
                 results.append(result)
     return problems, results

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Download,
@@ -65,6 +65,39 @@ function parseLogLine(raw: string): ParsedLogLine {
   return { raw, message: raw }
 }
 
+const LOG_PATH = '/api/admin/logs'
+const TAG_KEY = 'admin.logs.excludeTags'
+const HTTP_PATH = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+'([^']+)'/
+
+function uniqueTerms(values: string[]) {
+  const terms = new Map<string, string>()
+  for (const value of values) {
+    for (const part of value.split(/[,，\r\n]/)) {
+      const term = part.trim()
+      if (term && !terms.has(term.toLowerCase())) terms.set(term.toLowerCase(), term)
+    }
+  }
+  return [...terms.values()]
+}
+
+function readTags(): string[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TAG_KEY) ?? '[]')
+    return Array.isArray(saved) ? uniqueTerms(saved) : []
+  } catch {
+    return []
+  }
+}
+
+function useDebouncedText(value: string) {
+  const [text, setText] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setText(value.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [value])
+  return value ? text : ''
+}
+
 function levelBadgeCls(level?: string): string {
   switch (level) {
     case 'ERROR':
@@ -85,7 +118,16 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
   const [channel, setChannel] = useState<'app' | 'error'>('app')
   const [level, setLevel] = useState<string>('')
   const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const debouncedSearch = useDebouncedText(search)
+  const [hideSelf, setHideSelf] = useState(true)
+  const [excludeTags, setExcludeTags] = useState(readTags)
+  const [draft, setDraft] = useState('')
+  const debouncedDraft = useDebouncedText(draft)
+  const exclude = useMemo(
+    () => uniqueTerms([...excludeTags, debouncedDraft, hideSelf ? LOG_PATH : '']),
+    [excludeTags, debouncedDraft, hideSelf],
+  )
+  const requestNumber = useRef(0)
   const [limit, setLimit] = useState(200)
   const [newestFirst, setNewestFirst] = useState(true)
   const [autoRefresh, setAutoRefresh] = useState(false)
@@ -93,11 +135,24 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
   const [data, setData] = useState<AdminLogsResponse | null>(null)
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 250)
-    return () => window.clearTimeout(t)
-  }, [search])
+    try {
+      sessionStorage.setItem(TAG_KEY, JSON.stringify(excludeTags))
+    } catch {
+      // Keep filtering in memory when storage is disabled.
+    }
+  }, [excludeTags])
+
+  const addTag = (value: string) => {
+    setExcludeTags((tags) => uniqueTerms([...tags, value]))
+  }
+
+  const commitDraft = () => {
+    addTag(draft)
+    setDraft('')
+  }
 
   const loadLogs = useCallback(async () => {
+    const current = ++requestNumber.current
     setLoading(true)
     try {
       const res = await api.adminGetLogs({
@@ -105,14 +160,17 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
         limit,
         level: level || undefined,
         search: debouncedSearch || undefined,
+        exclude,
       })
-      setData(res)
+      if (current === requestNumber.current) setData(res)
     } catch (e) {
+      if (current !== requestNumber.current) return
+      setData(null)
       onError(e instanceof Error ? e.message : '加载系统日志失败')
     } finally {
-      setLoading(false)
+      if (current === requestNumber.current) setLoading(false)
     }
-  }, [channel, limit, level, debouncedSearch, onError])
+  }, [channel, limit, level, debouncedSearch, exclude, onError])
 
   useEffect(() => {
     void loadLogs()
@@ -129,7 +187,10 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
   const parsedLines = useMemo(() => {
     const lines = data?.lines ?? []
     const ordered = newestFirst ? [...lines].reverse() : lines
-    return ordered.map(parseLogLine)
+    return ordered.map((raw) => {
+      const line = parseLogLine(raw)
+      return { ...line, path: line.message.match(HTTP_PATH)?.[1] }
+    })
   }, [data?.lines, newestFirst])
 
   const handleDownload = () => {
@@ -174,7 +235,7 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
             <button
               type="button"
               onClick={handleDownload}
-              disabled={!data?.lines.length}
+              disabled={loading || !data?.lines.length || draft.trim() !== debouncedDraft || search.trim() !== debouncedSearch}
               className="inline-flex h-10 items-center gap-1.5 rounded-full border border-black/10 bg-white px-4 text-sm font-medium text-[#424245] hover:bg-black/[0.04] disabled:opacity-40"
             >
               <Download className="h-4 w-4" />
@@ -274,6 +335,52 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-3 text-sm text-[#424245]">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={hideSelf} onChange={(e) => setHideSelf(e.target.checked)}
+              className="h-4 w-4 accent-[#0071E3]" />
+            隐藏日志查询自身 (/api/admin/logs)
+          </label>
+          <div className="relative min-w-[220px] flex-1">
+            <input
+              aria-label="排除 / 刷掉（反选）"
+              placeholder="排除 / 刷掉（反选）· 多个关键词用逗号分隔"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  commitDraft()
+                }
+              }}
+              className="h-10 w-full rounded-xl border border-black/[0.08] bg-[#FAFAFC] pl-3 pr-8 placeholder:text-[#86868B] focus:border-[#0071E3] focus:bg-white focus:outline-none"
+            />
+            {draft && (
+              <button type="button" aria-label="清除排除输入" onClick={() => setDraft('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-full p-1 hover:bg-black/[0.06]">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <button type="button" disabled={!draft.trim()} onClick={commitDraft}
+            className="h-10 rounded-xl bg-[#0071E3]/10 px-4 font-medium text-[#0071E3] disabled:opacity-40">
+            添加
+          </button>
+        </div>
+        {excludeTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {excludeTags.map((tag) => (
+              <button key={tag} type="button" aria-label={`移除排除项 ${tag}`}
+                onClick={() => setExcludeTags((tags) => tags.filter((item) => item !== tag))}
+                className="inline-flex max-w-full items-center gap-1 rounded-full bg-black/[0.05] px-3 py-1.5 text-[#424245] hover:bg-black/10">
+                <span className="break-all">{tag}</span><X className="h-3 w-3 shrink-0" />
+              </button>
+            ))}
+            <button type="button" onClick={() => { setExcludeTags([]); setDraft('') }}
+              className="text-[#0071E3] hover:underline">清空排除</button>
+          </div>
+        )}
+
         {/* Status Meta */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6E73]">
           <span>
@@ -286,6 +393,7 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
                   : '日志文件尚未生成'}
               </>
             )}
+            {exclude.length > 0 && ` · 排除 ${exclude.length} 项`}
           </span>
           <span className="inline-flex items-center gap-1 text-[#86868B]">
             <Info className="h-3.5 w-3.5" />
@@ -317,7 +425,7 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
               {parsedLines.map((line, idx) => (
                 <div
                   key={`${idx}-${line.raw.slice(0, 24)}`}
-                  className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 hover:bg-white/[0.04]"
+                  className="group flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 hover:bg-white/[0.04]"
                 >
                   {line.timestamp && (
                     <span className="shrink-0 text-slate-500 tabular-nums">{line.timestamp}</span>
@@ -343,6 +451,18 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
                     <span className="shrink-0 text-emerald-400/80">{line.source}</span>
                   )}
                   <span className="min-w-0 flex-1 break-all text-slate-100">{line.message}</span>
+                  {(line.path || line.source) && (
+                    <span className="inline-flex gap-2 text-[11px] text-slate-400 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-40">
+                      {line.path && (
+                        <button type="button" title={line.path} onClick={() => addTag(line.path!)}
+                          className="hover:text-sky-300">刷掉路径</button>
+                      )}
+                      {line.source && (
+                        <button type="button" title={line.source} onClick={() => addTag(line.source!)}
+                          className="hover:text-sky-300">刷掉来源</button>
+                      )}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>

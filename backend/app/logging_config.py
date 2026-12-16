@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from contextvars import ContextVar
 import errno
 import json
@@ -148,7 +149,7 @@ class RequestLoggingMiddleware:
                     elif status >= 400:
                         level = "WARNING"
                     else:
-                        level = "DEBUG" if path == "/api/health" else "INFO"
+                        level = "DEBUG" if path in {"/api/health", "/api/admin/logs"} else "INFO"
                     logger.log(
                         level,
                         "{method} {path!r} query={has_query} status={status} duration_ms={duration_ms} client={client}{}",
@@ -170,25 +171,44 @@ def _line_level(line: str) -> str:
 
 
 def _open_log(path: str, flags: int) -> int:
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    # Windows lacks O_NOFOLLOW. Verify file identity before reading the descriptor.
+    before = os.lstat(path) if os.name == "nt" else None
+    if before is not None and not stat.S_ISREG(before.st_mode):
+        raise FileNotFoundError(errno.ENOENT, "Not a regular file", path)
+    fd = os.open(path, flags if before is not None else flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode) or (before is not None and not os.path.samestat(before, opened)):
         os.close(fd)
         raise FileNotFoundError(errno.ENOENT, "Not a regular file", path)
     return fd
 
 
-def read_log_tail(settings: Settings, channel: str, limit: int, level: str | None, search: str | None) -> dict:
+def read_log_tail(
+    settings: Settings, channel: str, limit: int, level: str | None, search: str | None,
+    exclude: str | Sequence[str] | None = None,
+) -> dict:
     path = settings.log_path / ("error.log" if channel == "error" else "app.log")
     matches = deque(maxlen=limit)
     count = 0
     needle = search.casefold() if search else ""
+    patterns = [exclude] if isinstance(exclude, str) else exclude or ()
+    exclude_terms = {
+        term.strip().casefold()
+        for pattern in patterns
+        for term in re.split(r"[,，\r\n]", pattern)
+        if term.strip()
+    }
     expected = level.upper() if level else None
     try:
         # Only open the active regular log, never follow a replacement symlink.
         with open(path, encoding="utf-8", errors="replace", opener=_open_log) as stream:
             for line in stream:
-                if needle and needle not in line.casefold():
-                    continue
+                if needle or exclude_terms:
+                    lowered = line.casefold()
+                    if needle and needle not in lowered:
+                        continue
+                    if exclude_terms and any(term in lowered for term in exclude_terms):
+                        continue
                 if expected and _line_level(line) != expected:
                     continue
                 count += 1

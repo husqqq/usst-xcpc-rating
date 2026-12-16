@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useLayoutEffect, useState } from 'react'
+import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Calendar,
@@ -163,6 +163,26 @@ function ProblemMatrixCell({
 
 export function OnlineContestDetailPage() {
   const { platform = '', externalId = '' } = useParams<{ platform: string; externalId: string }>()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const navigationType = useNavigationType()
+  useLayoutEffect(() => {
+    if (navigationType !== 'POP') window.scrollTo(0, 0)
+  }, [navigationType, location.key])
+
+  const backControl = (
+    <button
+      type="button"
+      onClick={() => {
+        if (location.state?.fromOnlineContests) navigate(-1)
+        else navigate('/online-contests', { state: { restoreOnlineContests: true } })
+      }}
+      className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
+    >
+      <ArrowLeft className="h-4 w-4" />
+      返回在线比赛
+    </button>
+  )
   const { user } = useAuth()
   const [data, setData] = useState<OnlineContestDetailResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -248,13 +268,7 @@ export function OnlineContestDetailPage() {
   if (error && !data) {
     return (
       <div className="space-y-4">
-        <Link
-          to="/online-contests"
-          className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回在线比赛
-        </Link>
+        {backControl}
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-base text-rose-700">
           {error}
         </div>
@@ -312,13 +326,7 @@ export function OnlineContestDetailPage() {
 
   return (
     <div className="space-y-6">
-      <Link
-        to="/online-contests"
-        className="inline-flex items-center gap-1.5 text-base font-medium text-[#0071E3] hover:underline"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        返回在线比赛
-      </Link>
+      {backControl}
 
       {/* Contest Header Card */}
       <div className="apple-card flex flex-col justify-between gap-5 p-6 sm:flex-row sm:items-center sm:p-7">

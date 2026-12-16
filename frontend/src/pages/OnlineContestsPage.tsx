@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigationType } from 'react-router-dom'
 import {
   Calendar,
   CheckCircle2,
@@ -29,6 +29,40 @@ import {
 
 type PlatformFilter = '' | 'codeforces' | 'atcoder' | 'nowcoder'
 type PhaseFilter = 'all' | 'upcoming' | 'finished'
+
+const LIST_STATE_KEY = 'online-contests:list-state'
+
+interface ListState {
+  platform: PlatformFilter
+  phaseFilter: PhaseFilter
+  searchText: string
+  onlyScored: boolean
+  onlyCurrentSeason: boolean
+  showHidden: boolean
+  scrollY: number
+  contestKey?: string
+  pendingRestore: boolean
+}
+
+function readListState(): ListState | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(LIST_STATE_KEY) ?? 'null')
+    if (!saved || !['', 'codeforces', 'atcoder', 'nowcoder'].includes(saved.platform) ||
+        !['all', 'upcoming', 'finished'].includes(saved.phaseFilter) ||
+        typeof saved.searchText !== 'string') return null
+    return saved
+  } catch {
+    return null
+  }
+}
+
+function saveListState(state: ListState) {
+  try {
+    sessionStorage.setItem(LIST_STATE_KEY, JSON.stringify(state))
+  } catch {
+    // Navigation still works when session storage is disabled.
+  }
+}
 
 export const PLATFORM_META: Record<
   string,
@@ -93,12 +127,14 @@ function ContestRowCard({
   isAdmin,
   togglingId,
   onToggleHidden,
+  onOpenDetail,
   practiceConfig,
 }: {
   contest: OnlineContestSummary
   nowMs: number
   isAdmin: boolean
   togglingId: number | null
+  onOpenDetail: (key: string) => void
   onToggleHidden: (contest: OnlineContestSummary) => void
   practiceConfig: PracticeRatingConfig
 }) {
@@ -111,6 +147,12 @@ function ContestRowCard({
   const isCoding = contest.phase === 'CODING'
   const isBefore = contest.phase === 'BEFORE'
   const isHidden = Boolean(contest.is_hidden)
+  const contestKey = `${contest.platform}-${contest.external_id}`
+  const handleDetailClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+      onOpenDetail(contestKey)
+    }
+  }
   const detailPath = `/online-contests/${encodeURIComponent(contest.platform)}/${encodeURIComponent(contest.external_id)}`
   const tierKey =
     contest.practice_tier ?? classifyOnlineContest(contest.platform, contest.external_id, contest.title)
@@ -137,6 +179,7 @@ function ContestRowCard({
 
   return (
     <div
+      data-contest-key={contestKey}
       className={`apple-card group flex flex-col justify-between gap-4 p-5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_8px_30px_rgba(0,0,0,0.07)] sm:flex-row sm:items-center sm:p-6 ${
         isHidden ? 'border-dashed border-amber-300/80 bg-amber-50/30 opacity-75' : ''
       }`}
@@ -212,6 +255,8 @@ function ContestRowCard({
           ) : (
             <Link
               to={detailPath}
+              state={{ fromOnlineContests: true }}
+              onClick={handleDetailClick}
               className="text-lg font-semibold text-[#1D1D1F] transition-colors group-hover:text-[#0071E3] sm:text-xl"
             >
               {contest.title}
@@ -324,6 +369,8 @@ function ContestRowCard({
             </a>
             <Link
               to={detailPath}
+              state={{ fromOnlineContests: true }}
+              onClick={handleDetailClick}
               className="inline-flex h-10 items-center gap-1 rounded-full bg-[#0071E3] px-4 text-sm font-medium text-white shadow-xs transition-colors hover:bg-[#0077ED]"
             >
               赛况矩阵
@@ -337,17 +384,27 @@ function ContestRowCard({
 }
 
 export function OnlineContestsPage() {
-  const { user } = useAuth()
+  const { user, loading: authLoading } = useAuth()
+  const location = useLocation()
+  const navigationType = useNavigationType()
+  const [initial] = useState(() => {
+    const saved = readListState()
+    return navigationType === 'POP' || location.state?.restoreOnlineContests || saved?.pendingRestore === true
+      ? saved
+      : null
+  })
+  const restore = useRef(initial)
+  const [configLoaded, setConfigLoaded] = useState(false)
   const isAdmin = user?.role === 'admin'
-  const [platform, setPlatform] = useState<PlatformFilter>('')
-  const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>('all')
-  const [searchText, setSearchText] = useState('')
-  const [onlyScored, setOnlyScored] = useState(false)
-  const [onlyCurrentSeason, setOnlyCurrentSeason] = useState(false)
+  const [platform, setPlatform] = useState<PlatformFilter>(initial?.platform ?? '')
+  const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>(initial?.phaseFilter ?? 'all')
+  const [searchText, setSearchText] = useState(initial?.searchText ?? '')
+  const [onlyScored, setOnlyScored] = useState(initial?.onlyScored === true)
+  const [onlyCurrentSeason, setOnlyCurrentSeason] = useState(initial?.onlyCurrentSeason === true)
   const [practiceConfig, setPracticeConfig] = useState<PracticeRatingConfig>(() =>
     createDefaultPracticeConfig()
   )
-  const [showHidden, setShowHidden] = useState(false)
+  const [showHidden, setShowHidden] = useState(initial?.showHidden === true)
   const [upcomingDays, setUpcomingDays] = useState<number | null>(null)
   const [savingWindow, setSavingWindow] = useState(false)
   const [contests, setContests] = useState<OnlineContestSummary[]>([])
@@ -358,11 +415,40 @@ export function OnlineContestsPage() {
   const [error, setError] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
+  const listRef = useRef<HTMLDivElement>(null)
+  const previousTop = useRef<number | undefined>(undefined)
+  const leavingForDetail = useRef(false)
+  const filters = useMemo(() => ({
+    platform, phaseFilter, searchText, onlyScored, onlyCurrentSeason, showHidden,
+  }), [platform, phaseFilter, searchText, onlyScored, onlyCurrentSeason, showHidden])
+
+  const handleOpenDetail = (contestKey: string) => {
+    leavingForDetail.current = true
+    saveListState({ ...filters, scrollY: window.scrollY, contestKey, pendingRestore: true })
+  }
+
+  useLayoutEffect(() => {
+    return () => {
+      if (!loading && !restore.current && !leavingForDetail.current) {
+        saveListState({ ...filters, scrollY: window.scrollY, pendingRestore: false })
+      }
+    }
+  }, [filters, loading])
+
+  useLayoutEffect(() => {
+    const top = previousTop.current
+    previousTop.current = undefined
+    if (top !== undefined && listRef.current) {
+      window.scrollBy(0, listRef.current.getBoundingClientRect().top - top)
+    }
+  })
+
   useEffect(() => {
     api
       .getPracticeRatingConfig()
       .then((cfg) => setPracticeConfig(fromApiPracticeConfig(cfg)))
       .catch(() => {})
+      .finally(() => setConfigLoaded(true))
   }, [])
 
   useEffect(() => {
@@ -370,31 +456,55 @@ export function OnlineContestsPage() {
     return () => window.clearInterval(timer)
   }, [])
 
-  const loadContests = useCallback(async () => {
-    setLoading(true)
+  const includeHidden = isAdmin && showHidden
+  const requestId = useRef(0)
+  const loadContests = useCallback(async ({ silent = false } = {}) => {
+    const id = ++requestId.current
+    if (!silent) setLoading(true)
     setError(null)
     try {
       const [list, settings] = await Promise.all([
         api.listOnlineContests({
           platform: platform || undefined,
-          include_hidden: isAdmin && showHidden,
+          include_hidden: includeHidden,
           current_season_only: onlyCurrentSeason,
           limit: 300,
         }),
         api.getOnlineContestSettings().catch(() => ({ upcoming_days: null })),
       ])
+      if (id !== requestId.current) return
       setContests(list)
       setUpcomingDays(settings.upcoming_days)
     } catch (e) {
+      if (id !== requestId.current) return
       setError(e instanceof Error ? e.message : '加载在线比赛失败')
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
-  }, [platform, isAdmin, showHidden, onlyCurrentSeason])
+  }, [platform, includeHidden, onlyCurrentSeason])
+
+  const waitingForRole = showHidden && authLoading
+  const latestLoad = useRef(loadContests)
+  useEffect(() => {
+    latestLoad.current = loadContests
+    if (!waitingForRole) void loadContests()
+  }, [loadContests, waitingForRole])
 
   useEffect(() => {
-    void loadContests()
-  }, [loadContests])
+    const saved = restore.current
+    if (!saved || loading || waitingForRole || !configLoaded || error) return
+    const frame = requestAnimationFrame(() => {
+      if (Number.isFinite(saved.scrollY) && saved.scrollY >= 0) {
+        window.scrollTo({ top: saved.scrollY, behavior: 'auto' })
+      } else if (saved.contestKey) {
+        document.querySelector(`[data-contest-key="${CSS.escape(saved.contestKey)}"]`)
+          ?.scrollIntoView({ block: 'center', behavior: 'auto' })
+      }
+      restore.current = null
+      saveListState({ ...saved, pendingRestore: false })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [loading, waitingForRole, configLoaded, error])
 
   const handleSync = async () => {
     setSyncing(true)
@@ -403,7 +513,7 @@ export function OnlineContestsPage() {
     try {
       await api.adminSyncOnlineContests()
       setNotice('已触发 Codeforces、AtCoder 与牛客近期赛程同步！')
-      await loadContests()
+      await latestLoad.current({ silent: contests.length > 0 })
     } catch (e) {
       setError(e instanceof Error ? e.message : '同步赛程失败')
     } finally {
@@ -413,18 +523,25 @@ export function OnlineContestsPage() {
 
   const handleToggleHidden = async (contest: OnlineContestSummary) => {
     const nextHidden = !contest.is_hidden
+    previousTop.current = listRef.current?.getBoundingClientRect().top
     setTogglingId(contest.id)
     setError(null)
     setNotice(null)
     try {
       await api.adminSetOnlineContestHidden(contest.id, nextHidden)
+      previousTop.current = listRef.current?.getBoundingClientRect().top
+      setContests((current) => !showHidden && nextHidden
+        ? current.filter((item) => item.id !== contest.id)
+        : current.map((item) => item.id === contest.id ? { ...item, is_hidden: nextHidden } : item)
+      )
       setNotice(
         nextHidden
           ? `已隐藏「${contest.title}」，该比赛将不再展示在在线比赛列表与首页「近期比赛」中`
           : `已恢复显示「${contest.title}」`
       )
-      await loadContests()
+      await latestLoad.current({ silent: true })
     } catch (e) {
+      previousTop.current = listRef.current?.getBoundingClientRect().top
       setError(e instanceof Error ? e.message : '更新比赛显示状态失败')
     } finally {
       setTogglingId(null)
@@ -443,7 +560,7 @@ export function OnlineContestsPage() {
           ? `已设置即将开始的比赛仅展示未来 ${res.upcoming_days} 天内`
           : '已取消天数限制，展示全部即将开始的比赛'
       )
-      await loadContests()
+      await latestLoad.current({ silent: contests.length > 0 })
     } catch (e) {
       setError(e instanceof Error ? e.message : '更新显示天数失败')
     } finally {
@@ -670,7 +787,7 @@ export function OnlineContestsPage() {
           暂无同步到的在线比赛记录{isAdmin ? '，可点击右上角「同步最新赛程」拉取' : ''}
         </div>
       ) : (
-        <div className="space-y-8">
+        <div ref={listRef} className="space-y-8">
           {(phaseFilter === 'all' || phaseFilter === 'upcoming') && (
             <section className="space-y-4">
               <div className="flex items-center justify-between">
@@ -700,6 +817,7 @@ export function OnlineContestsPage() {
                       isAdmin={isAdmin}
                       togglingId={togglingId}
                       onToggleHidden={handleToggleHidden}
+                      onOpenDetail={handleOpenDetail}
                       practiceConfig={practiceConfig}
                     />
                   ))}
@@ -732,6 +850,7 @@ export function OnlineContestsPage() {
                       isAdmin={isAdmin}
                       togglingId={togglingId}
                       onToggleHidden={handleToggleHidden}
+                      onOpenDetail={handleOpenDetail}
                       practiceConfig={practiceConfig}
                     />
                   ))}

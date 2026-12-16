@@ -290,12 +290,17 @@ export const api = {
     limit?: number
     level?: string
     search?: string
+    exclude?: string[]
   }) => {
     const q = new URLSearchParams()
     if (params?.channel) q.set('channel', params.channel)
     if (params?.limit) q.set('limit', String(params.limit))
     if (params?.level) q.set('level', params.level)
     if (params?.search) q.set('search', params.search)
+    for (const value of params?.exclude ?? []) {
+      const item = value.trim()
+      if (item) q.append('exclude', item)
+    }
     const qs = q.toString()
     return request<AdminLogsResponse>(`/api/admin/logs${qs ? `?${qs}` : ''}`)
   },

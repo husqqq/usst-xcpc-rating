@@ -75,7 +75,7 @@ def test_cf_bulk_rerank_and_unbind(client, members, monkeypatch):
     def handler(request):
         calls.append(request.url.path)
         if request.url.path.endswith("standings"):
-            assert dict(request.url.params) == {"contestId": "1", "from": "1", "count": "1"}
+            assert dict(request.url.params) == {"contestId": "1"}
             return httpx.Response(200, json={"result": {"problems": [
                 dict(index=i, name=i, points=100) for i in "ABCD"]}})
         assert dict(request.url.params) == {"handle": "one", "from": "1", "count": "1000"}
