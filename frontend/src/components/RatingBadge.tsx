@@ -5,7 +5,7 @@ interface RatingBadgeProps {
   rating: number | null
   platform?: 'usst' | 'codeforces' | 'atcoder' | 'nowcoder'
   showTitle?: boolean
-  size?: 'md' | 'lg'
+  size?: 'sm' | 'md' | 'lg'
 }
 
 export function RatingBadge({
@@ -15,7 +15,12 @@ export function RatingBadge({
   size = 'md',
 }: RatingBadgeProps) {
   const tier = getExternalRatingTier(platform, rating)
-  const sizeCls = size === 'lg' ? 'px-3.5 py-1 text-lg' : 'px-3 py-1 text-base'
+  const sizeCls =
+    size === 'lg'
+      ? 'px-3.5 py-1 text-lg'
+      : size === 'sm'
+        ? 'px-2.5 py-0.5 text-sm'
+        : 'px-3 py-1 text-base'
 
   return (
     <span

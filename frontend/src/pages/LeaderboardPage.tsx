@@ -49,19 +49,19 @@ function ExternalCell({
 
   return (
     <div className="inline-flex flex-col items-center gap-1 whitespace-nowrap" title={tooltip}>
-      <RatingBadge rating={normalizedRating} platform={platform} />
-      <div className="inline-flex items-center justify-center gap-1">
+      <RatingBadge rating={normalizedRating} platform={platform} size="sm" />
+      <div className="inline-flex max-w-[104px] items-center justify-center gap-1">
         <a
           href={url}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex max-w-[124px] items-center gap-1 text-xs font-medium text-[#6E6E73] transition-colors hover:text-[#0071E3]"
+          className="inline-flex min-w-0 items-center gap-1 text-[13px] font-medium text-[#6E6E73] transition-colors hover:text-[#0071E3]"
         >
           <span className="truncate">{handle}</span>
           <ExternalLink className="h-3 w-3 shrink-0" />
         </a>
         {extraCount > 0 && (
-          <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#6E6E73]">
+          <span className="shrink-0 rounded-full bg-black/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#6E6E73]">
             +{extraCount}
           </span>
         )}
@@ -512,16 +512,16 @@ export function LeaderboardPage() {
             </div>
           )}
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-black/[0.06]">
+            <table className="w-full divide-y divide-black/[0.06]">
               <thead className="bg-[#FAFAFC] text-sm font-semibold text-[#6E6E73]">
                 <tr className="whitespace-nowrap">
-                  <th className="w-16 py-3.5 pl-4 pr-2.5 text-center">{selectedGrade ? '年级排名' : '排名'}</th>
-                  <th className="px-2.5 py-3.5 text-center xl:px-3.5">学号</th>
-                  <th className="min-w-[128px] px-2.5 py-3.5 text-center xl:px-3.5">姓名</th>
-                  <th className="min-w-[82px] px-2.5 py-3.5 text-center xl:px-3.5">年级</th>
+                  <th className="min-w-[82px] py-3.5 pl-4 pr-2 text-center">{selectedGrade ? '年级排名' : '排名'}</th>
+                  <th className="px-2 py-3.5 text-center">学号</th>
+                  <th className="min-w-[116px] px-2 py-3.5 text-center">姓名</th>
+                  <th className="min-w-[74px] px-2 py-3.5 text-center">年级</th>
                   {effectiveRatingMode === 'practice' ? (
                     <>
-                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">
+                      <th className="min-w-[132px] px-2 py-3.5 text-center">
                         {practicePeriod === 'day'
                           ? '今日练习分'
                           : practicePeriod === 'week'
@@ -530,25 +530,25 @@ export function LeaderboardPage() {
                               ? '本月练习分'
                               : '本赛季练习分'}
                       </th>
-                      <th className="min-w-[108px] px-2.5 py-3.5 text-center xl:px-3.5">
+                      <th className="min-w-[112px] px-2 py-3.5 text-center">
                         {practicePeriod === 'all' ? '本月 / 周 / 日' : '赛季总练习分'}
                       </th>
-                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">达标场次</th>
-                      <th className="min-w-[80px] px-2.5 py-3.5 text-center xl:px-3.5">竞赛分</th>
+                      <th className="min-w-[68px] px-2 py-3.5 text-center">达标场次</th>
+                      <th className="min-w-[64px] px-2 py-3.5 text-center">竞赛分</th>
                     </>
                   ) : (
                     <>
-                      <th className="min-w-[146px] px-2.5 py-3.5 text-center xl:px-3.5">
+                      <th className="min-w-[144px] px-2 py-3.5 text-center">
                         {effectiveRatingMode === 'total' ? '综合 Rating' : '竞赛分'}
                       </th>
-                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">近期 Δ</th>
-                      <th className="min-w-[72px] px-2.5 py-3.5 text-center xl:px-3.5">最高竞赛分</th>
-                      <th className="min-w-[56px] px-2.5 py-3.5 text-center xl:px-3.5">场次</th>
+                      <th className="min-w-[60px] px-2 py-3.5 text-center">近期 Δ</th>
+                      <th className="min-w-[80px] px-2 py-3.5 text-center">最高竞赛分</th>
+                      <th className="min-w-[48px] px-2 py-3.5 text-center">场次</th>
                     </>
                   )}
-                  <th className="min-w-[116px] px-2.5 py-3.5 text-center xl:px-3.5">Codeforces</th>
-                  <th className="min-w-[108px] px-2.5 py-3.5 text-center xl:px-3.5">AtCoder</th>
-                  <th className="min-w-[100px] py-3.5 pl-2.5 pr-4 text-center xl:pl-3.5">牛客</th>
+                  <th className="min-w-[104px] px-2 py-3.5 text-center">Codeforces</th>
+                  <th className="min-w-[104px] px-2 py-3.5 text-center">AtCoder</th>
+                  <th className="min-w-[112px] py-3.5 pl-2 pr-4 text-center">牛客</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.05] text-base">
@@ -596,17 +596,17 @@ export function LeaderboardPage() {
                         key={row.student_id}
                         className="transition-colors duration-150 hover:bg-[#F5F5F7]/70"
                       >
-                        <td className="py-3.5 pl-4 pr-2.5 text-center font-mono whitespace-nowrap tabular-nums">
+                        <td className="min-w-[82px] py-3.5 pl-4 pr-2 text-center font-mono whitespace-nowrap tabular-nums">
                           <div className="text-base font-medium text-[#424245]">{row.rank}</div>
                           {selectedGrade && row.overall_rank != null && (
-                            <div className="mt-0.5 text-xs text-[#86868B]">总 #{row.overall_rank}</div>
+                            <div className="mt-0.5 text-[12px] text-[#86868B]">总 #{row.overall_rank}</div>
                           )}
                         </td>
-                        <td className="px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#6E6E73] tabular-nums xl:px-3.5">
+                        <td className="px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#6E6E73] tabular-nums">
                           {row.student_id}
                         </td>
-                        <td className="min-w-[128px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
-                          <div className="mx-auto inline-flex min-w-[104px] items-center justify-start">
+                        <td className="min-w-[116px] px-2 py-3.5 text-center whitespace-nowrap">
+                          <div className="mx-auto inline-flex min-w-[96px] items-center justify-start">
                             <Link
                               to={`/u/${encodeURIComponent(row.student_id)}?season=${data.season.id}`}
                               className="inline-flex items-center gap-2 text-base font-semibold whitespace-nowrap transition-opacity hover:underline hover:opacity-80"
@@ -622,7 +622,7 @@ export function LeaderboardPage() {
                             </Link>
                           </div>
                         </td>
-                        <td className="min-w-[82px] px-2.5 py-3.5 text-center text-sm whitespace-nowrap text-[#6E6E73] xl:px-3.5">
+                        <td className="min-w-[74px] px-2 py-3.5 text-center text-sm whitespace-nowrap text-[#6E6E73]">
                           {row.grade ? (
                             <button
                               type="button"
@@ -659,12 +659,12 @@ export function LeaderboardPage() {
                                   : null
                           return (
                           <>
-                            <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
-                              <div className="mx-auto inline-flex w-32 flex-col items-center gap-1">
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-0.5 font-mono text-base font-bold text-emerald-700 ring-1 ring-emerald-200/80 tabular-nums">
+                            <td className="min-w-[132px] px-2 py-3.5 text-center whitespace-nowrap">
+                              <div className="mx-auto inline-flex w-28 flex-col items-center gap-1">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-sm font-bold text-emerald-700 ring-1 ring-emerald-200/80 tabular-nums">
                                   +{formatHalfNumber(periodScore)}
                                   {periodCap !== null && (
-                                    <span className="text-xs font-normal text-emerald-700/70">
+                                    <span className="text-[12px] font-normal text-emerald-700/70">
                                       / {formatHalfNumber(periodCap)}
                                     </span>
                                   )}
@@ -684,7 +684,7 @@ export function LeaderboardPage() {
                                 )}
                               </div>
                             </td>
-                            <td className="min-w-[108px] px-2.5 py-3.5 text-center font-mono text-xs whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                            <td className="min-w-[112px] px-2 py-3.5 text-center font-mono text-[13px] whitespace-nowrap text-[#424245] tabular-nums">
                               {practicePeriod === 'all' ? (
                                 <>
                                   <div>月 {formatHalfNumber(row.practice_month ?? 0)} · 周 {formatHalfNumber(row.practice_week ?? 0)}</div>
@@ -703,21 +703,21 @@ export function LeaderboardPage() {
                                 </>
                               )}
                             </td>
-                            <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                            <td className="min-w-[68px] px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums">
                               {row.practice_contests_count ?? 0}
                             </td>
-                            <td className="min-w-[80px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#6E6E73] tabular-nums xl:px-3.5">
+                            <td className="min-w-[64px] px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#6E6E73] tabular-nums">
                               {eloVal}
                             </td>
                           </>
                           )
                         })() : (
                           <>
-                            <td className="min-w-[146px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
+                            <td className="min-w-[144px] px-2 py-3.5 text-center whitespace-nowrap">
                               <div className="inline-flex flex-col items-center gap-1">
                                 <RatingBadge rating={displayScore} showTitle />
                                 {practiceVal !== undefined && (
-                                  <span className="font-mono text-xs text-[#6E6E73] tabular-nums">
+                                  <span className="font-mono text-[13px] text-[#6E6E73] tabular-nums">
                                     {effectiveRatingMode === 'total' ? (
                                       <>
                                         竞赛分 {eloVal}{' '}
@@ -734,18 +734,18 @@ export function LeaderboardPage() {
                                 )}
                               </div>
                             </td>
-                            <td className={`min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap tabular-nums xl:px-3.5 ${deltaFmt.className}`}>
+                            <td className={`min-w-[60px] px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap tabular-nums ${deltaFmt.className}`}>
                               {deltaFmt.text}
                             </td>
-                            <td className="min-w-[72px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                            <td className="min-w-[80px] px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums">
                               {row.max_rating}
                             </td>
-                            <td className="min-w-[56px] px-2.5 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums xl:px-3.5">
+                            <td className="min-w-[48px] px-2 py-3.5 text-center font-mono text-sm whitespace-nowrap text-[#424245] tabular-nums">
                               {row.contests_count}
                             </td>
                           </>
                         )}
-                        <td className="min-w-[116px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
+                        <td className="min-w-[104px] px-2 py-3.5 text-center whitespace-nowrap">
                           <ExternalCell
                             platform="codeforces"
                             handle={row.cf_handle}
@@ -755,7 +755,7 @@ export function LeaderboardPage() {
                             rankTitle={row.cf_rank_title}
                           />
                         </td>
-                        <td className="min-w-[108px] px-2.5 py-3.5 text-center whitespace-nowrap xl:px-3.5">
+                        <td className="min-w-[104px] px-2 py-3.5 text-center whitespace-nowrap">
                           <ExternalCell
                             platform="atcoder"
                             handle={row.atcoder_handle}
@@ -765,7 +765,7 @@ export function LeaderboardPage() {
                             rankTitle={row.atcoder_rank_title}
                           />
                         </td>
-                        <td className="min-w-[100px] py-3.5 pl-2.5 pr-4 text-center whitespace-nowrap xl:pl-3.5">
+                        <td className="min-w-[112px] py-3.5 pl-2 pr-4 text-center whitespace-nowrap">
                           <ExternalCell
                             platform="nowcoder"
                             handle={row.nowcoder_handle}
