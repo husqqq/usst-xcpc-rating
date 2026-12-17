@@ -12,6 +12,8 @@ from app.platforms.nowcoder import BASE, profile_nickname
 
 KENKOOOO = "https://kenkoooo.com/atcoder"
 NC_API = "https://ac.nowcoder.com/acm-heavy/acm/contest"
+NC_UPSOLVE_PAGE_SIZE = 50
+NC_UPSOLVE_MAX_PAGES = 5
 CF_API = "https://codeforces.com/api"
 
 
@@ -567,25 +569,85 @@ def _nowcoder_cells(problems, scores, start):
     return cells
 
 
+def _nowcoder_page_count(payload):
+    info = payload.get("basicInfo")
+    info = info if isinstance(info, dict) else {}
+
+    def positive(*values):
+        for value in values:
+            try:
+                number = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if number > 0:
+                return number
+        return None
+
+    pages = positive(info.get("pageCount"), payload.get("pageCount"),
+                     payload.get("totalPage"), payload.get("totalPages"))
+    if pages:
+        return pages
+    count = positive(info.get("totalCount"), payload.get("totalCount"))
+    size = positive(payload.get("pageSize"), info.get("pageSize")) or NC_UPSOLVE_PAGE_SIZE
+    return (count + size - 1) // size if count else None
+
+
 def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False):
     fetch = _get if strict else _optional
-    data = fetch(client, f"{NC_API}/status-list", id=cid, searchUserName=nickname) or {}
-    if strict and data.get("data") is None:
-        raise ValueError("Missing NowCoder status data")
-    rows = data.get("data") or []
-    if isinstance(rows, dict):
-        rows = rows.get("data") or rows.get("list") or []
     indices = {p["problem_id"]: p["index"] for p in problems}
-    for row in rows:
-        if str(row.get("userId", row.get("uid"))) != uid:
-            continue
-        stamp = int(row.get("submitTime") or 0) // 1000
-        verdict = row.get("statusMessage") or row.get("result") or row.get("status")
-        if stamp < end or not (row.get("accepted") or verdict in ("答案正确", "Accepted", "AC")):
-            continue
-        index = row.get("index") or row.get("problemIndex") or indices.get(str(row.get("problemId")))
-        if index in cells and cells[index]["status"] != "ac":
+    previous = total_pages = None
+    for page in range(1, NC_UPSOLVE_MAX_PAGES + 1):
+        data = fetch(client, f"{NC_API}/status-list", id=cid, searchUserName=nickname,
+                     page=page, pageSize=NC_UPSOLVE_PAGE_SIZE)
+        payload = data.get("data") if isinstance(data, dict) else None
+        rows = payload
+        if isinstance(payload, dict):
+            total_pages = _nowcoder_page_count(payload) or total_pages
+            rows = payload.get("data")
+            if rows is None:
+                rows = payload.get("list")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            if strict:
+                raise ValueError("Missing NowCoder status data")
+            break
+        if not rows:
+            break
+
+        signature, stamps, solves = [], [], {}
+        for row in rows:
+            user = str(row.get("userId", row.get("uid")))
+            index = row.get("index") or row.get("problemIndex") or indices.get(str(row.get("problemId")))
+            verdict = row.get("statusMessage") or row.get("result") or row.get("status")
+            accepted = row.get("accepted") or verdict in ("答案正确", "Accepted", "AC")
+            raw_time = row.get("submitTime")
+            signature.append(row.get("submissionId") or row.get("id") or
+                             (user, row.get("problemId") or index, raw_time, verdict, accepted))
+            if raw_time is None:
+                continue
+            try:
+                stamp = int(raw_time) // 1000
+            except (ValueError, TypeError, OverflowError) as exc:
+                if strict:
+                    raise ValueError("Invalid NowCoder submitTime") from exc
+                continue
+            stamps.append(stamp)
+            if user == uid and stamp >= end and accepted and index in cells and cells[index]["status"] != "ac":
+                solves[index] = min(stamp, solves.get(index, stamp))
+
+        if signature == previous:
+            break
+        previous = signature
+        for index, stamp in solves.items():
             cells[index].update(status="upsolved", ac_time=min(stamp, cells[index].get("ac_time") or stamp))
+
+        if total_pages is not None:
+            if page >= total_pages:
+                break
+        elif len(rows) < NC_UPSOLVE_PAGE_SIZE:
+            break
+        # Only infer the next page is older when the whole page is ordered.
+        if len(stamps) == len(rows) and stamps[-1] < end and all(a >= b for a, b in zip(stamps, stamps[1:])):
+            break
 
 
 def _nowcoder_problems(cid, data):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -64,12 +65,20 @@ def bind_external_handles(
 
     resolved = {}
     if payload.verify_online:
+        bound = handle_snapshot(db, user_id)
         db.commit()
         for platform, handles in requested.items():
-            resolved[platform], missing = resolve_handles(platform, handles)
+            new_handles = [h for h in handles if h.lower() not in bound[platform]]
+            if not new_handles:
+                resolved[platform] = {}
+                continue
+            logger.info("Handle verification requested platform={} count={}", platform, len(new_handles))
+            results, missing = resolve_handles(platform, new_handles)
             if missing is not None:
                 label = PLATFORM_LABELS[platform]
                 raise HTTPException(status_code=400, detail=f"{label} 账号 '{missing}' 不存在，请检查拼写")
+
+            resolved[platform] = dict(zip(new_handles, results, strict=True))
 
     rows = []
     try:
@@ -92,6 +101,7 @@ def bind_external_handles(
         db.rollback()
         raise HTTPException(status_code=409, detail="该平台账号已被其他队员绑定或发生并发冲突，请重试") from exc
 
+    logger.info("External handles saved verify_online={} count={}", payload.verify_online, len(rows))
     handles_committed(db, user, before, after, "bind")
 
     return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(rows)]
@@ -116,6 +126,7 @@ def refresh_my_external_ratings(
     rows = sort_external_ratings(list(db.scalars(query)))
     accounts = [(r.id, user_id, r.platform, r.handle) for r in rows]
     db.commit()
+    logger.info("External rating refresh requested accounts={}", len(accounts))
     refresh_accounts(db, accounts, include_history=True, batch=False)
     return [ExternalRatingOut.model_validate(r) for r in sort_external_ratings(list(db.scalars(query)))]
 
@@ -164,4 +175,5 @@ def trigger_practice_sync(
     job, remaining = practice_backfill_manager.request_manual(current_user.id, targets)
     if remaining:
         raise HTTPException(status_code=429, detail=f"同步过于频繁，请在 {remaining} 秒后再试")
+    logger.info("Practice sync requested platforms={}", targets)
     return job

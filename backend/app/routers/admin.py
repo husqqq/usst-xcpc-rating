@@ -276,12 +276,13 @@ def admin_reset_password(
     db: Session = Depends(get_db),
 ) -> AdminResetPasswordResponse:
     user = db.execute(
-        select(User).where(User.student_id == student_id, User.role == "member")
+        select(User).where(User.student_id == student_id, User.role == "member").with_for_update()
     ).scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该学号队员")
     new_pwd = payload.new_password or generate_initial_password()
     user.password_hash = hash_password(new_pwd)
+    user.token_version += 1
     db.commit()
     logger.info("Password reset user_id={user_id}", user_id=user.id)
     return AdminResetPasswordResponse(student_id=student_id, new_password=new_pwd)
@@ -432,7 +433,9 @@ def start_season_backfill(
     payload: AdminSeasonPracticeBackfillRequest = Body(default_factory=AdminSeasonPracticeBackfillRequest),
 ) -> AdminSeasonBackfillJobOut:
     try:
-        return season_backfill_manager.start_job(payload)
+        job = season_backfill_manager.start_job(payload)
+        logger.info("Season practice backfill requested")
+        return job
     except BackfillAlreadyRunningError as exc:
         raise HTTPException(409, "全赛季重拉任务正在后台运行中，请等待本次任务完成后再发起新的请求") from exc
     except ValueError as exc:
@@ -1241,11 +1244,13 @@ def admin_sync_external(
     only_active: bool = Query(default=True),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    logger.info("External sync requested include_history={} only_active={}", include_history, only_active)
     return sync_all_bound_users(db, include_history=include_history, only_active=only_active)
 
 
 @router.post("/online-contests/sync")
 def admin_sync_online_contests(db: Session = Depends(get_db)) -> dict[str, int]:
+    logger.info("Online contest list sync requested")
     return sync_online_contest_list(db)
 
 

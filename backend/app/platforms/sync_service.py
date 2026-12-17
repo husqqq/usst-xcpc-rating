@@ -220,16 +220,16 @@ def sync_user_platform(
 def resolve_handles(
     platform: str, handles: list[str], include_history: bool = True, adapter_override: Any = None,
 ) -> tuple[list[PlatformRatingResult], str | None]:
-    resolved: dict[str, PlatformRatingResult] = {}
+    resolved = []
     if handles:
         with _adapter(platform, adapter_override) as adapter:
             for handle in handles:
                 result = adapter.fetch_one(handle, include_history=include_history)
                 if result.status == "not_found":
                     return [], handle
-                canonical = result.canonical_handle or result.handle
-                resolved.setdefault(canonical.lower(), result)
-    return list(resolved.values()), None
+                # Keep one result per input until cached and fetched handles are merged.
+                resolved.append(result)
+    return resolved, None
 
 
 def sync_user_platform_handles(
@@ -240,18 +240,25 @@ def sync_user_platform_handles(
     *,
     include_history: bool = True,
     verify_online: bool = True,
-    resolved: list[PlatformRatingResult] | None = None,
+    resolved: dict[str, PlatformRatingResult] | None = None,
     adapter_override: Any | None = None,
 ) -> tuple[list[ExternalRating], str | None]:
     """Reconcile a full list, optionally using results fetched before taking the user lock."""
     results = {}
     if verify_online:
         if resolved is None:
-            resolved, missing = resolve_handles(platform, handles, include_history, adapter_override)
+            fetched, missing = resolve_handles(platform, handles, include_history, adapter_override)
             if missing:
                 return [], missing
-        results = {(r.canonical_handle or r.handle): r for r in resolved}
-        handles = list(results)
+            resolved = dict(zip(handles, fetched, strict=True))
+        ordered = {}
+        for handle in handles:
+            result = resolved.get(handle)
+            if result:
+                handle = result.canonical_handle or result.handle
+                results.setdefault(handle.lower(), result)
+            ordered.setdefault(handle.lower(), handle)
+        handles = list(ordered.values())
 
     for handle in handles:
         if handle_taken(db, user.id, platform, handle):
@@ -275,13 +282,18 @@ def sync_user_platform_handles(
     synced_rows = []
     for idx, handle in enumerate(handles):
         rec = by_handle.get(handle.lower())
+        result = results.get(handle.lower())
         if rec is None:
+            if verify_online and result is None:
+                # A concurrent edit removed the binding after the pre-fetch snapshot.
+                raise HandleConflict(handle)
             rec = ExternalRating(user_id=user.id, platform=platform, sync_status="pending")
             db.add(rec)
-        rec.handle = handle
+        if not verify_online or result:
+            rec.handle = handle
         rec.is_primary = idx == 0
-        if verify_online:
-            _apply_result(rec, results[handle])
+        if result:
+            _apply_result(rec, result)
         synced_rows.append(rec)
 
     primary_handle = synced_rows[0].handle if synced_rows else None

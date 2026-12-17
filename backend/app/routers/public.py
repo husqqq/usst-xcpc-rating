@@ -7,6 +7,7 @@ from typing import Literal
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from loguru import logger
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, defer, selectinload
 
@@ -77,21 +78,28 @@ def _resolve_season(db: Session, season_id: int | None) -> Season:
     return season
 
 
-def _to_season_out(db: Session, season: Season) -> SeasonOut:
-    cnt = db.execute(
-        select(func.count(Contest.id)).where(Contest.season_id == season.id)
-    ).scalar_one()
-    return SeasonOut.model_validate(season).model_copy(update={"contests_count": int(cnt)})
+def _to_season_out(
+    db: Session, season: Season, current_user: User | None, count: int | None = None,
+) -> SeasonOut:
+    if count is None:
+        count = db.scalar(select(func.count(Contest.id)).where(Contest.season_id == season.id))
+    result = SeasonOut.model_validate(season)
+    result.contests_count = count or 0
+    if current_user is None or current_user.role != "admin":
+        result.replay_error = None
+    return result
 
 
 @router.get("/seasons", response_model=list[SeasonOut])
-def list_seasons(db: Session = Depends(get_db)) -> list[SeasonOut]:
+def list_seasons(
+    db: Session = Depends(get_db), current_user: User | None = Depends(get_optional_current_user),
+) -> list[SeasonOut]:
     seasons = db.execute(select(Season).order_by(Season.is_current.desc(), Season.id.desc())).scalars().all()
     counts = dict(
         db.execute(select(Contest.season_id, func.count(Contest.id)).group_by(Contest.season_id)).all()
     )
     return [
-        SeasonOut.model_validate(s).model_copy(update={"contests_count": int(counts.get(s.id, 0))})
+        _to_season_out(db, s, current_user, counts.get(s.id, 0))
         for s in seasons
     ]
 
@@ -118,6 +126,7 @@ def get_leaderboard(
     search: str | None = Query(default=None),
     only_played: bool = Query(default=False, description="仅显示本赛季至少打过1场的队员"),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> LeaderboardResponse:
     season = _resolve_season(db, season_id)
 
@@ -165,7 +174,7 @@ def get_leaderboard(
     return LeaderboardResponse(
         is_frozen=season.is_frozen,
         frozen_at=season.frozen_at,
-        season=_to_season_out(db, season),
+        season=_to_season_out(db, season, current_user),
         rows=rows,
         available_grades=available_grades,
         grade_counts=ordered_grade_counts,
@@ -288,6 +297,7 @@ def get_user_profile(
     student_id: str,
     season_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> UserProfileResponse:
     user = (
         db.execute(
@@ -351,7 +361,7 @@ def get_user_profile(
         honors=honors,
         honor_summary=honors_service.build_user_honor_summary(honors),
         user=UserSummary.model_validate(user),
-        season=_to_season_out(db, season),
+        season=_to_season_out(db, season, current_user),
         current_rating=sr.current_rating if sr else season.initial_rating,
         max_rating=sr.max_rating if sr else season.initial_rating,
         contests_count=sr.contests_count if sr else 0,
@@ -499,12 +509,12 @@ def online_contests(
     return summaries
 
 
-def _find_online_contest(db, platform, external_id, *, lock=False):
+def _find_online_contest(db, platform, external_id, current_user, *, lock=False):
     stmt = select(ExternalContest).where(
         ExternalContest.platform == platform, ExternalContest.external_id == external_id,
     )
     contest = db.scalar(stmt.with_for_update() if lock else stmt)
-    if contest is None:
+    if contest is None or (contest.is_hidden and (current_user is None or current_user.role != "admin")):
         raise HTTPException(status_code=404, detail="线上比赛不存在")
     return contest
 
@@ -566,8 +576,9 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
 @router.get("/online-contests/{platform}/{external_id}")
 def online_contest_detail(
     platform: str, external_id: str, db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> OnlineContestDetailResponse:
-    return _online_detail(db, _find_online_contest(db, platform, external_id))
+    return _online_detail(db, _find_online_contest(db, platform, external_id, current_user))
 
 
 @router.post("/online-contests/{platform}/{external_id}/refresh")
@@ -575,10 +586,13 @@ def refresh_online_standings(
     platform: str, external_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ) -> OnlineContestDetailResponse:
     # Serialize the cooldown check and replacement across all workers for this contest.
-    contest = _find_online_contest(db, platform, external_id, lock=True)
+    contest = _find_online_contest(db, platform, external_id, current_user, lock=True)
+    if phase_at(contest.start_time, contest.duration_seconds, utcnow()) == "BEFORE":
+        raise HTTPException(status_code=400, detail="比赛尚未开始，暂无法刷新赛况")
     if current_user.role != "admin" and contest.standings_synced_at:
         if utcnow() - contest.standings_synced_at < timedelta(seconds=60):
             raise HTTPException(status_code=429, detail="每场比赛每分钟只能刷新一次")
+    logger.info("Standings refresh requested platform={!r} external_id={!r}", platform, external_id)
     try:
         sync_online_contest_standings(db, contest)
     except StandingsUnavailable as exc:

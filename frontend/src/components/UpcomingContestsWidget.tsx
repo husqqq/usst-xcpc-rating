@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, ChevronRight, ExternalLink, MapPin } from 'lucide-react'
 import { api } from '../api/client'
+import { safeHttpUrl } from '../utils/safeHttpUrl'
 import type { UpcomingContestCard } from '../types'
 import { formatCountdown, PLATFORM_META } from '../pages/OnlineContestsPage'
 
@@ -73,6 +74,7 @@ export function UpcomingContestsWidget() {
       ) : (
         <div className="space-y-2">
           {items.map((item) => {
+            const link = safeHttpUrl(item.url)
             const isOffline = item.kind === 'offline'
             const isCoding = item.phase === 'CODING'
             const meta = !isOffline && item.platform ? PLATFORM_META[item.platform] : null
@@ -110,9 +112,9 @@ export function UpcomingContestsWidget() {
                       >
                         {item.title}
                       </Link>
-                    ) : item.url ? (
+                    ) : link ? (
                       <a
-                        href={item.url}
+                        href={link}
                         target="_blank"
                         rel="noreferrer"
                         title={item.title}
@@ -148,9 +150,9 @@ export function UpcomingContestsWidget() {
                   </div>
                 </div>
 
-                {item.url && (
+                {link && (
                   <a
-                    href={item.url}
+                    href={link}
                     target="_blank"
                     rel="noreferrer"
                     title="直达比赛链接"

@@ -10,7 +10,7 @@ import pytest
 from app.database import SessionLocal
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
 from app.platforms import online_contests_service as service
-from app.platforms.online_standings import FETCH_STANDINGS, rank_results
+from app.platforms.online_standings import FETCH_STANDINGS, _upsolves, rank_results
 from app.platforms.nowcoder import NowCoderAdapter
 from app.season_snapshot_service import freeze_season_leaderboard
 
@@ -518,6 +518,77 @@ def test_atcoder_sliding_window_and_scattered_solves():
         assert row.problems_json["A"]["status"] == "upsolved"
 
 
+def _status_row(stamp, index="B", result="AC", **extra):
+    return dict(uid=7, index=index, submitTime=stamp * 1000, result=result, **extra)
+
+
+def _fetch_status_pages(responses, *, strict=False):
+    pages = []
+
+    def handler(request):
+        page = len(pages) + 1
+        pages.append(page)
+        assert request.url.path.endswith("/status-list")
+        assert dict(request.url.params) == dict(id="42", searchUserName="nick", page=str(page), pageSize="50")
+        return responses[page - 1]
+
+    cells = {index: {"status": "none"} for index in "BC"}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _upsolves(http, "42", "7", "nick", 100, [], cells, strict=strict)
+    assert len(pages) == len(responses)
+    return cells
+
+
+@pytest.mark.parametrize("metadata", [
+    {"basicInfo": {"pageCount": 2}}, {"pageCount": 2}, {"totalPage": 2}, {"totalPages": 2},
+    {"basicInfo": {"totalCount": "5", "pageSize": 3}}, {"totalCount": 5, "pageSize": 3},
+])
+def test_nowcoder_earliest_upsolve_across_pages(metadata):
+    first = [_status_row(160, result="WA"), _status_row(150), _status_row(140, result="WA")]
+    second = [_status_row(130, "C"), _status_row(120), _status_row(110, userId=8)]
+    cells = _fetch_status_pages([
+        httpx.Response(200, json={"data": {"data": first, **metadata}}),
+        httpx.Response(200, json={"data": {"list": second, **metadata}}),
+    ])
+    assert cells == {"B": {"status": "upsolved", "ac_time": 120},
+                     "C": {"status": "upsolved", "ac_time": 130}}
+
+
+def test_nowcoder_upsolve_cutoff_includes_end():
+    rows = [_status_row(100, result="答案正确"), _status_row(99, "C")]
+    cells = _fetch_status_pages([httpx.Response(200, json={"data": {"list": rows, "pageCount": 3}})])
+    assert cells["B"]["ac_time"] == 100
+    assert cells["C"]["status"] == "none"
+
+
+@pytest.mark.parametrize("extra", [{}, {"submissionId": 42}, {"id": 42}])
+def test_nowcoder_duplicate_status_page(extra):
+    rows = [_status_row(120, **extra)] * 50
+    cells = _fetch_status_pages([httpx.Response(200, json={"data": rows}) for _ in range(2)])
+    assert cells["B"]["ac_time"] == 120
+
+
+def test_nowcoder_upsolve_page_cap():
+    cells = _fetch_status_pages([
+        httpx.Response(200, json={"data": {"list": [_status_row(150 - page)], "pageCount": 20}})
+        for page in range(1, 6)
+    ])
+    assert cells["B"]["ac_time"] == 145
+
+
+@pytest.mark.parametrize("failure,error", [
+    (httpx.Response(503), httpx.HTTPStatusError),
+    (httpx.Response(200, content=b"invalid"), ValueError),
+    (httpx.Response(200, json={"data": None}), ValueError),
+    (httpx.Response(200, json=[]), ValueError),
+])
+def test_nowcoder_upsolve_second_page_failure(failure, error):
+    first = httpx.Response(200, json={"data": {"list": [_status_row(120)], "pageCount": 2}})
+    assert _fetch_status_pages([first, failure])["B"]["ac_time"] == 120
+    with pytest.raises(error):
+        _fetch_status_pages([first, failure], strict=True)
+
+
 def test_nowcoder_team_first_blood_and_nonparticipant():
     contest = _contest("nowcoder", "42", utcnow() - timedelta(days=1))
     accounts = [ExternalRating(user_id=i, handle=str(i), stats_json={"nickname": str(i)}) for i in range(1, 5)]
@@ -633,3 +704,45 @@ def test_cf_newcomer_and_out_of_competition_missing_from_standings():
     ooc = by_handle["ooc_player"]
     assert (ooc.participation_type, ooc.global_rank, ooc.team_rank, ooc.solved_count) == ("official", None, 3, 1)
     assert ooc.problems_json["A"]["first_blood"] is True
+
+
+def test_hidden_detail_refresh_and_precontest_guard(client, members, monkeypatch):
+    admin, member = members
+    with SessionLocal() as db:
+        hidden = _contest("codeforces", "701", utcnow() - timedelta(days=1))
+        hidden.is_hidden = True
+        db.add_all([hidden, _contest("codeforces", "702", utcnow() + timedelta(hours=1))])
+        db.commit()
+
+    calls = []
+    monkeypatch.setattr("app.routers.public.sync_online_contest_standings",
+                        lambda db, contest: calls.append(contest.external_id))
+    path = "/api/online-contests/codeforces/701"
+    assert client.get(path).status_code == 404
+    assert client.post(path + "/refresh").status_code == 401
+    for response in (client.get(path, headers=member), client.post(path + "/refresh", headers=member)):
+        assert response.status_code == 404
+        assert response.json()["detail"] == "线上比赛不存在"
+    for headers in (admin, member):
+        response = client.post("/api/online-contests/codeforces/702/refresh", headers=headers)
+        assert response.status_code == 400
+        assert response.json()["detail"] == "比赛尚未开始，暂无法刷新赛况"
+    assert calls == []
+    assert client.get(path, headers=admin).status_code == 200
+    assert client.post(path + "/refresh", headers=admin).status_code == 200
+    assert calls == ["701"]
+
+
+def test_offline_contest_urls(client, members):
+    admin, _ = members
+    path = "/api/admin/offline-contests"
+    data = {"title": "Contest", "start_time": utcnow().isoformat()}
+    for url in ("javascript:alert(1)", "data:text/html,test", "vbscript:test", "https://", "http:///path",
+                "//example.org", "http://bad host/"):
+        assert client.post(path, headers=admin, json={**data, "url": url}).status_code == 422
+    for url in ("https://example.org/a", "http://example.org", None, "  "):
+        response = client.post(path, headers=admin, json={**data, "url": url})
+        assert response.status_code == 201
+        assert response.json()["url"] == (url.strip() or None if url else None)
+    edit = f"{path}/{response.json()['id']}"
+    assert client.patch(edit, headers=admin, json={"url": "javascript:alert(1)"}).status_code == 422

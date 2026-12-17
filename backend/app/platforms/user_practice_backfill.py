@@ -17,6 +17,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import get_settings
 from app.database import SessionLocal
+from app.logging_config import format_actor
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, SeasonPracticeRating, User, utcnow
 from app.platforms import online_standings as standings
 from app.platforms.online_contests_service import SOURCE_ERRORS, _client, phase_expression
@@ -223,6 +224,11 @@ def _rating(db, sid, uid):
     return row.practice_half_points / 2 if row else 0.0
 
 
+def _member_actor(db: Session, user_id: int) -> str:
+    row = db.execute(select(User.display_name, User.student_id, User.username).where(User.id == user_id)).first()
+    return format_actor(*row) if row else "-"
+
+
 def sync_user_season_contests(
     db: Session, user_id: int, platforms: list[str] | None = None, *, client: httpx.Client | None = None,
     progress_cb: Callable | None = None, throttle_seconds: dict[str, float] | None = None,
@@ -232,6 +238,7 @@ def sync_user_season_contests(
     season = current_season(db)
     if not season or season.is_frozen:
         return summary
+    log = logger.bind(actor=_member_actor(db, user_id))
     scope = season.id, season.start_at, season.end_at
     accounts = defaultdict(list)
     query = select(ExternalRating).where(ExternalRating.user_id == user_id)
@@ -269,7 +276,7 @@ def sync_user_season_contests(
                 lookup = (_nowcoder_lookup(http, bound, nicknames) if platform == "nowcoder" else
                           _bulk_results(http, platform, bound, batch, int(scope[1].timestamp())))
             except SOURCE_ERRORS as exc:
-                logger.warning("Practice feed failed user={} platform={} error={}", user_id, platform, exc)
+                log.warning("Practice feed failed user={} platform={} error={}", user_id, platform, exc)
                 summary["failed_contests"] += len(batch)
                 summary["processed_contests"] += len(batch)
                 report()
@@ -284,7 +291,7 @@ def sync_user_season_contests(
                     changes[contest.id] = problems, best
                     summary["matched_contests"] += int(best is not None)
                 except SOURCE_ERRORS as exc:
-                    logger.warning("Practice contest failed user={} contest={} error={}", user_id, contest.id, exc)
+                    log.warning("Practice contest failed user={} contest={} error={}", user_id, contest.id, exc)
                     summary["failed_contests"] += 1
                 summary["processed_contests"] += 1
                 report(contest.title)
@@ -321,7 +328,7 @@ def sync_user_season_contests(
     recalculate_season_practice_ratings(db)
     summary["practice_rating_after"] = _rating(db, active.id, user_id)
     db.commit()
-    logger.bind(**summary).info("Practice backfill user_id={} season_id={} platforms={} summary={}",
+    log.bind(**summary).info("Practice backfill user_id={} season_id={} platforms={} summary={}",
                                 user_id, active.id, targets, summary)
     return summary
 
@@ -427,7 +434,13 @@ class PracticeBackfillManager:
                 progress(result)
                 error = "所有比赛同步失败" if job.failed_contests and job.failed_contests == job.total_contests else None
             except Exception as exc:
-                logger.exception("Practice backfill failed user_id={}", uid)
+                actor = "-"
+                try:
+                    with SessionLocal() as db:
+                        actor = _member_actor(db, uid)
+                except Exception:
+                    pass  # A database outage must not stop the worker reporting the original error.
+                logger.bind(actor=actor).exception("Practice backfill failed user_id={}", uid)
                 error = str(exc) or "同步失败"
             with self._condition:
                 job.status = "failed" if error else "completed"

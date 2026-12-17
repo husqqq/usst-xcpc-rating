@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "change-me-to-a-long-random-secret-key"
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 168
+    login_max_failures: int = 15
+    login_window_seconds: int = 300
+    login_lockout_seconds: int = 60
 
     # Sole super-admin bootstrap account
     admin_username: str = "admin"

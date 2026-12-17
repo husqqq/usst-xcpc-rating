@@ -59,16 +59,24 @@ def generate_initial_password(length: int = 10) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
-def create_access_token(user_id: int, username: str, role: str) -> str:
+def create_access_token(
+    user_id: int, username: str, role: str, student_id: str | None = None,
+    display_name: str | None = None, token_version: int = 0,
+) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": str(user_id),
         "username": username,
         "role": role,
+        "tv": token_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=settings.jwt_expire_hours)).timestamp()),
     }
+    if student_id is not None:
+        payload["student_id"] = student_id
+    if display_name is not None:
+        payload["display_name"] = display_name
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 

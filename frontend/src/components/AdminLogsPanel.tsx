@@ -17,12 +17,13 @@ interface ParsedLogLine {
   timestamp?: string
   level?: string
   requestId?: string
+  actor?: string
   source?: string
   message: string
 }
 
 const TEXT_LOG_RE =
-  /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s+[+-]\d{2}:\d{2})?)\s*\|\s*([A-Z]+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/
+  /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:\s+[+-]\d{2}:\d{2})?)\s*\|\s*([A-Z]+)\s*\|\s*([^|]+?)\s*\|\s*(?:([^|]+?)\s*\|\s*)?([A-Za-z0-9_.-]+:\d+)\s*\|\s*(.*)$/
 
 function parseLogLine(raw: string): ParsedLogLine {
   const m = raw.match(TEXT_LOG_RE)
@@ -32,8 +33,9 @@ function parseLogLine(raw: string): ParsedLogLine {
       timestamp: m[1].trim(),
       level: m[2].trim().toUpperCase(),
       requestId: m[3].trim(),
-      source: m[4].trim(),
-      message: m[5],
+      actor: m[4]?.trim(),
+      source: m[5].trim(),
+      message: m[6],
     }
   }
   if (raw.startsWith('{')) {
@@ -42,7 +44,7 @@ function parseLogLine(raw: string): ParsedLogLine {
         record?: {
           time?: { repr?: string }
           level?: { name?: string }
-          extra?: { request_id?: string }
+          extra?: { request_id?: string; actor?: string }
           name?: string
           line?: number
           message?: string
@@ -54,6 +56,7 @@ function parseLogLine(raw: string): ParsedLogLine {
           timestamp: obj.record.time?.repr,
           level: obj.record.level?.name?.toUpperCase(),
           requestId: obj.record.extra?.request_id ?? '-',
+          actor: obj.record.extra?.actor,
           source: obj.record.name ? `${obj.record.name}:${obj.record.line ?? ''}` : undefined,
           message: obj.record.message ?? raw,
         }
@@ -445,6 +448,16 @@ export function AdminLogsPanel({ onError }: { onError: (msg: string) => void }) 
                       className="shrink-0 rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 hover:bg-violet-500/35"
                     >
                       {line.requestId}
+                    </button>
+                  )}
+                  {line.actor && line.actor !== '-' && (
+                    <button
+                      type="button"
+                      title="点击按此用户筛选日志"
+                      onClick={() => setSearch(line.actor!)}
+                      className="max-w-full break-all rounded bg-pink-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-pink-300 hover:bg-pink-500/35"
+                    >
+                      {line.actor}
                     </button>
                   )}
                   {line.source && (

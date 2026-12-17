@@ -1690,3 +1690,127 @@ def test_name_claim_priority_and_roster_exclusion(client: TestClient):
     assert client.put(roster, json={"assignments": []}).is_success
     _wait_replay()
     assert not client.get(pending).json()["members"]
+
+
+def test_reuse_verified_external_handles(client, monkeypatch):
+    from app.schemas import ExternalRatingOut
+
+    _, member = _external_members(client)
+    calls = []
+
+    class Adapter:
+        def fetch_one(self, handle, include_history):
+            calls.append(handle)
+            return PlatformRatingResult("codeforces", handle, "ok", current_rating=1500,
+                                        canonical_handle=handle.title())
+
+    monkeypatch.setattr("app.platforms.sync_service.get_platform_adapter", lambda _: Adapter())
+
+    def save(handles):
+        response = client.put("/api/profile/handles", headers=member, json={"cf_handles": handles})
+        assert response.is_success, response.text
+        # PostgreSQL can return the same instant in the server's local timezone.
+        return [ExternalRatingOut.model_validate(row).model_dump() for row in response.json()]
+
+    initial = save(["alpha", "beta"])
+    assert calls == ["alpha", "beta"]
+    calls.clear()
+    assert save(["ALPHA", "Beta"]) == initial
+    reordered = save(["beta", "Alpha"])
+    assert calls == []
+    assert [row["handle"] for row in reordered] == ["Beta", "Alpha"]
+    assert reordered[0]["synced_at"] == initial[1]["synced_at"]
+    assert reordered[0]["is_primary"] and not reordered[1]["is_primary"]
+    rows = save(["BETA", "gamma"])
+    assert calls == ["gamma"]
+    assert [row["handle"] for row in rows] == ["Beta", "Gamma"]
+    assert client.get("/api/auth/me", headers=member).json()["cf_handle"] == "Beta"
+
+
+def test_login_limiter_per_account_and_expiry(client, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "login_max_failures", 2)
+    monkeypatch.setattr(settings, "login_window_seconds", 100)
+    monkeypatch.setattr(settings, "login_lockout_seconds", 30)
+    now = 1000.0
+    monkeypatch.setattr("app.login_limiter.monotonic", lambda: now)
+
+    def fail(username):
+        return client.post("/api/auth/login", json={"username": username, "password": "wrong"})
+
+    assert fail("admin").status_code == 401
+    _login(client, "admin", "test-admin-secret")
+    assert fail("admin").status_code == 401
+    now += 101
+    assert fail("admin").status_code == 401
+    assert fail(" ADMIN ").status_code == 401
+    locked = client.post("/api/auth/login", json={"username": "admin", "password": "test-admin-secret"})
+    assert locked.status_code == 429 and locked.headers["Retry-After"] == "30"
+    assert "30 秒" in locked.json()["detail"]
+    now += 1.5
+    assert fail("admin").headers["Retry-After"] == "29"
+    assert fail("unknown").status_code == 401
+    assert fail("UNKNOWN").status_code == 401
+    assert fail("unknown").status_code == 429
+    now += 29
+    _login(client, "admin", "test-admin-secret")
+    assert fail("unknown").status_code == 429
+    monkeypatch.setattr(settings, "login_max_failures", 0)
+    assert fail("unknown").status_code == 401
+
+
+def test_token_rotation_and_legacy_tokens(client):
+    import jwt
+    from app.config import get_settings
+    from app.security import decode_access_token
+
+    admin, member = _external_members(client)
+    settings = get_settings()
+    payload = decode_access_token(member["Authorization"].split()[1])
+    assert payload.pop("tv") == 0
+    assert payload["student_id"] == payload["display_name"] == "2026010001"
+
+    def signed(claims):
+        token = jwt.encode(claims, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+        return {"Authorization": f"Bearer {token}"}
+
+    legacy = signed(payload)
+    assert client.get("/api/auth/me", headers=legacy).status_code == 200
+    for version in ("0", False, None, 0.0, 1):
+        invalid = client.get("/api/auth/me", headers=signed({**payload, "tv": version}))
+        assert invalid.status_code == 401 and invalid.json()["detail"] == "Invalid or expired token"
+    change = "/api/auth/change-password"
+    body = {"old_password": "pass123", "new_password": "changed123"}
+    assert client.post(change, headers=member, json={**body, "old_password": "wrong"}).status_code == 400
+    response = client.post(change, headers=member, json=body)
+    assert response.status_code == 200
+    fresh = {"Authorization": "Bearer " + response.json()["access_token"]}
+    assert decode_access_token(response.json()["access_token"])["tv"] == 1
+    for old in (member, legacy):
+        assert client.get("/api/auth/me", headers=old).status_code == 401
+    assert client.get("/api/auth/me", headers=fresh).status_code == 200
+    assert client.post("/api/admin/users/2026010001/reset-password", headers=admin,
+                       json={"new_password": "reset123"}).is_success
+    assert client.get("/api/auth/me", headers=fresh).status_code == 401
+    _login(client, "2026010001", "reset123")
+
+
+def test_season_errors_only_for_authenticated_admins(client):
+    from app.database import SessionLocal
+    from app.models import Season
+
+    admin, member = _external_members(client)
+    with SessionLocal() as db:
+        db.query(Season).one().replay_error = "private traceback"
+        db.commit()
+    updated = client.post("/api/auth/change-password", headers=admin,
+                          json={"old_password": "test-admin-secret", "new_password": "new-admin-secret"})
+    assert updated.is_success
+    fresh = {"Authorization": "Bearer " + updated.json()["access_token"]}
+    for headers in ({}, member, admin, fresh):
+        for path in ("/api/seasons", "/api/leaderboard", "/api/users/2026010001"):
+            data = client.get(path, headers=headers).json()
+            season = data[0] if path == "/api/seasons" else data["season"]
+            assert season["replay_error"] == ("private traceback" if headers == fresh else None)

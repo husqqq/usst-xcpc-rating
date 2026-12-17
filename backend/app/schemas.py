@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator, model_validator
 
 
 # --- Auth ---
@@ -1066,6 +1066,18 @@ class OfflineContestFields(BaseModel):
     url: str | None = Field(None, max_length=512)
     note: str | None = Field(None, max_length=512)
 
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        try:
+            if re.match(r"^https?://[^/\\?#\s]", value, re.I) and HttpUrl(value).host:
+                return value
+        except ValueError:
+            pass
+        raise ValueError("比赛链接必须是包含主机名的 http:// 或 https:// 地址")
+
 
 class OfflineContestCreate(OfflineContestFields):
     title: str = Field(min_length=1, max_length=256)
@@ -1088,6 +1100,15 @@ class OfflineContestUpdate(OfflineContestFields):
 
 class OfflineContestOut(OfflineContestCreate):
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str | None) -> str | None:
+        # Keep legacy rows with invalid links readable and editable.
+        try:
+            return super().validate_url(value)
+        except ValueError:
+            return None
 
     id: int
     created_at: datetime

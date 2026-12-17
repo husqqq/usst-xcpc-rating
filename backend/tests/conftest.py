@@ -76,7 +76,8 @@ def pg_database_url() -> str:
             ],
             check=True,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            # On Windows the server inherits the pipe, preventing communicate() from returning.
+            stderr=subprocess.DEVNULL if os.name == "nt" else subprocess.PIPE,
         )
 
         db_name = "usst_xcpc_rating_test"
@@ -119,11 +120,13 @@ def migrated_pg(pg_database_url: str) -> str:
 @pytest.fixture
 def client(migrated_pg: str) -> TestClient:
     from app.database import SessionLocal
+    from app.login_limiter import reset_login_rate_limiter
     from app.main import bootstrap_initial_data, create_app
     from app.platforms.season_practice_backfill import season_backfill_manager
     from app.platforms.user_practice_backfill import practice_backfill_manager
     from app.rating.replay_worker import replay_manager
 
+    reset_login_rate_limiter()
     season_backfill_manager.reset_state()
     practice_backfill_manager.reset_state()
     replay_manager.reset_state()
@@ -143,6 +146,7 @@ def client(migrated_pg: str) -> TestClient:
     app = create_app()
     with TestClient(app) as c:
         yield c
+    reset_login_rate_limiter()
     season_backfill_manager.reset_state()
     practice_backfill_manager.reset_state()
     replay_manager.reset_state()

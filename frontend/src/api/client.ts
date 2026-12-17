@@ -34,6 +34,12 @@ import type {
   UserSummary,
 } from '../types'
 
+interface LoginResponse {
+  access_token: string
+  token_type: string
+  user: UserSummary
+}
+
 const TOKEN_KEY = 'usst_rating_token'
 const BASE_PREFIX = import.meta.env.BASE_URL.replace(/\/+$/, '')
 
@@ -84,16 +90,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   // Auth
   login: (username: string, password: string) =>
-    request<{ access_token: string; token_type: string; user: UserSummary }>('/api/auth/login', {
+    request<LoginResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
   getMe: () => request<UserSummary>('/api/auth/me'),
-  changePassword: (old_password: string, new_password: string) =>
-    request<void>('/api/auth/change-password', {
+  changePassword: async (old_password: string, new_password: string) => {
+    const res = await request<LoginResponse>('/api/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ old_password, new_password }),
-    }),
+    })
+    setStoredToken(res.access_token)
+    return res
+  },
 
   // Public
   listSeasons: () => request<SeasonOut[]>('/api/seasons'),

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { CalendarClock, ExternalLink, MapPin, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { api } from '../api/client'
+import { safeHttpUrl } from '../utils/safeHttpUrl'
 import type { OfflineContestOut } from '../types'
 
 interface AdminOfflineContestsPanelProps {
@@ -359,6 +360,7 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
       ) : (
         <div className="divide-y divide-black/[0.06] overflow-hidden rounded-2xl border border-black/[0.08]">
           {items.map((item) => {
+            const link = safeHttpUrl(item.url)
             const endMs = new Date(item.start_time).getTime() + item.duration_minutes * 60000
             const isPast = endMs < Date.now()
             return (
@@ -390,9 +392,9 @@ export function AdminOfflineContestsPanel({ onFlash, onError }: AdminOfflineCont
                         {item.location}
                       </span>
                     )}
-                    {item.url && (
+                    {link && (
                       <a
-                        href={item.url}
+                        href={link}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-[#0071E3] hover:underline"

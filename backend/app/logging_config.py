@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
 import errno
+from ipaddress import ip_address
 import json
 import logging
 import os
@@ -21,13 +23,71 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings
+from app.security import decode_access_token
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+actor_ctx: ContextVar[str] = ContextVar("actor", default="-")
+
+
+@dataclass
+class _RequestActor:
+    # FastAPI copies context into sync worker threads. Share DB updates with
+    # the endpoint and final access log via a fresh object for each request.
+    value: str = "-"
+
+
+_request_actor: ContextVar[_RequestActor | None] = ContextVar("request_actor", default=None)
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _FORMAT = (
     "<green>{time:YYYY-MM-DD HH:mm:ss.SSS Z}</green> | <level>{level: <8}</level> | "
-    "<cyan>{extra[request_id]}</cyan> | {name}:{line} | <level>{message}</level>"
+    "<cyan>{extra[request_id]}</cyan> | <magenta>{extra[actor]}</magenta> | {name}:{line} | <level>{message}</level>"
 )
+
+
+def _clean_actor(value: str | None) -> str:
+    if not isinstance(value, str):
+        return ""
+    clean = "".join(c for c in value if c.isprintable() and c != "|").strip()
+    return _JWT.sub("[redacted]", clean)
+
+
+def format_actor(display_name: str | None, student_id: str | None, username: str | None = None) -> str:
+    name = _clean_actor(display_name)
+    identifier = _clean_actor(student_id) or _clean_actor(username)
+    return f"{name}({identifier})" if name and identifier else identifier or name or "-"
+
+
+def get_request_actor() -> str:
+    shared = _request_actor.get()
+    return shared.value if shared else actor_ctx.get()
+
+
+def set_request_actor(actor: str) -> None:
+    actor_ctx.set(actor)
+    shared = _request_actor.get()
+    if shared:
+        shared.value = actor
+
+
+def set_request_actor_from_user(user) -> str:
+    actor = format_actor(user.display_name, user.student_id, user.username)
+    set_request_actor(actor)
+    return actor
+
+
+def _client_ip(scope: Scope, headers: Headers) -> str:
+    peer = scope["client"][0] if scope.get("client") else "-"
+    if peer in {"127.0.0.1", "::1", "localhost"}:
+        for value in (headers.get("x-real-ip", ""), headers.get("x-forwarded-for", "").partition(",")[0]):
+            candidate = value.strip(" ")
+            if not re.fullmatch(r"[0-9a-fA-F:.]{1,64}", candidate):
+                continue
+            try:
+                ip_address(candidate)
+            except ValueError:
+                continue
+            return candidate
+    return peer
 
 
 def get_request_id() -> str:
@@ -45,6 +105,10 @@ def _trace(exc: BaseException) -> str:
 
 def _safe_record(record: dict) -> None:
     # Paths, usernames and correlation IDs are also untrusted input.
+    extra = record["extra"]
+    if extra.get("actor", "-") == "-":
+        extra["actor"] = get_request_actor()
+    extra["actor"] = _clean_actor(extra["actor"]) or "-"
     record["message"] = _JWT.sub("[redacted]", record["message"])
     for key, value in record["extra"].items():
         if isinstance(value, str):
@@ -83,7 +147,7 @@ class InterceptHandler(logging.Handler):
 
 def setup_logging(settings: Settings) -> None:
     logger.remove()
-    logger.configure(extra={"request_id": "-"}, patcher=_safe_record)
+    logger.configure(extra={"request_id": "-", "actor": "-"}, patcher=_safe_record)
     serialize = settings.log_format == "json"
     level = settings.log_level.upper()
     common = dict(format=_FORMAT, serialize=serialize, diagnose=False, backtrace=True)
@@ -119,7 +183,8 @@ class RequestLoggingMiddleware:
             await self.app(scope, receive, send)
             return
 
-        supplied = Headers(scope=scope).get("x-request-id", "")
+        headers = Headers(scope=scope)
+        supplied = headers.get("x-request-id", "")
         valid = re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}", supplied)
         request_id = supplied if valid and not _JWT.search(supplied) else uuid4().hex[:12]
         started = perf_counter()
@@ -133,7 +198,18 @@ class RequestLoggingMiddleware:
             await send(message)
 
         token = request_id_ctx.set(request_id)
+        actor_token = actor_ctx.set("-")
+        shared_token = _request_actor.set(_RequestActor())
         try:
+            scheme, _, bearer = headers.get("authorization", "").partition(" ")
+            if scheme.lower() == "bearer" and bearer:
+                try:
+                    payload = decode_access_token(bearer)
+                    set_request_actor(format_actor(
+                        payload.get("display_name"), payload.get("student_id"), payload.get("username")
+                    ))
+                except Exception:
+                    pass  # Authentication is enforced only by route dependencies.
             with logger.contextualize(request_id=request_id):
                 failure = ""
                 try:
@@ -155,9 +231,11 @@ class RequestLoggingMiddleware:
                         "{method} {path!r} query={has_query} status={status} duration_ms={duration_ms} client={client}{}",
                         failure, method=scope["method"], path=path, has_query=bool(scope["query_string"]),
                         status=status, duration_ms=round((perf_counter() - started) * 1000, 2),
-                        client=scope["client"][0] if scope.get("client") else "-",
+                        client=_client_ip(scope, headers),
                     )
         finally:
+            _request_actor.reset(shared_token)
+            actor_ctx.reset(actor_token)
             request_id_ctx.reset(token)
 
 

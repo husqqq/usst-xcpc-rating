@@ -203,3 +203,90 @@ def test_missing_file_and_symlink(logs, client):
             pytest.skip("Windows account lacks permission to create symlinks")
         raise
     assert client.get("/api/admin/logs?channel=error", headers=headers).json() == expected
+
+
+def test_actor_access_and_login_logs(logs, client):
+    from app.logging_config import format_actor, get_request_actor
+
+    admin = _login(client)
+    admin_actor = f"{get_settings().admin_display_name}(admin)"
+    member = {"student_id": "1234567890", "display_name": "张|三\n甲", "password": "member-secret"}
+    assert client.post("/api/admin/users", headers=admin, json=member).status_code == 201
+    headers = _login(client, member["student_id"], member["password"])
+    failed = client.post("/api/auth/login", json={"username": member["student_id"], "password": "wrong"})
+    assert failed.status_code == 401
+    assert failed.json()["detail"] == "学号/账号或密码错误"
+    path = "/api/practice-rating/config"  # No authentication dependency.
+    for auth in (headers, admin, {}, {"Authorization": "Bearer invalid"}):
+        assert client.get(path, headers=auth).status_code == 200
+    assert client.patch("/api/admin/users/1234567890", headers=admin, json={"display_name": "New"}).is_success
+    assert client.get("/api/auth/me", headers=headers).is_success
+    logger.bind(actor="a\r\n|b\teyJabc.def.ghi").info("bound actor")
+    lines = [line.split(" | ", 5) for line in _read(logs).splitlines()]
+    assert all(len(line) == 6 for line in lines)
+    actor = "张三甲(1234567890)"
+
+    def actors(fragment):
+        return [line[3] for line in lines if fragment in line[5]]
+
+    assert actors("Login succeeded") == [admin_actor, actor]
+    assert actors("Login failed") == [actor]
+    assert actors("/api/auth/login") == [admin_actor, actor, actor]
+    assert actors(path) == [actor, admin_actor, "-", "-"]
+    assert actors("/api/auth/me") == ["New(1234567890)"]
+    assert actors("bound actor") == ["ab[redacted]"]
+    assert get_request_actor() == "-"
+    assert format_actor(None, "123", "user") == "123"
+    assert format_actor(None, None, "user") == "user"
+    assert format_actor(None, None) == "-"
+
+
+def test_proxy_client_logging(logs, client):
+    from starlette.datastructures import Headers
+    from app.logging_config import _client_ip
+
+    path = "/api/practice-rating/config"
+    forwarded = {"X-Forwarded-For": "203.0.113.11, 127.0.0.1"}
+    both = {**forwarded, "X-Real-IP": "2001:db8::2"}
+    client.get(path, headers=both)
+    proxy = TestClient(client.app, client=("127.0.0.1", 9000))
+    proxy.get(path, headers=both)
+    proxy.get(path, headers=forwarded)
+    proxy.get(path, headers={"X-Real-IP": "127.0.0.1 | forged"})
+    clients = [line.split("client=")[1] for line in _read(logs).splitlines() if path in line]
+    assert clients == ["testclient", "2001:db8::2", "203.0.113.11", "127.0.0.1"]
+    for invalid in ("x" * 65, "192.0.2.1\nfake", "192.0.2.1 192.0.2.2", "192.0.2.1\t"):
+        assert _client_ip({"client": ("::1", 9000)}, Headers({"x-real-ip": invalid})) == "::1"
+
+
+def test_json_actor(logs, client):
+    settings = get_settings()
+    settings.log_format = "json"
+    setup_logging(settings)
+    _login(client)
+    record = json.loads(_read(logs).splitlines()[-1])["record"]
+    assert record["extra"]["actor"] == f"{settings.admin_display_name}(admin)"
+
+
+def test_practice_worker_actor_on_success_and_failure(logs, client, monkeypatch):
+    from app.platforms import user_practice_backfill as backfill
+
+    admin = _login(client)
+    response = client.post("/api/admin/users", headers=admin,
+                           json={"student_id": "1234567890", "display_name": "Worker"})
+    uid = response.json()["user"]["id"]
+    manager = backfill.practice_backfill_manager
+    manager.enqueue(uid, ["codeforces"])
+    assert manager.wait_until_idle(uid)
+    assert manager.get_status(uid)["status"] == "completed"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("Test worker failure")
+
+    monkeypatch.setattr(backfill, "sync_user_season_contests", fail)
+    manager.enqueue(uid, ["codeforces"])
+    assert manager.wait_until_idle(uid)
+    assert manager.get_status(uid)["status"] == "failed"
+    lines = [line for line in _read(logs).splitlines() if "Practice backfill" in line]
+    assert len(lines) == 2
+    assert all(line.split(" | ", 5)[3] == "Worker(1234567890)" for line in lines)
