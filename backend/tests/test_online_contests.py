@@ -9,7 +9,7 @@ import pytest
 
 from app.database import SessionLocal
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
-from app.platforms import online_contests_service as service
+from app.platforms import online_contests_service as service, online_standings as standings
 from app.platforms.online_standings import FETCH_STANDINGS, _upsolves, rank_results
 from app.platforms.nowcoder import NowCoderAdapter
 from app.season_snapshot_service import freeze_season_leaderboard
@@ -219,7 +219,8 @@ def test_atcoder_fallback_and_nowcoder_strict_uid(client, members, monkeypatch):
                 for uid, index in [(456, "B"), (789, "C")]
             ]}})
         assert path.endswith("real-time-rank-data")
-        assert request.url.params["limit"] == "50"
+        assert request.url.params["limit"] == "0"
+        assert request.url.params["onlyContestRank"] == "true"
         if "searchUserName" not in request.url.params:
             return httpx.Response(200, json={"data": {"problemData": [
                 dict(name=l, problemId=i, score=100) for i, l in enumerate("ABC", 1)
@@ -433,8 +434,10 @@ def test_cf_post_contest_replay_counts_and_legacy_flags(client, members, monkeyp
             return httpx.Response(200, json={"result": [
                 dict(sub("B", 0, session=None), creationTimeSeconds=end + 77),
             ]})
-        if handle == "limited":
-            return httpx.Response(429)
+        if handle == "limited" and calls.count(handle) == 1:
+            return httpx.Response(429, headers={"Retry-After": "3"})
+        if handle in ("limited", "cached"):
+            return httpx.Response(200, json={"result": []})
         if handle == "practice":
             return httpx.Response(200, json={"result": [sub("B", 0, session=None)]})
         assert handle == "vp"
@@ -445,10 +448,13 @@ def test_cf_post_contest_replay_counts_and_legacy_flags(client, members, monkeyp
         ]})
 
     _mock(monkeypatch, handler)
+    waits = []
+    monkeypatch.setattr(standings.time, "sleep", waits.append)
     url = "/api/online-contests/codeforces/321"
     response = client.post(url + "/refresh", headers=admin)
     assert response.is_success, response.text
-    assert calls == ["live", "vp", "practice", "limited"]
+    assert calls == ["live", "vp", "practice", "limited", "limited", "cached"]
+    assert waits == [3]
     detail = response.json()
     assert detail["contest"]["participants_count"] == client.get("/api/online-contests").json()[0]["participants_count"] == 1
     rows = detail["results"]
@@ -631,7 +637,8 @@ def test_account_priority_and_invalid_first_blood_times():
     assert all(not c["first_blood"] for r in results for c in r.problems_json.values())
 
 
-def test_cf_newcomer_and_out_of_competition_missing_from_standings():
+def test_cf_newcomer_and_out_of_competition_missing_from_standings(monkeypatch):
+    monkeypatch.setattr(standings.time, "sleep", lambda _: None)
     start = utcnow() - timedelta(days=1)
     epoch = int(start.timestamp())
     end = epoch + 7200
@@ -679,14 +686,15 @@ def test_cf_newcomer_and_out_of_competition_missing_from_standings():
                 dict(id=5, problem={"index": "A"}, relativeTimeSeconds=200, creationTimeSeconds=epoch + 200,
                      verdict="OK", author={"participantType": "OUT_OF_COMPETITION"}),
             ]})
-        if handle == "cached_newcomer":
-            return httpx.Response(200, json={"result": []})
-        return httpx.Response(429)
+        if handle == "throttled_peer" and status_calls.count(handle) == 1:
+            return httpx.Response(400, json={"status": "FAILED", "comment": "Call limit exceeded"})
+        return httpx.Response(200, json={"result": []})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         _, rows = FETCH_STANDINGS["codeforces"](http, contest, accounts)
     # Missing official accounts (ratingChanges / cached history) are fetched before other handles.
     assert status_calls[:2] == ["newcomer", "cached_newcomer"]
+    assert status_calls.count("throttled_peer") == 2
     ranked = rank_results(rows, platform="codeforces")
     by_handle = {r.handle: r for r in ranked}
     assert set(by_handle) == {"newcomer", "cached_newcomer", "ooc_player"}
@@ -746,3 +754,91 @@ def test_offline_contest_urls(client, members):
         assert response.json()["url"] == (url.strip() or None if url else None)
     edit = f"{path}/{response.json()['id']}"
     assert client.patch(edit, headers=admin, json={"url": "javascript:alert(1)"}).status_code == 422
+
+
+def test_cf_rating_rank_and_inferred_icpc_penalty():
+    contest = _contest("codeforces", "2295", utcnow() - timedelta(days=1))
+    accounts = [ExternalRating(user_id=i, handle=h) for i, h in enumerate(["regular", "new"])]
+    start = int(contest.start_time.timestamp())
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("contest.standings"):
+            return httpx.Response(200, json={"result": {
+                "contest": {"type": "ICPC"}, "problems": [dict(index="A", name="A")],
+                "rows": [dict(party={"members": [{"handle": "regular"}]}, rank=939, penalty=12,
+                              problemResults=[dict(points=1, rejectedAttemptCount=1, bestSubmissionTimeSeconds=120)])],
+            }})
+        if path.endswith("contest.ratingChanges"):
+            return httpx.Response(200, json={"result": [
+                dict(handle="regular", rank=1161), dict(handle="new", rank=1043, oldRating=0, newRating=500),
+            ]})
+        assert path.endswith("contest.status")
+        subs = [dict(author={"participantType": "CONTESTANT"}, problem={"index": "A"},
+                     relativeTimeSeconds=t, creationTimeSeconds=start+t, verdict=v)
+                for t, v in [(15, "WRONG_ANSWER"), (70, "OK")]]
+        return httpx.Response(200, json={"result": subs if request.url.params["handle"] == "new" else []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _, rows = FETCH_STANDINGS["codeforces"](http, contest, accounts)
+    new, regular = rank_results(rows)
+    assert (new.global_rank, new.team_rank, new.penalty_seconds) == (1043, 1, 660)
+    assert (regular.global_rank, regular.team_rank, regular.penalty_seconds) == (1161, 2, 720)
+    assert contest.extra["cf_wrong_penalty_seconds"] == 600
+
+
+@pytest.mark.parametrize("platform", ["codeforces", "atcoder"])
+def test_incomplete_standings_leave_last_success_intact(members, monkeypatch, platform):
+    monkeypatch.setattr(standings.time, "sleep", lambda _: None)
+    calls = []
+
+    def handler(request):
+        if request.url.path.endswith("contest-problem.json"):
+            return httpx.Response(200, json=[dict(contest_id="other", problem_id="other_a")])
+        if request.url.path.endswith("contest.standings"):
+            return httpx.Response(200, json={"result": {"problems": [dict(index="A", name="A")], "rows": []}})
+        if request.url.path.endswith("contest.ratingChanges"):
+            return httpx.Response(200, json={"result": [dict(handle="new", rank=78)]})
+        if request.url.path.endswith("contest.status"):
+            calls.append(request.url.params["handle"])
+            return httpx.Response(429)
+        return httpx.Response(404)
+
+    with SessionLocal() as db, httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        member = db.query(User).filter_by(student_id="2026010001").one()
+        contest = _contest(platform, "99", utcnow() - timedelta(days=1))
+        contest.problems_json = [dict(index="A", problem_id="99A")]
+        contest.standings_synced_at = previous = utcnow() - timedelta(hours=1)
+        db.add(contest)
+        db.flush()
+        db.add(ExternalRating(user_id=member.id, platform=platform, handle="new"))
+        db.add(ExternalContestResult(contest_id=contest.id, user_id=member.id, handle="new",
+                                     global_rank=78, solved_count=1))
+        db.commit()
+        with pytest.raises(service.StandingsUnavailable):
+            service.sync_online_contest_standings(db, contest, client=http)
+        db.commit()  # The automatic refresher can commit successful sibling contests.
+        db.expire_all()
+        assert contest.standings_synced_at == previous
+        assert contest.problems_json == [dict(index="A", problem_id="99A")]
+        assert db.query(ExternalContestResult).one().solved_count == 1
+        if platform == "codeforces":
+            assert calls == ["new"] * 3
+
+
+def test_atcoder_past_fifteen_pages_and_stalled_cursor(monkeypatch):
+    monkeypatch.setattr(standings, "ATCODER_PAGE_SIZE", 2)
+
+    def handler(request):
+        n = int(request.url.params["from_second"])
+        return httpx.Response(200, json=[
+            dict(id=i, epoch_second=i, contest_id="abc1", problem_id="abc1_a", result="AC" if i == 16 else "WA")
+            for i in range(n, min(n + 2, 17))
+        ])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        rows = standings._submissions(http, "user", "abc1", 0)
+        assert len(rows) == 17 and rows[-1]["result"] == "AC"
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=rows[:2]))) as http:
+        with pytest.raises(ValueError, match="cursor stalled"):
+            standings._submissions(http, "user", "abc1", 0)

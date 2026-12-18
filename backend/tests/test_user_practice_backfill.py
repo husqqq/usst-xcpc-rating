@@ -165,6 +165,40 @@ def test_atcoder_bulk_lazy_resources_and_slots(members):
         assert rows[c.id].participation_type == "upsolve"
 
 
+def test_nowcoder_first_contest_beyond_top_50(members):
+    _, _, uid, _ = members
+
+    def handler(request):
+        if request.url.path.endswith("status-list"):
+            return httpx.Response(200, json={"data": {"data": []}})
+        assert request.url.path.endswith("real-time-rank-data")
+        params = request.url.params
+        assert params["searchUserName"] == "newcomer"
+        assert params["onlyContestRank"] == "true"
+        # NowCoder truncates the global ranking before applying the name filter.
+        limit = int(params.get("limit", "50"))
+        row = dict(uid=123, ranking=78, acceptedCount=4, scoreList=[
+            dict(problemId=i, accepted=i <= 4, acceptedTime=(EPOCH + i * 60) * 1000 if i <= 4 else -1)
+            for i in range(1, 7)
+        ])
+        return httpx.Response(200, json={"data": {
+            "problemData": [dict(name=name, problemId=i) for i, name in enumerate("ABCDEF", 1)],
+            "rankData": [] if 0 < limit < 78 else [row],
+        }})
+
+    with SessionLocal() as db:
+        c = contest(db, "nowcoder", "1")
+        account(db, uid, "nowcoder", "123", stats_json={"nickname": "newcomer"}, history_json=[])
+        summary = run_sync(db, uid, handler)
+        assert summary["matched_contests"] == 1 and summary["failed_contests"] == 0
+        row = results(db, uid)[c.id]
+        assert (row.participation_type, row.global_rank, row.solved_count) == ("official", 78, 4)
+        assert row.rating_delta is None
+        assert row.problems_json["A"]["ac_time"] == EPOCH + 60
+        assert row.problems_json["D"]["time_seconds"] == 240
+        assert row.problems_json["E"]["ac_time"] is None
+
+
 def test_nowcoder_partial_failure(members):
     _, _, uid, _ = members
     def handler(request):
@@ -301,6 +335,7 @@ def test_in_flight_unbind_does_not_restore_old_result(client, members):
 def test_paginated_feeds_and_failed_refresh_preserve_results(members, monkeypatch):
     _, _, uid, _ = members
     monkeypatch.setattr(backfill.standings, "ATCODER_PAGE_SIZE", 2)
+    monkeypatch.setattr(backfill.standings.time, "sleep", lambda _: None)
     requests = []
 
     def handler(request):
@@ -333,3 +368,40 @@ def test_paginated_feeds_and_failed_refresh_preserve_results(members, monkeypatc
         assert rows[c.id].problems_json["A"]["ac_time"] == EPOCH+10
         assert run_sync(db, uid, lambda _: httpx.Response(429))["failed_contests"] == 2
         assert set(results(db, uid)) == {a.id, c.id}
+
+
+@pytest.mark.parametrize("platform", ["codeforces", "atcoder"])
+def test_personal_refresh_preserves_same_handle_official_metadata(members, platform):
+    _, _, uid, _ = members
+
+    def handler(request):
+        if platform == "codeforces":
+            return httpx.Response(200, json={"result": [cf(1, "A", 30, verdict="WRONG_ANSWER"), cf(1, "A", 70)]})
+        return httpx.Response(200, json=[
+            dict(id=1, contest_id="1", problem_id="1A", epoch_second=EPOCH+70, result="AC", point=100)
+        ])
+
+    with SessionLocal() as db:
+        c = contest(db, platform, "1", "A")
+        c.extra = {"cf_wrong_penalty_seconds": 600}
+        db.add(ExternalContestResult(contest_id=c.id, user_id=uid, handle="One", global_rank=1043,
+                                     old_rating=0, new_rating=500, rating_delta=500, performance=1300,
+                                     solved_count=1, participation_type="official"))
+        acc = account(db, uid, platform, "one", history_json=[])
+        assert run_sync(db, uid, handler)["matched_contests"] == 1
+        row = results(db, uid)[c.id]
+        assert (row.global_rank, row.old_rating, row.new_rating, row.rating_delta, row.performance) == (
+            1043, 0, 500, 500, 1300)
+        assert row.problems_json["A"]["ac_time"] == EPOCH + 70
+        if platform == "codeforces":
+            assert row.penalty_seconds == 660
+
+        empty = {"result": []} if platform == "codeforces" else []
+        run_sync(db, uid, lambda _: httpx.Response(200, json=empty))
+        assert results(db, uid)[c.id].global_rank == 1043
+
+        acc.handle = "another"
+        db.commit()
+        run_sync(db, uid, handler)
+        row = results(db, uid)[c.id]
+        assert row.handle == "another" and row.global_rank is None and row.rating_delta is None

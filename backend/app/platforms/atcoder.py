@@ -20,7 +20,6 @@ from app.platforms.base import ExternalPlatformAdapter, PlatformRatingResult
 USER_AGENT = "USST-XCPC-Rating/1.0 (AtCoder rating sync)"
 CN_TZ = timezone(timedelta(hours=8))
 ATCODER_PAGE_SIZE = 500
-ATCODER_MAX_PAGES = 15  # up to 7,500 submissions
 AHC_PREFIX = re.compile(r"^ahc\d+", re.IGNORECASE)
 
 # Process-level 24h cache for Kenkoooo problem-models.json (~3MB, fetched once per day)
@@ -56,6 +55,31 @@ def _difficulty_bucket(raw_diff: float) -> int:
     if d >= 2800:
         return 2800
     return (d // 200) * 200
+
+
+def iter_submissions(fetch_page, start, page_size):
+    """Kenkoooo includes the cursor second. Overlap pages so ties are not lost."""
+    cursor = start
+    seen = set()
+    while True:
+        page = fetch_page(cursor)
+        if not isinstance(page, list):
+            raise ValueError("Invalid AtCoder submissions")
+        for row in page:
+            if row["epoch_second"] < start:
+                continue
+            sid = row.get("id")
+            if sid is not None:
+                if sid in seen:
+                    continue
+                seen.add(sid)
+            yield row
+        if len(page) < page_size:
+            return
+        latest = max(row["epoch_second"] for row in page)
+        if latest <= cursor:
+            raise ValueError("AtCoder submission cursor stalled")
+        cursor = latest
 
 
 class AtCoderAdapter(ExternalPlatformAdapter):
@@ -128,45 +152,14 @@ class AtCoderAdapter(ExternalPlatformAdapter):
     def _fetch_training_stats(self, handle: str) -> dict[str, Any] | None:
         """Fetch paginated submissions from Kenkoooo AtCoder Problems API."""
         try:
-            from_second = 0
-            seen_ids: set[str] = set()
-            collected: list[dict[str, Any]] = []
-
-            for _ in range(ATCODER_MAX_PAGES):
+            def fetch_page(cursor):
                 self._throttle()
-                url = (
-                    f"https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions"
-                    f"?user={quote(handle, safe='')}&from_second={from_second}"
-                )
-                resp = self.client.get(url)
-                if resp.status_code != 200:
-                    return None
-                rows = resp.json()
-                if not isinstance(rows, list):
-                    return None
-                if not rows:
-                    break
+                return self.client.get(
+                    "https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions",
+                    params={"user": handle, "from_second": cursor},
+                ).raise_for_status().json()
 
-                new_count = 0
-                page_max_epoch = from_second
-                for row in rows:
-                    if not isinstance(row, dict):
-                        return None
-                    sid = str(row.get("id", ""))
-                    if not sid or sid in seen_ids:
-                        continue
-                    seen_ids.add(sid)
-                    new_count += 1
-                    epoch = int(row.get("epoch_second") or 0)
-                    if epoch > page_max_epoch:
-                        page_max_epoch = epoch
-                    collected.append(row)
-
-                if len(rows) < ATCODER_PAGE_SIZE or new_count == 0:
-                    break
-                # Advance to page_max_epoch (same-second overlap deduped via seen_ids)
-                from_second = page_max_epoch
-
+            collected = list(iter_submissions(fetch_page, 0, ATCODER_PAGE_SIZE))
             models = self._get_problem_models() if collected else {}
 
             now_cn = datetime.now(CN_TZ)

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import re
+import time
 
 import httpx
 
 from app.models import ExternalContestResult, utcnow
-from app.platforms.atcoder import ATCODER_MAX_PAGES, ATCODER_PAGE_SIZE
+from app.platforms.atcoder import ATCODER_PAGE_SIZE, iter_submissions
 from app.platforms.nowcoder import BASE, profile_nickname
 
 KENKOOOO = "https://kenkoooo.com/atcoder"
@@ -31,6 +33,26 @@ def _optional(client, url, **params):
 def _rating_fields(old, new, performance=None):
     return dict(old_rating=old, new_rating=new, performance=performance,
                 rating_delta=new - old if new is not None and old is not None else None)
+
+
+def retain_official_fields(row, old, *, keep_rank=True):
+    """A submission feed doesn't necessarily include the official result metadata."""
+    if (row.handle.lower() != old.handle.lower() or row.participation_type != "official"
+            or old.participation_type != "official"):
+        return
+    if keep_rank and row.global_rank is None:
+        row.global_rank = old.global_rank
+    if row.performance is None:
+        row.performance = old.performance
+    if row.old_rating is None and row.new_rating is None:
+        row.old_rating, row.new_rating, row.rating_delta = old.old_rating, old.new_rating, old.rating_delta
+
+
+def missing_official_score(old, row):
+    """An empty or lagging submissions feed can still produce a rating-only row."""
+    return old.participation_type == "official" and (
+        row is None or row.participation_type != "official" or (old.solved_count > 0 and not row.solved_count)
+    )
 
 
 def _history(account, cid):
@@ -188,6 +210,54 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
     return results
 
 
+def _cf_api(client, method, **params):
+    """CF can report rate limits as HTTP 429 or as a FAILED JSON response."""
+    for attempt in range(3):
+        response = client.get(f"{CF_API}/{method}", params=params)
+        if response.status_code != 429:
+            try:
+                data = response.json()
+            except ValueError:
+                response.raise_for_status()
+                raise
+            comment = str(data.get("comment", "")).lower()
+            if "limit exceeded" not in comment and "too many requests" not in comment:
+                if method == "contest.ratingChanges" and data.get("status") == "FAILED" and (
+                    "unavailable" in comment or "not available" in comment or "not rated" in comment
+                ):
+                    return []
+                response.raise_for_status()
+                if data.get("status", "OK") != "OK":
+                    raise ValueError(f"Codeforces {method} failed: {comment}")
+                return data["result"]
+        retry = response.headers.get("Retry-After", "")
+        delay = int(retry) if retry.isdigit() else 2 ** (attempt + 1)
+        if attempt == 2 or delay > 30:
+            raise ValueError(f"Codeforces {method} rate limit exceeded")
+        time.sleep(max(delay, 1))
+
+
+def _cf_penalty_seconds(contest, standings=None):
+    # ICPC-style CF rounds use different wrong-answer costs. Infer the rule
+    # from official rows with solved problems and a nonzero rejection count.
+    if standings and standings.get("contest", {}).get("type") == "ICPC":
+        costs = Counter()
+        for row in standings.get("rows", []):
+            ac = [p for p in row.get("problemResults", []) if (p.get("points") or 0) > 0]
+            wrong = sum(p.get("rejectedAttemptCount", 0) for p in ac)
+            if not wrong or row.get("penalty") is None or any(p.get("bestSubmissionTimeSeconds") is None for p in ac):
+                continue
+            minutes = row["penalty"] - sum(p["bestSubmissionTimeSeconds"] // 60 for p in ac)
+            if minutes > 0 and minutes % wrong == 0:
+                costs[minutes // wrong] += 1
+        if costs:
+            return costs.most_common(1)[0][0] * 60
+    cached = (contest.extra or {}).get("cf_wrong_penalty_seconds")
+    if cached is not None:
+        return cached
+    return 600 if re.search(r"Div\.\s*[34]\b|Educational Codeforces", contest.title or "", re.I) else 1200
+
+
 def _cf_cached_problem_stamps(account, problems):
     solved = (account.stats_json or {}).get("solved_problems") or {}
     stamps = {}
@@ -256,7 +326,7 @@ def _mark_upsolves(cells, solved):
             cell["ac_time"] = stamp
 
 
-def _cf_session(start, submissions, by_index):
+def _cf_session(start, submissions, by_index, wrong_penalty):
     cells = {index: _cell() for index in by_index}
     for sub in sorted(submissions, key=lambda s: (
         s.get("relativeTimeSeconds") or 0, s.get("creationTimeSeconds") or 0, s.get("id") or 0,
@@ -270,11 +340,11 @@ def _cf_session(start, submissions, by_index):
             elapsed = None
         _record_attempt(cells[index], verdict == "OK", elapsed, by_index[index]["points"], sub.get("creationTimeSeconds"))
     ac = [c for c in cells.values() if c["status"] == "ac"]
-    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + 1200 * c["wrong_count"] for c in ac)
+    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + wrong_penalty * c["wrong_count"] for c in ac)
     return (-len(ac), penalty, start), cells
 
 
-def _cf_post_contest(contest, account, problems, end, submissions, official=None):
+def _cf_post_contest(contest, account, problems, end, submissions, official=None, *, wrong_penalty=None):
     by_index = {p["index"]: p for p in problems}
     solved = _cf_upsolved_indices(account, problems, end)
     sessions = defaultdict(list)
@@ -295,7 +365,8 @@ def _cf_post_contest(contest, account, problems, end, submissions, official=None
         return
     if sessions:
         (_, penalty, _), cells = min(
-            _cf_session(start, subs, by_index) for start, subs in sessions.items()
+            _cf_session(start, subs, by_index, wrong_penalty or _cf_penalty_seconds(contest))
+            for start, subs in sessions.items()
         )
         _mark_upsolves(cells, solved)
         points = None
@@ -319,11 +390,19 @@ def _cf_problems(cid, standings):
 
 def _codeforces(client, contest, accounts):
     cid = contest.external_id
-    standings = _get(client, f"{CF_API}/contest.standings", contestId=cid)["result"]
+    standings = _cf_api(client, "contest.standings", contestId=cid)
     problems = _cf_problems(cid, standings)
+    if not problems:
+        raise ValueError("Missing Codeforces problems")
     by_index = {p["index"]: p for p in problems}
-    changes = _optional(client, f"{CF_API}/contest.ratingChanges", contestId=cid) or {}
-    ratings = {r["handle"].lower(): r for r in changes.get("result") or []}
+    wrong_penalty = _cf_penalty_seconds(contest, standings)
+    changes = _cf_api(client, "contest.ratingChanges", contestId=cid)
+    ratings = {r["handle"].lower(): r for r in changes}
+    # Public standings may exclude probationary contestants. Use a single
+    # rank population whenever rating ranks are available.
+    rated_ranks = any(r.get("rank") is not None for r in changes) or any(
+        _history(a, cid).get("rank") is not None for a in accounts
+    )
     handles = {a.handle.lower(): a for a in accounts}
     start = int(contest.start_time.timestamp())
     end = start + contest.duration_seconds
@@ -341,7 +420,8 @@ def _codeforces(client, contest, accounts):
             cached = _history(account, cid)
             results.append(ExternalContestResult(
                 contest_id=contest.id, user_id=account.user_id, handle=account.handle,
-                participation_type="official", global_rank=row.get("rank"),
+                participation_type="official",
+                global_rank=rating.get("rank", cached.get("rank")) if rated_ranks else row.get("rank"),
                 points=row.get("points"), penalty_seconds=(row.get("penalty") or 0) * 60,
                 solved_count=sum(c["status"] == "ac" for c in cells.values()), problems_json=cells,
                 **_rating_fields(rating.get("oldRating", cached.get("old_rating")),
@@ -360,17 +440,10 @@ def _codeforces(client, contest, accounts):
             a for a in accounts if a.handle.lower() not in missing_official
         ]
         has_points = any(p["points"] is not None for p in problems)
-        throttled = False
         for account in ordered_accounts:
-            submissions = []
-            if not throttled:
-                try:
-                    data = _get(client, f"{CF_API}/contest.status", contestId=cid, handle=account.handle)
-                    submissions = data.get("result") or []
-                except httpx.HTTPStatusError as exc:
-                    throttled = exc.response.status_code == 429
-                except (httpx.RequestError, ValueError):
-                    pass  # Cached solves remain usable when status is unavailable.
+            submissions = _cf_api(client, "contest.status", contestId=cid, handle=account.handle)
+            if not isinstance(submissions, list):
+                raise ValueError("Invalid Codeforces contest submissions")
             key = account.handle.lower()
             if key in official_handles:
                 _cf_post_contest(contest, account, problems, end, submissions, official_handles[key])
@@ -383,14 +456,14 @@ def _codeforces(client, contest, accounts):
                 and sub["problem"]["index"] in by_index
             ]
             if official_subs or rating or cached:
-                (negative_count, penalty, _), cells = _cf_session(start, official_subs, by_index)
+                (negative_count, penalty, _), cells = _cf_session(start, official_subs, by_index, wrong_penalty)
                 if not official_subs:
                     for index, stamp in _cf_cached_in_contest_indices(account, problems, start, end).items():
                         if cells[index]["status"] != "ac":
                             cells[index] = _cell("ac", stamp - start, 0, by_index[index]["points"], stamp)
                     ac = [c for c in cells.values() if c["status"] == "ac"]
                     solved_count = len(ac)
-                    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + 1200 * c["wrong_count"] for c in ac)
+                    penalty = sum((c["time_seconds"] or 0) // 60 * 60 + wrong_penalty * c["wrong_count"] for c in ac)
                 else:
                     solved_count = -negative_count
                 _cf_post_contest(contest, account, problems, end, submissions, cells)
@@ -404,9 +477,10 @@ def _codeforces(client, contest, accounts):
                                      rating.get("newRating", cached.get("new_rating"))),
                 ))
                 continue
-            result = _cf_post_contest(contest, account, problems, end, submissions)
+            result = _cf_post_contest(contest, account, problems, end, submissions, wrong_penalty=wrong_penalty)
             if result:
                 results.append(result)
+    contest.extra = {**(contest.extra or {}), "cf_wrong_penalty_seconds": wrong_penalty}
     return problems, results
 
 
@@ -432,34 +506,12 @@ def _atcoder_problems(client, cid):
     return _atcoder_problem_rows(cid, rows, models)
 
 
-def _submissions(client, handle, cid, start, *, strict=False):
-    cursor = start
-    seen = set()
-    submissions = []
-    for _ in range(ATCODER_MAX_PAGES):
-        page = _get(client, f"{KENKOOOO}/atcoder-api/v3/user/submissions", user=handle, from_second=cursor)
-        if strict and not isinstance(page, list):
-            raise ValueError("Invalid AtCoder submissions")
-        for row in page:
-            if (cid is not None and row.get("contest_id") != cid) or row["epoch_second"] < start:
-                continue
-            if "id" in row:
-                if row["id"] in seen:
-                    continue
-                seen.add(row["id"])
-            submissions.append(row)
-        if len(page) < ATCODER_PAGE_SIZE:
-            break
-        latest = max(r["epoch_second"] for r in page)
-        if latest <= cursor:
-            if strict:
-                raise ValueError("AtCoder cursor stalled")
-            break
-        cursor = latest
-    else:
-        if strict:
-            raise ValueError("AtCoder submission limit reached")
-    return sorted(submissions, key=lambda row: row["epoch_second"])
+def _submissions(client, handle, cid, start):
+    def fetch_page(cursor):
+        return _get(client, f"{KENKOOOO}/atcoder-api/v3/user/submissions", user=handle, from_second=cursor)
+
+    rows = iter_submissions(fetch_page, start, ATCODER_PAGE_SIZE)
+    return sorted((r for r in rows if cid is None or r["contest_id"] == cid), key=lambda r: r["epoch_second"])
 
 
 def _atcoder_window(submissions, duration):
@@ -544,6 +596,9 @@ def _atcoder(client, contest, accounts):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
     problems = _atcoder_problems(client, cid)
+    previous_ids = {p["problem_id"] for p in contest.problems_json or []}
+    if not problems or not previous_ids.issubset(p["problem_id"] for p in problems):
+        raise ValueError("Incomplete AtCoder contest problems")
     data = _optional(client, f"https://atcoder.jp/contests/{cid}/results/json")
     if not isinstance(data, list):
         data = []
@@ -564,6 +619,11 @@ def _nowcoder_cells(problems, scores, start):
         status = "ac" if accepted else "wa" if wrong else "none"
         reach = score.get("reachTime")
         elapsed = int(reach) // 1000 if reach is not None and reach >= 0 else None
+        if accepted and elapsed is None and score.get("acceptedTime") is not None:
+            # Some ICPC standings provide only an absolute millisecond timestamp.
+            stamp = int(score["acceptedTime"]) // 1000
+            if stamp >= start:
+                elapsed = stamp - start
         cells[problem["index"]] = _cell(status, elapsed, wrong, score.get("score"),
                                        start + elapsed if accepted and elapsed is not None else None)
     return cells
@@ -650,6 +710,15 @@ def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False)
             break
 
 
+def _nowcoder_rank_data(client, cid, nickname=None):
+    # limit truncates the global standings before name filtering. pageSize
+    # controls the response size. Post-contest solves come from status-list.
+    params = dict(id=cid, page=1, pageSize=50 if nickname else 1, limit=0, onlyContestRank=True)
+    if nickname:
+        params["searchUserName"] = nickname
+    return _get(client, f"{NC_API}/real-time-rank-data", **params)["data"]
+
+
 def _nowcoder_problems(cid, data):
     return [
         dict(index=p["name"], problem_id=str(p["problemId"]), title=p["name"],
@@ -681,10 +750,7 @@ def _nowcoder_result(client, contest, account, problems, nickname, matches, *, s
 
 def _nowcoder(client, contest, accounts):
     cid = contest.external_id
-    url = f"{NC_API}/real-time-rank-data"
-    params = dict(id=cid, page=1, limit=50)
-    data = _get(client, url, **params)["data"]
-    problems = _nowcoder_problems(cid, data)
+    problems = _nowcoder_problems(cid, _nowcoder_rank_data(client, cid))
     results = []
     for account in accounts:
         uid = account.handle
@@ -696,7 +762,7 @@ def _nowcoder(client, contest, accounts):
             nickname = profile_nickname(profile.raise_for_status().text)
             if not nickname:
                 continue
-        matches = _get(client, url, **params, searchUserName=nickname)["data"]["rankData"]
+        matches = _nowcoder_rank_data(client, cid, nickname)["rankData"]
         result = _nowcoder_result(client, contest, account, problems, nickname, matches)
         if result:
             results.append(result)

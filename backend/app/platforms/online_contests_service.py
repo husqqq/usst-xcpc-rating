@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 import html
 import json
 import re
+from threading import Lock
+import time
 
 import httpx
 from loguru import logger
@@ -17,7 +19,9 @@ from sqlalchemy.orm import Session
 from app.practice_rating_service import current_season, get_practice_config, recalculate_season_practice_ratings
 from app.config import get_settings
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
-from app.platforms.online_standings import FETCH_STANDINGS, KENKOOOO, rank_results
+from app.platforms.online_standings import (
+    FETCH_STANDINGS, KENKOOOO, missing_official_score, rank_results, retain_official_fields,
+)
 
 URLS = {
     "codeforces": "https://codeforces.com/contest",
@@ -26,12 +30,29 @@ URLS = {
 }
 SOURCE_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError)
 
+_intervals = {"codeforces.com": 2.1, "kenkoooo.com": 1.2}
+_locks = {host: Lock() for host in _intervals}
+_next_request = {host: 0.0 for host in _intervals}
+
+
+def _pace_request(request):
+    """Share the API interval across manual, automatic and season refreshes."""
+    host = request.url.host
+    if host not in _intervals:
+        return
+    with _locks[host]:
+        wait = _next_request[host] - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _next_request[host] = time.monotonic() + _intervals[host]
+
 
 def _client(client):
     if client is not None:
         return nullcontext(client)
     proxy = get_settings().outbound_proxy or None
-    return httpx.Client(timeout=20, follow_redirects=True, proxy=proxy, trust_env=bool(proxy))
+    return httpx.Client(timeout=20, follow_redirects=True, proxy=proxy, trust_env=bool(proxy),
+                        event_hooks={"request": [_pace_request]})
 
 
 def phase_at(start: datetime, duration: int, now: datetime) -> str:
@@ -180,6 +201,20 @@ def sync_online_contest_standings(
     try:
         with _client(client) as http:
             problems, rows = FETCH_STANDINGS[contest.platform](http, contest, accounts)
+            if contest.platform in ("atcoder", "codeforces"):
+                previous = {(r.user_id, r.handle.lower()): r for r in db.scalars(
+                    select(ExternalContestResult).where(ExternalContestResult.contest_id == contest.id)
+                )}
+                incoming = {(r.user_id, r.handle.lower()): r for r in rows}
+                for account in accounts:
+                    key = account.user_id, account.handle.lower()
+                    old, row = previous.get(key), incoming.get(key)
+                    if old is None:
+                        continue
+                    if missing_official_score(old, row):
+                        raise ValueError("Incomplete official contest results")
+                    if row is not None:
+                        retain_official_fields(row, old, keep_rank=contest.platform == "atcoder")
             results = rank_results(rows, platform=contest.platform)
     except SOURCE_ERRORS as exc:
         raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc

@@ -46,7 +46,7 @@ class _PacedClient:
             response = self.client.get(*args, **kwargs)
         finally:
             self.deadlines[self.platform] = time.monotonic() + self.delay
-        if self.delay and response.status_code == 429:
+        if self.delay and self.platform != "codeforces" and response.status_code == 429:
             retry = response.headers.get("Retry-After", "")
             self.deadlines[self.platform] += int(retry) if retry.isdigit() else 30
         return response
@@ -54,8 +54,7 @@ class _PacedClient:
 
 def _cf_submissions(http, handle, start):
     for offset in range(1, 10001, 1000):
-        page = standings._get(http, f"{standings.CF_API}/user.status",
-                              handle=handle, count=1000, **{"from": offset})["result"]
+        page = standings._cf_api(http, "user.status", handle=handle, count=1000, **{"from": offset})
         if not isinstance(page, list):
             raise ValueError("Invalid Codeforces submissions")
         yield from page
@@ -65,7 +64,7 @@ def _cf_submissions(http, handle, start):
     raise ValueError("Codeforces submission limit reached")
 
 
-def _cf_result(contest, account, problems, subs):
+def _cf_result(contest, account, problems, subs, wrong_penalty):
     start = int(contest.start_time.timestamp())
     end = start + contest.duration_seconds
     history = standings._history(account, contest.external_id)
@@ -73,8 +72,8 @@ def _cf_result(contest, account, problems, subs):
     official = [s for s in subs if (s.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
                 and s["problem"]["index"] in by_index]
     if not official and not history:
-        return standings._cf_post_contest(contest, account, problems, end, subs)
-    (negative_count, penalty, _), cells = standings._cf_session(start, official, by_index)
+        return standings._cf_post_contest(contest, account, problems, end, subs, wrong_penalty=wrong_penalty)
+    (negative_count, penalty, _), cells = standings._cf_session(start, official, by_index, wrong_penalty)
     standings._cf_post_contest(contest, account, problems, end, subs, cells)
     return ExternalContestResult(
         contest_id=contest.id, user_id=account.user_id, handle=account.handle,
@@ -101,7 +100,7 @@ def _bulk_results(http, platform, accounts, contests, start):
                 if match:
                     cached.add(match[1])
         else:
-            feed = standings._submissions(http, account.handle, None, start, strict=True)
+            feed = standings._submissions(http, account.handle, None, start)
         for sub in feed:
             cid = str(sub.get("contestId" if platform == "codeforces" else "contest_id"))
             if cid in ids:
@@ -114,14 +113,15 @@ def _bulk_results(http, platform, accounts, contests, start):
         cid = contest.external_id
         subs = grouped[cid]
         problems = contest.problems_json
+        cf_data = None
         has_cache = cid in cached or any(p.get("problem_id") in solved_ids for p in problems)
         if not subs and not has_cache and not any(standings._history(a, cid) for a in accounts):
             return problems, []
         if not problems:
             if platform == "codeforces":
                 # Codeforces rejects from/count query parameters on anonymous non-gym contest.standings.
-                data = standings._get(http, f"{standings.CF_API}/contest.standings", contestId=cid)
-                problems = standings._cf_problems(cid, data["result"])
+                cf_data = standings._cf_api(http, "contest.standings", contestId=cid)
+                problems = standings._cf_problems(cid, cf_data)
             else:
                 if resources is None:
                     resources = defaultdict(list)
@@ -133,7 +133,8 @@ def _bulk_results(http, platform, accounts, contests, start):
                 raise ValueError("Missing contest problems")
         normalized = [{"points": None, **p} for p in problems]
         if platform == "codeforces":
-            rows = [_cf_result(contest, a, normalized, subs[a.id]) for a in accounts]
+            cost = standings._cf_penalty_seconds(contest, cf_data)
+            rows = [_cf_result(contest, a, normalized, subs[a.id], cost) for a in accounts]
             return problems, [r for r in rows if r is not None]
         epoch = int(contest.start_time.timestamp())
         return standings._atcoder_results(contest, accounts, normalized, {},
@@ -156,8 +157,7 @@ def _nowcoder_lookup(http, accounts, nicknames):
         problems, rows = contest.problems_json, []
         for account in accounts:
             name = nicknames[account.id]
-            data = standings._get(http, f"{standings.NC_API}/real-time-rank-data",
-                                  id=contest.external_id, page=1, limit=50, searchUserName=name)["data"]
+            data = standings._nowcoder_rank_data(http, contest.external_id, name)
             if not problems:
                 problems = standings._nowcoder_problems(contest.external_id, data)
             if not problems:
@@ -184,7 +184,7 @@ def _first_blood(row):
     return {index: cell.get("first_blood") for index, cell in row.problems_json.items()}
 
 
-def _apply(db, user_id, contests, changes):
+def _apply(db, user_id, contests, changes, bound_handles):
     existing = {r.contest_id: r for r in db.scalars(select(ExternalContestResult).where(
         ExternalContestResult.user_id == user_id, ExternalContestResult.contest_id.in_(changes.keys())
     ).execution_options(populate_existing=True))}
@@ -194,6 +194,15 @@ def _apply(db, user_id, contests, changes):
         if not contest.problems_json and problems:
             contest.problems_json = problems
         old = existing.get(contest.id)
+        if (old is not None and contest.platform in ("codeforces", "atcoder")
+                and old.handle.lower() in bound_handles[contest.platform]):
+            # A lagging submission feed is not evidence of an account removal.
+            if candidate is None:
+                continue
+            if candidate.handle.lower() == old.handle.lower():
+                if standings.missing_official_score(old, candidate):
+                    continue
+                standings.retain_official_fields(candidate, old)
         if candidate is None:
             if old is None:
                 continue
@@ -324,7 +333,10 @@ def sync_user_season_contests(
         if (account.id in nicknames and (account.id, account.handle) in snapshot[account.platform]
                 and not (account.stats_json or {}).get("nickname")):
             account.stats_json = {**(account.stats_json or {}), "nickname": nicknames[account.id]}
-    _apply(db, user_id, locked, changes)
+    bound_handles = defaultdict(set)
+    for account in latest:
+        bound_handles[account.platform].add(account.handle.lower())
+    _apply(db, user_id, locked, changes, bound_handles)
     recalculate_season_practice_ratings(db)
     summary["practice_rating_after"] = _rating(db, active.id, user_id)
     db.commit()
