@@ -10,6 +10,7 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, SeasonPracticeRating, User, utcnow
 from app.platforms import user_practice_backfill as backfill
+from app.platforms.online_contests_service import StandingsUnavailable, sync_online_contest_standings
 from app.practice_rating_service import current_season
 
 URL = "/api/profile/practice-sync"
@@ -199,12 +200,85 @@ def test_nowcoder_first_contest_beyond_top_50(members):
         assert row.problems_json["E"]["ac_time"] is None
 
 
+@pytest.mark.parametrize("personal", [False, True])
+def test_nowcoder_renamed_account_uses_contest_name_and_uid(members, personal):
+    _, _, uid, _ = members
+    calls = []
+
+    def handler(request):
+        name = request.url.params.get("searchUserName")
+        if not name:
+            assert request.url.path.endswith("real-time-rank-data")
+            return httpx.Response(200, json={"data": {"problemData": problems}})
+        calls.append(name)
+        if request.url.path.endswith("status-list"):
+            assert name == "123"
+            return httpx.Response(200, json={"data": {"data": [
+                dict(userId=456, userName="other", index="F", accepted=True, submitTime=(EPOCH+5000)*1000),
+                dict(userId=123, userName="current", index="E", accepted=True, submitTime=(EPOCH+4000)*1000),
+                dict(userId=123, userName="牛客123号", index="D", accepted=True, submitTime=(EPOCH+3000)*1000),
+            ]}})
+        assert name == "牛客123号"
+        return httpx.Response(200, json={"data": {"problemData": problems, "rankData": [
+            dict(uid=456, userName=name, ranking=1),
+            dict(uid=123, userName=name, ranking=105, acceptedCount=4,
+                 scoreList=[dict(problemId=i, accepted=True) for i in range(1, 5)]),
+        ]}})
+
+    problems = [dict(name=name, problemId=i) for i, name in enumerate("ABCDEF", 1)]
+    with SessionLocal() as db, httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        c = contest(db, "nowcoder", "1")
+        acc = account(db, uid, "nowcoder", "123", stats_json={"nickname": "current"})
+        if personal:
+            assert run_sync(db, uid, handler)["matched_contests"] == 1
+        else:
+            assert sync_online_contest_standings(db, c, client=http) == 1
+            db.commit()
+        assert calls == ["123", "牛客123号"]
+        db.expire_all()
+        assert acc.stats_json["nickname"] == "current"
+        row = results(db, uid)[c.id]
+        assert (row.handle, row.handle_display, row.global_rank, row.solved_count) == ("123", "牛客123号", 105, 4)
+        assert row.problems_json["E"]["status"] == "upsolved"
+        assert row.problems_json["F"]["status"] == "none"
+
+
+def test_nowcoder_fallback_and_incomplete_refresh(members):
+    _, _, uid, _ = members
+    calls = []
+
+    def handler(request):
+        name = request.url.params.get("searchUserName")
+        if request.url.path.endswith("status-list"):
+            return httpx.Response(200, json={"data": [dict(uid=123, userName="old")]})
+        if name:
+            calls.append(name)
+        rows = [dict(uid=456, ranking=1)]
+        if name == "current" and available:
+            rows.append(dict(uid=123, ranking=105, acceptedCount=1, scoreList=[dict(accepted=True)]))
+        return httpx.Response(200, json={"data": {"problemData": [dict(name="A", problemId=1)], "rankData": rows}})
+
+    with SessionLocal() as db, httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        c = contest(db, "nowcoder", "1")
+        account(db, uid, "nowcoder", "123", stats_json={"nickname": "current"})
+        available = True
+        assert run_sync(db, uid, handler)["matched_contests"] == 1
+        assert calls == ["old", "current"]
+        available = False
+        assert run_sync(db, uid, handler)["matched_contests"] == 0
+        assert results(db, uid)[c.id].global_rank == 105
+        with pytest.raises(StandingsUnavailable):
+            sync_online_contest_standings(db, c, client=http)
+        assert results(db, uid)[c.id].global_rank == 105
+
+
 def test_nowcoder_partial_failure(members):
     _, _, uid, _ = members
     def handler(request):
         if request.url.path.endswith("/profile/123"):
             return httpx.Response(200, text='<span class="coder-name">nickname</span>')
-        assert request.url.params["searchUserName"] == "nickname"
+        expected = "123" if request.url.path.endswith("status-list") else "nickname"
+        assert request.url.params["searchUserName"] == expected
         if request.url.params["id"] == "2":
             return httpx.Response(503)
         if request.url.path.endswith("status-list"):

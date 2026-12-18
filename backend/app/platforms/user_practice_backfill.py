@@ -144,28 +144,8 @@ def _bulk_results(http, platform, accounts, contests, start):
 
 
 def _nowcoder_lookup(http, accounts, nicknames):
-    for account in accounts:
-        name = (account.stats_json or {}).get("nickname")
-        if not name:
-            profile = http.get(f"{standings.BASE}/profile/{account.handle}").raise_for_status()
-            name = standings.profile_nickname(profile.text)
-            if not name:
-                raise ValueError("Missing NowCoder nickname")
-        nicknames[account.id] = name
-
     def lookup(contest):
-        problems, rows = contest.problems_json, []
-        for account in accounts:
-            name = nicknames[account.id]
-            data = standings._nowcoder_rank_data(http, contest.external_id, name)
-            if not problems:
-                problems = standings._nowcoder_problems(contest.external_id, data)
-            if not problems:
-                raise ValueError("Missing NowCoder problems")
-            row = standings._nowcoder_result(http, contest, account, problems, name, data["rankData"], strict=True)
-            if row:
-                rows.append(row)
-        return problems, rows
+        return standings._nowcoder(http, contest, accounts, nicknames=nicknames, strict=True)
 
     return lookup
 
@@ -194,8 +174,7 @@ def _apply(db, user_id, contests, changes, bound_handles):
         if not contest.problems_json and problems:
             contest.problems_json = problems
         old = existing.get(contest.id)
-        if (old is not None and contest.platform in ("codeforces", "atcoder")
-                and old.handle.lower() in bound_handles[contest.platform]):
+        if old is not None and old.handle.lower() in bound_handles[contest.platform]:
             # A lagging submission feed is not evidence of an account removal.
             if candidate is None:
                 continue

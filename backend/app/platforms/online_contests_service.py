@@ -201,7 +201,7 @@ def sync_online_contest_standings(
     try:
         with _client(client) as http:
             problems, rows = FETCH_STANDINGS[contest.platform](http, contest, accounts)
-            if contest.platform in ("atcoder", "codeforces"):
+            if contest.platform in ("atcoder", "codeforces", "nowcoder"):
                 previous = {(r.user_id, r.handle.lower()): r for r in db.scalars(
                     select(ExternalContestResult).where(ExternalContestResult.contest_id == contest.id)
                 )}
@@ -214,7 +214,7 @@ def sync_online_contest_standings(
                     if missing_official_score(old, row):
                         raise ValueError("Incomplete official contest results")
                     if row is not None:
-                        retain_official_fields(row, old, keep_rank=contest.platform == "atcoder")
+                        retain_official_fields(row, old, keep_rank=contest.platform != "codeforces")
             results = rank_results(rows, platform=contest.platform)
     except SOURCE_ERRORS as exc:
         raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc

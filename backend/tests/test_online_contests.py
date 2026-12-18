@@ -535,12 +535,12 @@ def _fetch_status_pages(responses, *, strict=False):
         page = len(pages) + 1
         pages.append(page)
         assert request.url.path.endswith("/status-list")
-        assert dict(request.url.params) == dict(id="42", searchUserName="nick", page=str(page), pageSize="50")
+        assert dict(request.url.params) == dict(id="42", searchUserName="7", page=str(page), pageSize="50")
         return responses[page - 1]
 
     cells = {index: {"status": "none"} for index in "BC"}
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-        _upsolves(http, "42", "7", "nick", 100, [], cells, strict=strict)
+        _upsolves(standings._nowcoder_status(http, "42", "7", 100, strict=strict), 100, [], cells)
     assert len(pages) == len(responses)
     return cells
 

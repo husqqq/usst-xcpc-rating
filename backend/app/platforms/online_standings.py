@@ -652,12 +652,12 @@ def _nowcoder_page_count(payload):
     return (count + size - 1) // size if count else None
 
 
-def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False):
+def _nowcoder_status(client, cid, uid, end, *, strict=False):
+    """Query by UID once for both the contest nickname and post-contest solves."""
     fetch = _get if strict else _optional
-    indices = {p["problem_id"]: p["index"] for p in problems}
     previous = total_pages = None
     for page in range(1, NC_UPSOLVE_MAX_PAGES + 1):
-        data = fetch(client, f"{NC_API}/status-list", id=cid, searchUserName=nickname,
+        data = fetch(client, f"{NC_API}/status-list", id=cid, searchUserName=uid,
                      page=page, pageSize=NC_UPSOLVE_PAGE_SIZE)
         payload = data.get("data") if isinstance(data, dict) else None
         rows = payload
@@ -673,32 +673,22 @@ def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False)
         if not rows:
             break
 
-        signature, stamps, solves = [], [], {}
-        for row in rows:
-            user = str(row.get("userId", row.get("uid")))
-            index = row.get("index") or row.get("problemIndex") or indices.get(str(row.get("problemId")))
-            verdict = row.get("statusMessage") or row.get("result") or row.get("status")
-            accepted = row.get("accepted") or verdict in ("答案正确", "Accepted", "AC")
-            raw_time = row.get("submitTime")
-            signature.append(row.get("submissionId") or row.get("id") or
-                             (user, row.get("problemId") or index, raw_time, verdict, accepted))
-            if raw_time is None:
-                continue
-            try:
-                stamp = int(raw_time) // 1000
-            except (ValueError, TypeError, OverflowError) as exc:
-                if strict:
-                    raise ValueError("Invalid NowCoder submitTime") from exc
-                continue
-            stamps.append(stamp)
-            if user == uid and stamp >= end and accepted and index in cells and cells[index]["status"] != "ac":
-                solves[index] = min(stamp, solves.get(index, stamp))
-
-        if signature == previous:
+        if rows == previous:
             break
-        previous = signature
-        for index, stamp in solves.items():
-            cells[index].update(status="upsolved", ac_time=min(stamp, cells[index].get("ac_time") or stamp))
+        previous = rows
+        stamps = []
+        for row in rows:
+            raw_time = row.get("submitTime")
+            stamp = None
+            if raw_time is not None:
+                try:
+                    stamp = int(raw_time) // 1000
+                    stamps.append(stamp)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    if strict:
+                        raise ValueError("Invalid NowCoder submitTime") from exc
+            if str(row.get("userId", row.get("uid"))) == uid:
+                yield row, stamp
 
         if total_pages is not None:
             if page >= total_pages:
@@ -708,6 +698,20 @@ def _upsolves(client, cid, uid, nickname, end, problems, cells, *, strict=False)
         # Only infer the next page is older when the whole page is ordered.
         if len(stamps) == len(rows) and stamps[-1] < end and all(a >= b for a, b in zip(stamps, stamps[1:])):
             break
+
+
+def _upsolves(submissions, end, problems, cells):
+    indices = {p["problem_id"]: p["index"] for p in problems}
+    for row, stamp in submissions:
+        if stamp is None or stamp < end:
+            continue
+        index = row.get("index") or row.get("problemIndex") or indices.get(str(row.get("problemId")))
+        verdict = row.get("statusMessage") or row.get("result") or row.get("status")
+        if not row.get("accepted") and verdict not in ("答案正确", "Accepted", "AC"):
+            continue
+        if index in cells and cells[index]["status"] != "ac":
+            cell = cells[index]
+            cell.update(status="upsolved", ac_time=min(stamp, cell.get("ac_time") or stamp))
 
 
 def _nowcoder_rank_data(client, cid, nickname=None):
@@ -727,13 +731,35 @@ def _nowcoder_problems(cid, data):
     ]
 
 
-def _nowcoder_result(client, contest, account, problems, nickname, matches, *, strict=False):
+def _nowcoder_names(client, account, submissions, end, nicknames, *, strict):
+    # Contest records can retain an earlier name. Do not write it to the profile cache.
+    seen = set()
+    for sub, _ in sorted(submissions, key=lambda item: item[1] is None or item[1] >= end):
+        name = (sub.get("userName") or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            yield name
+
+    name = nicknames.get(account.id) or (account.stats_json or {}).get("nickname")
+    if not name:
+        profile = client.get(f"{BASE}/profile/{account.handle}")
+        if profile.status_code == 404 and not strict:
+            return
+        name = profile_nickname(profile.raise_for_status().text)
+        if not name:
+            if strict:
+                raise ValueError("Missing NowCoder nickname")
+            return
+        nicknames[account.id] = name
+    if name not in seen:
+        yield name
+
+
+def _nowcoder_result(contest, account, problems, nickname, row, submissions):
     cid, uid = contest.external_id, account.handle
-    end = int(contest.start_time.timestamp()) + contest.duration_seconds
-    row = next((r for r in matches if str(r.get("uid")) == uid), None)
-    cells = _nowcoder_cells(problems, row["scoreList"] if row else [], end - contest.duration_seconds)
-    if end <= utcnow().timestamp():
-        _upsolves(client, cid, uid, nickname, end, problems, cells, strict=strict)
+    start = int(contest.start_time.timestamp())
+    cells = _nowcoder_cells(problems, row["scoreList"] if row else [], start)
+    _upsolves(submissions, start + contest.duration_seconds, problems, cells)
     if not row:
         if any(c["status"] == "upsolved" for c in cells.values()):
             return _unranked_result(contest, account, cells, display=nickname[:128])
@@ -748,24 +774,31 @@ def _nowcoder_result(client, contest, account, problems, nickname, matches, *, s
     )
 
 
-def _nowcoder(client, contest, accounts):
+def _nowcoder(client, contest, accounts, *, nicknames=None, strict=False):
     cid = contest.external_id
-    problems = _nowcoder_problems(cid, _nowcoder_rank_data(client, cid))
+    end = int(contest.start_time.timestamp()) + contest.duration_seconds
+    nicknames = {} if nicknames is None else nicknames
+    problems = contest.problems_json if strict else _nowcoder_problems(cid, _nowcoder_rank_data(client, cid))
     results = []
     for account in accounts:
         uid = account.handle
-        nickname = (account.stats_json or {}).get("nickname")
-        if not nickname:
-            profile = client.get(f"{BASE}/profile/{uid}")
-            if profile.status_code == 404:
-                continue
-            nickname = profile_nickname(profile.raise_for_status().text)
-            if not nickname:
-                continue
-        matches = _nowcoder_rank_data(client, cid, nickname)["rankData"]
-        result = _nowcoder_result(client, contest, account, problems, nickname, matches)
-        if result:
-            results.append(result)
+        submissions = list(_nowcoder_status(client, cid, uid, end, strict=strict))
+        row = display = None
+        for name in _nowcoder_names(client, account, submissions, end, nicknames, strict=strict):
+            data = _nowcoder_rank_data(client, cid, name)
+            if not problems:
+                problems = _nowcoder_problems(cid, data)
+            if not problems:
+                raise ValueError("Missing NowCoder problems")
+            display = display or name
+            row = next((r for r in data["rankData"] if str(r.get("uid")) == uid), None)
+            if row:
+                display = row.get("userName") or name
+                break
+        if display:
+            result = _nowcoder_result(contest, account, problems, display, row, submissions)
+            if result:
+                results.append(result)
     return problems, results
 
 
