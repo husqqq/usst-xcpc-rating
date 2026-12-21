@@ -23,6 +23,7 @@ def admin(client, monkeypatch):
         monkeypatch.setattr(manager, attr, 0)
     monkeypatch.setattr(backfill, "sync_online_contest_list", lambda db: {})
     monkeypatch.setattr(backfill, "sync_online_contest_standings", lambda db, contest: 0)
+    monkeypatch.setattr(backfill, "sync_all_bound_users", lambda db, **kwargs: {})
     monkeypatch.setattr(backfill, "recalculate_season_practice_ratings", lambda db: 7)
     with SessionLocal() as db:
         season = current_season(db)
@@ -79,11 +80,17 @@ def test_single_flight(client, admin, monkeypatch):
     (False, True, ["abc2", "agc3"]), (True, True, ["abc1", "abc2", "agc3"]),
 ])
 def test_filters(client, admin, monkeypatch, force, include, expected):
-    seen = []
+    seen, synced_accounts = [], []
     monkeypatch.setattr(backfill, "sync_online_contest_standings", lambda db, c: seen.append(c.external_id))
+    monkeypatch.setattr(
+        backfill,
+        "sync_all_bound_users",
+        lambda db, include_history=True, only_active=False: synced_accounts.append((include_history, only_active)) or {},
+    )
     assert client.post(URL, headers=admin, json=dict(force=force, all_contests=include)).status_code == 202
     assert manager.wait_until_idle()
     assert seen == expected
+    assert synced_accounts == [(True, False)]
 
 
 @pytest.mark.parametrize("all_failed", [False, True])

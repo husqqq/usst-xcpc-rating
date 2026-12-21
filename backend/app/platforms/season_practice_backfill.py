@@ -10,6 +10,7 @@ from app.models import ExternalContest, utcnow
 from app.platforms.online_contests_service import (
     StandingsUnavailable, sync_online_contest_list, sync_online_contest_standings,
 )
+from app.platforms.sync_service import sync_all_bound_users
 from app.practice_rating_service import (
     current_season, get_practice_config, practice_metadata, recalculate_season_practice_ratings, season_time,
 )
@@ -142,6 +143,20 @@ class SeasonPracticeBackfillManager:
             if i < len(queue) and self._stop_event.wait(delay):
                 return "服务正在关闭，重拉已停止"
 
+        if self._stop_event.is_set():
+            return "服务正在关闭，重拉已停止"
+        self._update(
+            current_platform=None,
+            current_contest_title="全队四平台单题过题与题单",
+            message="正在刷新全队四平台单题过题与题单进度...",
+        )
+        with SessionLocal() as db:
+            self._check_season(db, job)
+            try:
+                sync_all_bound_users(db, include_history=True, only_active=False)
+            except Exception:
+                db.rollback()
+                logger.exception("Season backfill four-platform account sync failed")
         if self._stop_event.is_set():
             return "服务正在关闭，重拉已停止"
         with SessionLocal() as db:
