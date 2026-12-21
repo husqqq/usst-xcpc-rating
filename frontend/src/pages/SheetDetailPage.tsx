@@ -169,15 +169,7 @@ export function SheetDetailPage() {
                     <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       {user &&
                         (p.solved ? (
-                          <span
-                            title={
-                              p.first_ac_at
-                                ? new Date(p.first_ac_at).toLocaleString('zh-CN', {
-                                    timeZone: 'Asia/Shanghai',
-                                  }) + ' 北京时间'
-                                : '已通过'
-                            }
-                          >
+                          <span title="已通过">
                             <CircleCheck size={19} className="text-emerald-600" />
                           </span>
                         ) : (

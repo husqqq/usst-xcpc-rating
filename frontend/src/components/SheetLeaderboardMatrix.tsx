@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react'
-import { Check, Flame } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import type { Item } from '../types'
 import { rankSolvers } from '../utils/sheetLeaderboard'
 import { bar, field, points, SheetSearch } from './SheetControls'
-import { acTime, SolverButton, SolverMember } from './SheetSolversModal'
+import { SolverButton, SolverMember } from './SheetSolversModal'
 
 const sticky = 'px-2 py-3 md:sticky md:z-10 '
 const rankCol = sticky + 'left-0 w-16 '
@@ -71,10 +71,6 @@ export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (
         <span>
           显示 {visible.length} / {rows.length} 人 · {scoped.length} 题
         </span>
-        <span className="inline-flex items-center gap-1">
-          <Flame size={14} className="text-emerald-600" />
-          一血 · 日期按北京时间显示
-        </span>
       </div>
       {visible.length === 0 ? (
         <p className="border-t border-black/[0.06] py-14 text-center text-sm text-[#6E6E73]">
@@ -85,7 +81,7 @@ export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (
           <table
             aria-label="题单榜单"
             className="min-w-full table-fixed border-separate border-spacing-0 text-center text-sm tabular-nums"
-            style={{ width: 352 + scoped.length * 100 }}
+            style={{ width: 352 + scoped.length * 76 }}
           >
             <thead className="text-xs text-[#6E6E73]">
               <tr className="bg-[#F5F5F7]">
@@ -134,31 +130,22 @@ export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (
                           style={{ width: row.completionPct + '%' }}
                         />
                       </div>
-                      <div className="flex items-center justify-center gap-1 text-[11px] text-[#6E6E73]">
-                        {points(row.earnedPoints)} 分 <Flame size={12} className="text-emerald-600" />
-                        {row.firstBloodCount}
+                      <div className="text-[11px] text-[#6E6E73]">
+                        {points(row.earnedPoints)} 分
                       </div>
                     </td>
                     {scoped.map((p) => {
                       const ac = row.acByItemId[p.id]
-                      const time = ac && acTime(ac.first_ac_at)
-                      const Icon = ac?.isFirstBlood ? Flame : Check
                       return (
                         <td key={p.id} className="border-t border-black/[0.06] text-[#D2D2D7]">
                           {ac ? (
-                            <time
-                              dateTime={ac.first_ac_at}
-                              title={(ac.isFirstBlood ? '一血 · ' : '') + time + ' 北京时间'}
-                              className={
-                                'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium ' +
-                                (ac.isFirstBlood
-                                  ? 'bg-emerald-500 text-white shadow-xs'
-                                  : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80')
-                              }
+                            <span
+                              title="已通过"
+                              aria-label="已通过"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200/80"
                             >
-                              <Icon size={13} />
-                              {time.slice(5, 10)}
-                            </time>
+                              <Check size={15} strokeWidth={2.5} />
+                            </span>
                           ) : (
                             '-'
                           )}

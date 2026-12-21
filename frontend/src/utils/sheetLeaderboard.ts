@@ -7,19 +7,17 @@ type Row = Omit<SheetSolver, 'first_ac_at'> & {
   totalCount: number
   completionPct: number
   earnedPoints: number
-  firstBloodCount: number
-  latestAcAt: number
-  acByItemId: Record<number, { first_ac_at: string; isFirstBlood: boolean }>
+  acByItemId: Record<number, true>
 }
 
 function compareScore(a: Row, b: Row) {
-  return b.solvedCount - a.solvedCount || b.earnedPoints - a.earnedPoints || a.latestAcAt - b.latestAcAt
+  return b.solvedCount - a.solvedCount || b.earnedPoints - a.earnedPoints
 }
 
 export function rankSolvers(items: Item[]) {
   const members = new Map<string, Row>()
   for (const item of items) {
-    item.solvers?.forEach(({ first_ac_at, ...member }, index) => {
+    item.solvers?.forEach(({ first_ac_at: _ac, ...member }) => {
       let row = members.get(member.student_id)
       if (!row) {
         row = {
@@ -29,17 +27,13 @@ export function rankSolvers(items: Item[]) {
           totalCount: items.length,
           completionPct: 0,
           earnedPoints: 0,
-          firstBloodCount: 0,
-          latestAcAt: 0,
           acByItemId: {},
         }
         members.set(member.student_id, row)
       }
       row.solvedCount++
       row.earnedPoints += item.effective_points
-      row.latestAcAt = Math.max(row.latestAcAt, Date.parse(first_ac_at))
-      if (index === 0) row.firstBloodCount++
-      row.acByItemId[item.id] = { first_ac_at, isFirstBlood: index === 0 }
+      row.acByItemId[item.id] = true
     })
   }
   const rows = [...members.values()]
