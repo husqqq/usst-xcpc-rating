@@ -7,12 +7,21 @@ import './apple.css';
   const enhanceNavbar = () => {
     const secondary = document.querySelector<HTMLOListElement>('.nav__list--secondary');
     if (secondary) {
+      // Remove top-navbar Language switcher (still accessible from footer)
+      secondary.querySelectorAll<HTMLLIElement>(':scope > .nav__list-item').forEach((li) => {
+        if (li.querySelector('.icon-global')) {
+          li.classList.add('usstoj-hide-lang');
+          li.style.display = 'none';
+        }
+      });
+
       const domainImgs = secondary.querySelectorAll<HTMLImageElement>('img.user-profile-avatar');
       domainImgs.forEach((img) => {
         if (!img.getAttribute('src') || img.src.includes('gravatar.com/avatar/d41d8cd98f00b204e9800998ecf8427e')) {
           img.src = '/usstoj-icon.png';
         }
       });
+
       // Guest view (no domain switcher avatar): show crisp USST globe mark on top-right
       if (domainImgs.length === 0 && !secondary.querySelector('.usstoj-nav-badge')) {
         const li = document.createElement('li');
@@ -33,6 +42,37 @@ import './apple.css';
         li.appendChild(a);
         secondary.appendChild(li);
       }
+    }
+
+    // Ensure empty "More" overflow trigger stays hidden if it has no child menu items
+    const syncMoreVisibility = () => {
+      const moreTrigger = document.querySelector<HTMLLIElement>('.nav__list--main > .nav_more');
+      const moreMenu = document.querySelector<HTMLOListElement>('#menu-nav-more');
+      if (moreTrigger && moreMenu && moreMenu.children.length === 0) {
+        moreTrigger.style.display = 'none';
+      }
+    };
+    syncMoreVisibility();
+    window.setTimeout(syncMoreVisibility, 150);
+    window.setTimeout(syncMoreVisibility, 800);
+  };
+
+  const enhanceAuthPages = () => {
+    const page = document.documentElement.dataset.page || '';
+    if (!['user_login', 'user_register', 'user_lostpass', 'user_lostpass_with_code'].includes(page)) return;
+    const box = document.querySelector<HTMLDivElement>('.immersive--content');
+    if (!box) return;
+
+    // Strip inline white color on checkbox labels designed for Hydro's old dark background
+    box.querySelectorAll<HTMLElement>('[style*="color:#fff"], [style*="color: #fff"]').forEach((el) => {
+      el.style.removeProperty('color');
+    });
+
+    if (!box.querySelector('.ap-auth-brand')) {
+      const brand = document.createElement('div');
+      brand.className = 'ap-auth-brand';
+      brand.innerHTML = `<img src="/usstoj-icon.png" alt="USSTOJ" />`;
+      box.insertBefore(brand, box.firstChild);
     }
   };
 
@@ -106,10 +146,10 @@ import './apple.css';
         </a>
       </div>
     `;
-    mainRow.parentElement?.insertBefore(
-      Object.assign(document.createElement('div'), { className: 'row' }),
-      mainRow,
-    )?.appendChild(heroWrap);
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.appendChild(heroWrap);
+    mainRow.parentElement?.insertBefore(row, mainRow);
 
     // Hide empty discussion-node sidebar box to keep homepage ultra-clean
     document.querySelectorAll<HTMLDivElement>('.section.side').forEach((sec) => {
@@ -122,6 +162,7 @@ import './apple.css';
 
   const applyAll = () => {
     enhanceNavbar();
+    enhanceAuthPages();
     enhanceHomepage();
   };
 

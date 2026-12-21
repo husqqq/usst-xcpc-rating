@@ -10,15 +10,15 @@ html.theme--light {
   --ap-surface: #FFFFFF;
   --ap-surface-2: #FBFBFD;
   --ap-surface-3: #F2F2F7;
-  --ap-nav-bg: rgba(255, 255, 255, 0.78);
-  --ap-dropdown-bg: rgba(255, 255, 255, 0.92);
+  --ap-nav-bg: rgba(255, 255, 255, 0.80);
+  --ap-dropdown-bg: rgba(255, 255, 255, 0.96);
   --ap-text: #1D1D1F;
   --ap-text-2: #424245;
   --ap-text-3: #6E6E73;
   --ap-text-muted: #86868B;
   --ap-border: rgba(0, 0, 0, 0.06);
-  --ap-border-strong: rgba(0, 0, 0, 0.11);
-  --ap-hover: rgba(0, 0, 0, 0.045);
+  --ap-border-strong: rgba(0, 0, 0, 0.12);
+  --ap-hover: rgba(0, 0, 0, 0.05);
   --ap-active-pill-bg: #1D1D1F;
   --ap-active-pill-text: #FFFFFF;
   --ap-blue: #0071E3;
@@ -41,8 +41,8 @@ html.theme--dark {
   --ap-surface: #1C1C1E;
   --ap-surface-2: #242426;
   --ap-surface-3: #2C2C2E;
-  --ap-nav-bg: rgba(28, 28, 30, 0.78);
-  --ap-dropdown-bg: rgba(36, 36, 38, 0.94);
+  --ap-nav-bg: rgba(28, 28, 30, 0.80);
+  --ap-dropdown-bg: rgba(36, 36, 38, 0.96);
   --ap-text: #F5F5F7;
   --ap-text-2: #D1D1D6;
   --ap-text-3: #98989D;
@@ -98,9 +98,14 @@ a:hover {
   max-width: 1280px !important;
 }
 
-/* ---------- 2. Apple Frosted Glass Navigation Bar (1:1 Rating Sibling) ---------- */
+/* ---------- 2. Apple Frosted Glass Navigation Bar ---------- */
 
 .nav--shadow {
+  display: none !important;
+}
+
+/* Hide Language selector from top navbar (still available in footer) */
+.nav__list--secondary .usstoj-hide-lang {
   display: none !important;
 }
 
@@ -140,13 +145,16 @@ a:hover {
     float: none !important;
     height: 68px !important;
     margin: 0 !important;
+    padding: 0 !important;
+    list-style: none !important;
   }
 
+  /* IMPORTANT: do NOT force display:flex !important on .nav__list-item so Hydro's
+     jQuery .hide() on .nav_more (and overflow items) works properly! */
   .nav__list-item {
     float: none !important;
-    display: flex !important;
-    align-items: center !important;
     height: auto !important;
+    list-style: none !important;
   }
 
   .main {
@@ -181,7 +189,7 @@ a:hover {
   padding: 0 !important;
   display: block !important;
   object-fit: contain !important;
-  transition: opacity 0.2s ease, transform 0.2s ease !important;
+  transition: opacity 0.2s ease !important;
 }
 
 .nav__logo:hover {
@@ -202,8 +210,10 @@ a:hover {
   letter-spacing: -0.01em !important;
   display: inline-flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 6px !important;
-  transition: background-color 0.18s ease, color 0.18s ease, transform 0.15s ease !important;
+  white-space: nowrap !important;
+  transition: background-color 0.18s ease, color 0.18s ease !important;
 }
 
 .nav__item:hover {
@@ -233,7 +243,9 @@ a:hover {
   font-weight: 500 !important;
   display: inline-flex !important;
   align-items: center !important;
-  box-shadow: 0 2px 8px rgba(0, 113, 227, 0.28) !important;
+  justify-content: center !important;
+  white-space: nowrap !important;
+  box-shadow: 0 2px 8px rgba(0, 113, 227, 0.25) !important;
   transition: background-color 0.18s ease, transform 0.15s ease !important;
 }
 
@@ -241,10 +253,6 @@ a:hover {
   background-color: var(--ap-blue-hover) !important;
   color: #FFFFFF !important;
   transform: translateY(-0.5px);
-}
-
-.nav__list--secondary .nav__item {
-  background-color: transparent;
 }
 
 .nav__list--secondary img.user-profile-avatar {
@@ -277,10 +285,23 @@ a:hover {
   background-color: var(--ap-text) !important;
 }
 
-/* Dropdown Menus */
-.dropdown-target.menu,
-.nav__dropdown .menu,
-.nav__dropdown {
+/* Floating Popover Dropdowns ONLY (never style navbar trigger <li>!) */
+.drop {
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+  padding: 0 !important;
+}
+
+.drop-content {
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+  padding: 6px 0 0 0 !important;
+}
+
+.drop-content > .dropdown-target.menu,
+.drop.nav__dropdown .drop-content > .menu {
   background: var(--ap-dropdown-bg) !important;
   backdrop-filter: saturate(180%) blur(24px) !important;
   -webkit-backdrop-filter: saturate(180%) blur(24px) !important;
@@ -288,23 +309,35 @@ a:hover {
   border-radius: 16px !important;
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.14) !important;
   padding: 6px !important;
-  min-width: 170px !important;
+  min-width: 168px !important;
+  overflow: hidden !important;
 }
 
-.dropdown-target .menu__item {
+.drop-content > .dropdown-target.menu:empty {
+  display: none !important;
+}
+
+.drop-content .menu__item {
   margin: 2px 0 !important;
+  list-style: none !important;
 }
 
-.dropdown-target .menu__link {
+.drop-content .menu__link {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
   border-radius: 10px !important;
-  padding: 8px 12px !important;
+  padding: 9px 14px !important;
+  line-height: 1.3 !important;
+  height: auto !important;
   color: var(--ap-text) !important;
   font-size: 14px !important;
   font-weight: 500 !important;
+  border: none !important;
   transition: background-color 0.15s ease, color 0.15s ease !important;
 }
 
-.dropdown-target .menu__link:hover {
+.drop-content .menu__link:hover {
   background-color: var(--ap-blue-soft) !important;
   color: var(--ap-blue) !important;
 }
@@ -418,6 +451,7 @@ a:hover {
 .ap-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   height: 44px;
   padding: 0 22px;
@@ -513,8 +547,6 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
-  font-weight: 700;
   flex-shrink: 0;
 }
 
@@ -666,7 +698,6 @@ a:hover {
   font-weight: 600 !important;
 }
 
-/* Highlight primary Submit action on Problem Detail page */
 .section--problem-sidebar .menu__link[href*="/submit"],
 .section--problem-sidebar .menu__link.highlight {
   background-color: var(--ap-blue) !important;
@@ -681,7 +712,7 @@ a:hover {
   background-color: var(--ap-blue-hover) !important;
 }
 
-/* ---------- 6. Spotlight Search Bar & Inputs ---------- */
+/* ---------- 6. Spotlight Search Bar, Inputs & Checkboxes ---------- */
 
 .search {
   padding: 14px 18px !important;
@@ -697,8 +728,9 @@ a:hover {
   background: var(--ap-surface) !important;
   border: 1px solid var(--ap-border-strong) !important;
   border-radius: 9999px !important;
-  padding: 9px 18px !important;
+  padding: 0 18px !important;
   height: 42px !important;
+  line-height: 40px !important;
   color: var(--ap-text) !important;
   font-size: 14.5px !important;
 }
@@ -726,6 +758,7 @@ select,
   border: 1px solid var(--ap-border-strong) !important;
   background-color: var(--ap-surface) !important;
   color: var(--ap-text) !important;
+  box-sizing: border-box !important;
   transition: border-color 0.18s ease, box-shadow 0.18s ease !important;
 }
 
@@ -740,37 +773,121 @@ select:focus {
   outline: none !important;
 }
 
-/* Clean up old Material Design bottom-line textboxes */
+/* Clean Material textboxes */
 label.material.textbox {
   border: none !important;
   background: transparent !important;
+  color: var(--ap-text-2) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  display: block !important;
+  margin-bottom: 14px !important;
+}
+
+label.material.textbox.focus,
+label.material.textbox:focus-within {
+  color: var(--ap-blue) !important;
 }
 
 label.material.textbox input {
-  padding: 10px 14px !important;
-  margin-top: 6px !important;
+  width: 100% !important;
   height: 44px !important;
+  line-height: 42px !important;
+  padding: 0 14px !important;
+  margin-top: 7px !important;
+  font-size: 15px !important;
 }
 
-/* ---------- 7. Apple Buttons ---------- */
+label.checkbox,
+label.material.checkbox {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  color: var(--ap-text-2) !important;
+  font-size: 14px !important;
+  cursor: pointer !important;
+  margin-bottom: 16px !important;
+}
+
+input[type="checkbox"].checkbox {
+  accent-color: var(--ap-blue) !important;
+  width: 16px !important;
+  height: 16px !important;
+  margin: 0 !important;
+  cursor: pointer !important;
+}
+
+/* ---------- 7. Apple Buttons (Pixel-Perfect Vertical & Horizontal Centering) ---------- */
 
 .button,
 button.button,
-input[type="submit"].button,
 a.button {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  box-sizing: border-box !important;
+  height: 44px !important;
+  line-height: 1 !important;
+  padding: 0 24px !important;
   border-radius: 9999px !important;
   font-weight: 600 !important;
-  font-size: 14.5px !important;
-  padding: 9px 20px !important;
+  font-size: 15px !important;
+  text-align: center !important;
+  text-decoration: none !important;
   border: 1px solid var(--ap-border-strong) !important;
   background-color: var(--ap-surface) !important;
   color: var(--ap-text) !important;
   box-shadow: none !important;
+  cursor: pointer !important;
   transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.15s ease, box-shadow 0.16s ease !important;
 }
 
+input[type="submit"].button,
+input[type="button"].button {
+  display: inline-block !important;
+  box-sizing: border-box !important;
+  height: 44px !important;
+  line-height: 42px !important;
+  padding: 0 24px !important;
+  border-radius: 9999px !important;
+  font-weight: 600 !important;
+  font-size: 15px !important;
+  text-align: center !important;
+  border: 1px solid var(--ap-border-strong) !important;
+  background-color: var(--ap-surface) !important;
+  color: var(--ap-text) !important;
+  box-shadow: none !important;
+  cursor: pointer !important;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.15s ease, box-shadow 0.16s ease !important;
+}
+
+.button.expanded,
+input[type="submit"].button.expanded,
+a.button.expanded {
+  width: 100% !important;
+  display: flex !important;
+}
+
+input[type="submit"].button.expanded {
+  display: block !important;
+}
+
+.button.compact,
+.button.small,
+a.button.compact,
+a.button.small,
+input[type="submit"].button.compact,
+input[type="submit"].button.small {
+  height: 34px !important;
+  line-height: 32px !important;
+  padding: 0 15px !important;
+  font-size: 13.5px !important;
+}
+
 .button:hover,
-a.button:hover {
+a.button:hover,
+input[type="submit"].button:hover {
   background-color: var(--ap-surface-3) !important;
 }
 
@@ -780,7 +897,7 @@ a.button.primary {
   background-color: var(--ap-blue) !important;
   border-color: var(--ap-blue) !important;
   color: #FFFFFF !important;
-  box-shadow: 0 2px 10px rgba(0, 113, 227, 0.25) !important;
+  box-shadow: 0 3px 12px rgba(0, 113, 227, 0.26) !important;
 }
 
 .button.primary:hover,
@@ -788,10 +905,194 @@ input[type="submit"].button.primary:hover,
 a.button.primary:hover {
   background-color: var(--ap-blue-hover) !important;
   border-color: var(--ap-blue-hover) !important;
+  color: #FFFFFF !important;
   transform: translateY(-0.5px);
 }
 
-/* ---------- 8. Crisp Apple Data Tables (Problemset / Contest / Record / Ranking) ---------- */
+/* ---------- 8. Standalone /login, /register, /lostpass Apple Auth Card ---------- */
+
+html.layout--immersive,
+html.layout--immersive body,
+html.layout--immersive .slideout-panel,
+html.layout--immersive .main {
+  background: radial-gradient(circle at 20% 20%, rgba(0, 113, 227, 0.08), transparent 45%),
+              radial-gradient(circle at 80% 80%, rgba(249, 115, 22, 0.06), transparent 45%),
+              var(--ap-bg) !important;
+}
+
+.immersive--content {
+  max-width: 440px !important;
+  width: calc(100% - 32px) !important;
+  margin: 44px auto 32px !important;
+  padding: 40px 36px 36px !important;
+  background-color: var(--ap-surface) !important;
+  border-radius: 28px !important;
+  border: 1px solid var(--ap-border) !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.08) !important;
+  color: var(--ap-text) !important;
+}
+
+.ap-auth-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.ap-auth-brand img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  margin-bottom: 10px;
+}
+
+.immersive--content h1 {
+  color: var(--ap-text) !important;
+  font-size: 28px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.025em !important;
+  text-align: center !important;
+  margin: 0 0 24px 0 !important;
+}
+
+.immersive--content label.inverse,
+.immersive--content label.inverse.material.textbox,
+.immersive--content label.inverse.material.checkbox {
+  color: var(--ap-text-2) !important;
+}
+
+.immersive--content label.inverse.material.textbox.focus,
+.immersive--content label.inverse.material.textbox:focus-within {
+  color: var(--ap-blue) !important;
+}
+
+.immersive--content input[type="text"],
+.immersive--content input[type="password"],
+.immersive--content input[type="email"] {
+  background-color: var(--ap-surface-2) !important;
+  color: var(--ap-text) !important;
+  border: 1px solid var(--ap-border-strong) !important;
+}
+
+.immersive--content .supplementary,
+.immersive--content .supplementary.inverse {
+  margin-top: 16px !important;
+  color: var(--ap-text-3) !important;
+}
+
+.immersive--content .supplementary.inverse a {
+  color: var(--ap-blue) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+}
+
+.immersive--content .supplementary.inverse a:hover {
+  text-decoration: underline !important;
+}
+
+/* ---------- 9. Apple ID-Style Sign-in Dialog (.dialog--signin) ---------- */
+
+.dialog {
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+  background: rgba(0, 0, 0, 0.42) !important;
+}
+
+.dialog__content {
+  border-radius: 28px !important;
+  overflow: hidden !important;
+  box-shadow: var(--ap-shadow-modal) !important;
+  border: 1px solid var(--ap-border) !important;
+}
+
+.dialog--signin__bg {
+  background: linear-gradient(145deg, #0071E3 0%, #2997FF 100%) !important;
+  left: 0 !important;
+  right: 0 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  border-radius: 28px !important;
+  box-shadow: none !important;
+}
+
+.dialog--signin__side {
+  color: #FFFFFF !important;
+  padding: 40px 32px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+}
+
+.dialog--signin__side h1 {
+  color: #FFFFFF !important;
+  font-size: 26px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em !important;
+  margin-bottom: 12px !important;
+}
+
+.dialog--signin__side p {
+  color: rgba(255, 255, 255, 0.90) !important;
+  font-size: 14.5px !important;
+  line-height: 1.65 !important;
+  margin-bottom: 24px !important;
+}
+
+.dialog--signin__side .inverse.button {
+  background: rgba(255, 255, 255, 0.18) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.55) !important;
+  color: #FFFFFF !important;
+  min-width: 148px !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+.dialog--signin__side .inverse.button:hover {
+  background: rgba(255, 255, 255, 0.30) !important;
+  color: #FFFFFF !important;
+}
+
+.dialog--signin__main {
+  background: var(--ap-surface) !important;
+  border-radius: 24px !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.14) !important;
+  padding: 32px 32px 28px !important;
+  width: 22rem !important;
+}
+
+.dialog--signin__close-container {
+  text-align: right !important;
+  margin-bottom: 4px !important;
+}
+
+.dialog--signin__close-container a {
+  color: var(--ap-text-muted) !important;
+  font-size: 13.5px !important;
+  padding: 4px 10px !important;
+  border-radius: 9999px !important;
+}
+
+.dialog--signin__close-container a:hover {
+  background: var(--ap-hover) !important;
+  color: var(--ap-text) !important;
+}
+
+.dialog--signin__title {
+  color: var(--ap-text) !important;
+  font-size: 26px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em !important;
+  text-align: center !important;
+  margin: 4px 0 6px !important;
+}
+
+.dialog--signin__note {
+  color: var(--ap-text-3) !important;
+  font-size: 14px !important;
+  text-align: center !important;
+  margin-bottom: 22px !important;
+}
+
+/* ---------- 10. Crisp Apple Data Tables ---------- */
 
 .data-table {
   width: 100% !important;
@@ -843,7 +1144,7 @@ a.button.primary:hover {
   color: var(--ap-blue) !important;
 }
 
-/* Problem Tags & Chip Lists */
+/* Tags & Chips */
 .problem__tag-link,
 .chip-list__item a,
 .badge {
@@ -887,7 +1188,7 @@ a.button.primary:hover {
   border-radius: 6px !important;
 }
 
-/* ---------- 9. Apple Circular/Pill Pagination ---------- */
+/* ---------- 11. Apple Pill Pagination ---------- */
 
 .pager {
   padding: 14px 20px !important;
@@ -927,65 +1228,7 @@ a.button.primary:hover {
   font-weight: 600 !important;
 }
 
-/* ---------- 10. Apple ID-Style Sign-in Dialog ---------- */
-
-.dialog {
-  backdrop-filter: blur(10px) !important;
-  -webkit-backdrop-filter: blur(10px) !important;
-  background: rgba(0, 0, 0, 0.38) !important;
-}
-
-.dialog__content {
-  border-radius: 28px !important;
-  overflow: hidden !important;
-  box-shadow: var(--ap-shadow-modal) !important;
-  border: 1px solid var(--ap-border) !important;
-}
-
-.dialog--signin__bg {
-  background: linear-gradient(145deg, #0071E3 0%, #2997FF 100%) !important;
-  left: 0 !important;
-  right: 0 !important;
-  top: 0 !important;
-  bottom: 0 !important;
-  border-radius: 28px !important;
-  box-shadow: none !important;
-}
-
-.dialog--signin__side {
-  color: #FFFFFF !important;
-}
-
-.dialog--signin__side h1 {
-  font-weight: 700 !important;
-  letter-spacing: -0.02em !important;
-}
-
-.dialog--signin__side .inverse.button {
-  background: rgba(255, 255, 255, 0.20) !important;
-  border: 1px solid rgba(255, 255, 255, 0.45) !important;
-  color: #FFFFFF !important;
-  backdrop-filter: blur(8px) !important;
-}
-
-.dialog--signin__side .inverse.button:hover {
-  background: rgba(255, 255, 255, 0.30) !important;
-}
-
-.dialog--signin__main {
-  background: var(--ap-surface) !important;
-  border-radius: 24px !important;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.14) !important;
-  padding: 32px !important;
-}
-
-.dialog--signin__title {
-  color: var(--ap-text) !important;
-  font-weight: 700 !important;
-  letter-spacing: -0.02em !important;
-}
-
-/* ---------- 11. Apple.com Ultra-Clean Light/Dark Footer ---------- */
+/* ---------- 12. Apple.com Ultra-Clean Footer ---------- */
 
 .footer {
   background-color: var(--ap-bg) !important;
@@ -1023,7 +1266,6 @@ a.button.primary:hover {
   margin-top: 18px !important;
 }
 
-/* Hitokoto editorial quote card polish */
 [name="hitokoto"] {
   font-size: 14.5px !important;
   line-height: 1.75 !important;
