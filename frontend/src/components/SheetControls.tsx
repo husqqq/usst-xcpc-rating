@@ -62,11 +62,22 @@ export function Tags({ sheet }: { sheet: Sheet }) {
 }
 export function Progress({ sheet: s }: { sheet: Sheet }) {
   const pct = s.total_count ? Math.round((100 * s.solved_count) / s.total_count) : 0
+  const totalPts = s.total_points ?? 0
+  const earnedPts = s.earned_points ?? 0
   return (
     <div className="space-y-2 border-t border-black/[0.06] pt-4 text-sm font-medium tabular-nums">
-      <div className="flex justify-between">
-        已通过 {s.solved_count} / {s.total_count}
-        <span className="text-[#0071E3]">{pct}%</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>
+          已通过 {s.solved_count} / {s.total_count}
+        </span>
+        <span className="flex items-center gap-2">
+          {totalPts > 0 && (
+            <span className="text-emerald-700">
+              {formatDeciNumber(earnedPts)}分 / {formatDeciNumber(totalPts)}分
+            </span>
+          )}
+          <span className="text-[#0071E3]">{pct}%</span>
+        </span>
       </div>
       <div className="h-2 rounded-full bg-black/5">
         <div className="h-full rounded-full bg-[#0071E3]" style={{ width: pct + '%' }} />

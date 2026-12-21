@@ -101,10 +101,44 @@ def override(problem, value, actor):
     problem.manual_difficulty_at = utcnow()
 
 
-def sheet_summary(sheet, total, solved):
+def sheet_summary(sheet, total, solved, total_points=0.0, earned_points=0.0):
     return dict(id=sheet.id, slug=sheet.slug, title=sheet.title, summary=sheet.summary, tags=sheet.tags_json,
                 sort_order=sheet.sort_order, is_published=sheet.is_published, total_count=total,
-                solved_count=solved, created_at=sheet.created_at, updated_at=sheet.updated_at)
+                solved_count=solved, total_points=total_points, earned_points=earned_points,
+                created_at=sheet.created_at, updated_at=sheet.updated_at)
+
+
+def list_sheet_summaries(db, user, include_unpublished=False):
+    config = get_practice_config(db)
+    s, i, u = ProblemSheet, ProblemSheetItem, UserProblemSolve
+    stmt = select(s).order_by(s.sort_order, s.id)
+    if not (include_unpublished and user and user.role == "admin"):
+        stmt = stmt.where(s.is_published)
+    sheets = list(db.scalars(stmt))
+    if not sheets:
+        return []
+    sheet_ids = [sheet.id for sheet in sheets]
+    rows = db.execute(
+        select(i.sheet_id, Problem, u.user_id)
+        .join(Problem, Problem.id == i.problem_id)
+        .outerjoin(u, solve_match() & (u.user_id == (user.id if user else -1)))
+        .where(i.sheet_id.in_(sheet_ids))
+    ).all()
+    pub_by_id = {sheet.id: bool(sheet.is_published) for sheet in sheets}
+    stats: dict[int, list[int]] = {sid: [0, 0, 0, 0] for sid in sheet_ids}
+    for sid, prob, solved_uid in rows:
+        deci = problem_points(prob, config, in_published_sheet=pub_by_id[sid])[0]
+        acc = stats[sid]
+        acc[0] += 1
+        acc[2] += deci
+        if solved_uid is not None:
+            acc[1] += 1
+            acc[3] += deci
+    return [
+        sheet_summary(sheet, acc[0], acc[1], acc[2] / 10, acc[3] / 10)
+        for sheet in sheets
+        for acc in (stats[sheet.id],)
+    ]
 
 
 def solve_match():
@@ -263,5 +297,8 @@ def sheet_detail(db, sheet, user):
         )
         for i, p in rows
     ]
-    return dict(**sheet_summary(sheet, len(items), sum(i["solved"] for i in items)),
+    total_deci = sum(round(it["effective_points"] * 10) for it in items)
+    earned_deci = sum(round(it["effective_points"] * 10) for it in items if it["solved"])
+    return dict(**sheet_summary(sheet, len(items), sum(it["solved"] for it in items),
+                                total_deci / 10, earned_deci / 10),
                 description_md=sheet.description_md, items=items)

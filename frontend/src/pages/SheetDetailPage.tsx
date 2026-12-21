@@ -20,6 +20,7 @@ import {
 } from '../components/SheetControls'
 import { SheetLeaderboardMatrix } from '../components/SheetLeaderboardMatrix'
 import { SheetSolversModal, SolverButton } from '../components/SheetSolversModal'
+import { formatDeciNumber } from '../utils/practiceRating'
 
 export function SheetDetailPage() {
   const { slug = '' } = useParams(),
@@ -103,6 +104,13 @@ export function SheetDetailPage() {
             <BookOpen size={16} />
             {sheet.total_count} 题
           </span>
+          {(sheet.total_points ?? 0) > 0 && (
+            <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1.5 text-emerald-700">
+              {user
+                ? `${formatDeciNumber(sheet.earned_points ?? 0)}分 / ${formatDeciNumber(sheet.total_points ?? 0)}分`
+                : `共 ${formatDeciNumber(sheet.total_points ?? 0)}分`}
+            </span>
+          )}
           <span className="inline-flex items-center gap-2 rounded-full bg-[#F5F5F7] px-3 py-1.5">
             <Users size={16} />
             {participants} 人参与

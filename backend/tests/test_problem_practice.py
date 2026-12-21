@@ -403,6 +403,11 @@ def test_published_sheet_floor_points(client, admin):
     pub = client.patch(f"/api/admin/sheets/{draft['id']}", headers=admin, json=dict(is_published=True)).json()
     by_key = {it["problem_key"]: it["effective_points"] for it in pub["items"]}
     assert by_key == {"1200A": 0.1, "2000D": 0.4, "system:P999": 0.1}
+    assert pub["total_points"] == 0.6 and pub["earned_points"] == 0.0
+    member_list = client.get("/api/sheets", headers=member).json()
+    assert member_list[0]["total_points"] == 0.6 and member_list[0]["earned_points"] == 0.6
+    member_detail = client.get("/api/sheets/floor-test", headers=member).json()
+    assert member_detail["total_points"] == 0.6 and member_detail["earned_points"] == 0.6
     with SessionLocal() as db:
         row = db.scalar(select(SeasonPracticeRating))
         assert row.practice_deci_points == 6

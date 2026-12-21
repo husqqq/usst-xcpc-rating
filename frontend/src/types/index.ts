@@ -851,6 +851,8 @@ export type Sheet = Required<Omit<SheetEdit, 'description_md'>> & {
   id: number
   total_count: number
   solved_count: number
+  total_points?: number
+  earned_points?: number
   created_at: string
   updated_at: string
 }

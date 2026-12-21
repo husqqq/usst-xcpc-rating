@@ -16,6 +16,7 @@ from app.sheets_service import (
     create_sheet_tag,
     delete_sheet_tag,
     ensure_sheet_tags,
+    list_sheet_summaries,
     list_sheet_tags,
     normalize_tags,
     override,
@@ -23,8 +24,6 @@ from app.sheets_service import (
     problem_data,
     rename_sheet_tag,
     sheet_detail,
-    sheet_summary,
-    solve_match,
 )
 
 router = APIRouter(prefix="/api", tags=["sheets"])
@@ -98,14 +97,7 @@ def required(db, model, key):
 
 @router.get("/sheets")
 def list_sheets(db: DB, user: Viewer, include_unpublished: bool = False):
-    s, i, u = ProblemSheet, ProblemSheetItem, UserProblemSolve
-    query = (select(s, func.count(i.id), func.count(u.user_id))
-             .outerjoin(i, i.sheet_id == s.id).outerjoin(Problem, Problem.id == i.problem_id)
-             .outerjoin(u, solve_match() & (u.user_id == (user.id if user else -1)))
-             .group_by(s.id).order_by(s.sort_order, s.id))
-    if not (include_unpublished and user and user.role == "admin"):
-        query = query.where(s.is_published)
-    return [sheet_summary(*row) for row in db.execute(query)]
+    return list_sheet_summaries(db, user, include_unpublished=include_unpublished)
 
 
 @router.get("/sheets/{slug}")

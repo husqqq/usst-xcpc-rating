@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext'
 import { api } from '../api/client'
 import type { Sheet } from '../types'
 import { bar, btn, filterPill, SheetSearch, Progress, Tags } from '../components/SheetControls'
+import { formatDeciNumber } from '../utils/practiceRating'
 export function SheetsPage() {
   const { user } = useAuth(),
     admin = user?.role === 'admin'
@@ -85,6 +86,13 @@ export function SheetsPage() {
                 <BookOpen size={16} />
                 {s.total_count} 题
               </span>
+              {(s.total_points ?? 0) > 0 && (
+                <span className="rounded-full bg-emerald-50 px-3 py-1.5 font-medium text-emerald-700 tabular-nums">
+                  {user
+                    ? `${formatDeciNumber(s.earned_points ?? 0)}分 / ${formatDeciNumber(s.total_points ?? 0)}分`
+                    : `共 ${formatDeciNumber(s.total_points ?? 0)}分`}
+                </span>
+              )}
               <ArrowUpRight className="ml-auto text-[#86868B] group-hover:text-[#0071E3]" size={18} />
             </div>
             <h2 className="text-2xl font-semibold break-words">{s.title}</h2>
