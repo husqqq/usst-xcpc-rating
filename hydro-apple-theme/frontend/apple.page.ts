@@ -1,4 +1,5 @@
-import './apple.css';
+// Note: apple.css is injected synchronously in <head> via Nginx sub_filter (/usstoj-apple.css)
+// to eliminate any Flash of Unstyled Content (FOUC) while remaining 100% upgrade-safe.
 
 // Upgrade-safe Apple UX & USSTOJ branding enhancement (zero core template overrides).
 (() => {

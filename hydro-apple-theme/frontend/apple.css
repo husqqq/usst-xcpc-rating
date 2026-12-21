@@ -104,8 +104,9 @@ a:hover {
   display: none !important;
 }
 
-/* Hide Language selector from top navbar (still available in footer) */
-.nav__list--secondary .usstoj-hide-lang {
+/* Hide Language selector from top navbar immediately on Frame 0 (still available in footer) */
+.nav__list--secondary .usstoj-hide-lang,
+.nav__list--secondary > .nav__list-item:has(.icon-global) {
   display: none !important;
 }
 
@@ -715,16 +716,21 @@ a:hover {
 /* ---------- 6. Spotlight Search Bar, Inputs & Checkboxes ---------- */
 
 .search {
-  padding: 14px 18px !important;
-  gap: 10px !important;
+  display: flex !important;
   align-items: center !important;
+  gap: 10px !important;
+  padding: 16px 20px !important;
   background: var(--ap-surface-2) !important;
   border-bottom: 1px solid var(--ap-border) !important;
 }
 
+.search > input,
 .search input[type="text"],
 .search input[type="search"],
 .search .search-input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  width: auto !important;
   background: var(--ap-surface) !important;
   border: 1px solid var(--ap-border-strong) !important;
   border-radius: 9999px !important;
@@ -735,14 +741,65 @@ a:hover {
   font-size: 14.5px !important;
 }
 
+.search > div {
+  position: static !important;
+  right: auto !important;
+  top: auto !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  font-size: 13.5px !important;
+  font-weight: 500 !important;
+  color: var(--ap-text-3) !important;
+  padding: 0 6px !important;
+}
+
+.search > div p {
+  margin: 0 !important;
+  line-height: 1.4 !important;
+}
+
 .search .search-sort,
 .search select {
-  background: var(--ap-surface) !important;
+  position: static !important;
+  right: auto !important;
+  top: auto !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 112px !important;
+  background-color: var(--ap-surface) !important;
   border: 1px solid var(--ap-border-strong) !important;
   border-radius: 12px !important;
   height: 42px !important;
-  padding: 0 12px !important;
+  padding: 0 28px 0 14px !important;
   color: var(--ap-text) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+}
+
+.search > button,
+.search button[type="submit"] {
+  position: static !important;
+  flex: 0 0 auto !important;
+  width: 42px !important;
+  height: 42px !important;
+  padding: 0 !important;
+  border-radius: 9999px !important;
+  border: none !important;
+  background: var(--ap-blue) !important;
+  color: #FFFFFF !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 18px !important;
+  box-shadow: 0 2px 8px rgba(0, 113, 227, 0.25) !important;
+  cursor: pointer !important;
+  transition: background-color 0.16s ease, transform 0.15s ease !important;
+}
+
+.search > button:hover,
+.search button[type="submit"]:hover {
+  background: var(--ap-blue-hover) !important;
+  transform: translateY(-0.5px);
 }
 
 input[type="text"],
@@ -1109,7 +1166,10 @@ html.layout--immersive .main {
   text-transform: uppercase;
   border-bottom: 1px solid var(--ap-border) !important;
   border-top: none !important;
+  border-left: none !important;
+  border-right: none !important;
   padding: 13px 16px !important;
+  white-space: nowrap !important;
 }
 
 .data-table tbody tr {
@@ -1124,9 +1184,21 @@ html.layout--immersive .main {
 .data-table tbody td {
   border-bottom: 1px solid var(--ap-border) !important;
   border-top: none !important;
+  border-left: none !important;
+  border-right: none !important;
   padding: 14px 16px !important;
   color: var(--ap-text) !important;
   vertical-align: middle !important;
+}
+
+.data-table .col--difficulty {
+  width: 84px !important;
+  text-align: center !important;
+}
+
+.data-table .col--ac-tried {
+  width: 110px !important;
+  text-align: center !important;
 }
 
 .data-table tbody tr:last-child td {
