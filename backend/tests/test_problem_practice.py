@@ -364,3 +364,61 @@ def test_atcoder_older_feed_keeps_direct_score():
     merged = sync_service.merge_atcoder_stats({"solved_items": [direct]}, {"solved_items": [older]})
     assert merged["solved_items"] == [dict(direct, first_ac_at=100)]
     assert merged["solved_problems"] == {"abc290_e": [100, None]}
+
+
+def test_published_sheet_floor_points(client, admin):
+    from app.practice_rating_service import recalculate_season_practice_ratings
+    member = login(client, "2026010001", "test123")
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.student_id == "2026010001"))
+        p_low = Problem(platform="codeforces", problem_key="1200A", title="Easy", official_difficulty=1400)
+        p_high = Problem(platform="codeforces", problem_key="2000D", title="Hard", official_difficulty=2000)
+        p_unrated = Problem(platform="hydro", problem_key="system:P999", title="Unrated")
+        db.add_all([p_low, p_high, p_unrated])
+        db.flush()
+        for p in (p_low, p_high, p_unrated):
+            db.add(UserProblemSolve(user_id=uid, platform=p.platform, problem_key=p.problem_key,
+                                    first_ac_at=START + timedelta(hours=2)))
+        recalculate_season_practice_ratings(db)
+        db.commit()
+        # Before adding to any published sheet: only p_high (2000 -> 0.4) scores.
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 4
+
+    # Add to an UNPUBLISHED draft sheet: still no floor points.
+    draft = client.post("/api/admin/sheets", headers=admin,
+                        json=dict(title="Floor", slug="floor-test", is_published=False)).json()
+    assert client.put(
+        f"/api/admin/sheets/{draft['id']}/items",
+        headers=admin,
+        json=dict(items=[
+            dict(platform="codeforces", problem_key="1200A"),
+            dict(platform="codeforces", problem_key="2000D"),
+            dict(platform="hydro", problem_key="system:P999"),
+        ], recalculate=True),
+    ).is_success
+    with SessionLocal() as db:
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 4
+
+    # Publish the sheet: p_low (+0.1) + p_unrated (+0.1) + p_high (+0.4) = 0.6 (deci=6).
+    pub = client.patch(f"/api/admin/sheets/{draft['id']}", headers=admin, json=dict(is_published=True)).json()
+    by_key = {it["problem_key"]: it["effective_points"] for it in pub["items"]}
+    assert by_key == {"1200A": 0.1, "2000D": 0.4, "system:P999": 0.1}
+    with SessionLocal() as db:
+        row = db.scalar(select(SeasonPracticeRating))
+        assert row.practice_deci_points == 6
+        assert row.problems_scored_count == 3
+
+    # Setting sheet_min_points=0 disables the floor cleanly.
+    cfg = client.get("/api/admin/practice-rating/config", headers=admin).json()
+    cfg["sheet_min_points"] = 0
+    assert client.put("/api/admin/practice-rating/config", headers=admin, json=cfg).is_success
+    with SessionLocal() as db:
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 4
+
+    # Re-enable 0.1 and verify deleting the published sheet drops floor points back to 0.4.
+    cfg["sheet_min_points"] = 0.1
+    assert client.put("/api/admin/practice-rating/config", headers=admin, json=cfg).is_success
+    assert client.delete(f"/api/admin/sheets/{draft['id']}", headers=admin).is_success
+    with SessionLocal() as db:
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 4
+    assert client.get("/api/sheets", headers=member).json() == []

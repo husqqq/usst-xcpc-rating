@@ -117,6 +117,7 @@ def detail(slug: str, db: DB, user: Viewer):
 
 
 def save(db, sheet, payload, actor):
+    was_published = bool(sheet.is_published) if sheet.id is not None else False
     for name, value in payload.model_dump(exclude_none=True).items():
         if name == "tags":
             cleaned = normalize_tags(value)
@@ -126,6 +127,9 @@ def save(db, sheet, payload, actor):
             setattr(sheet, name, value)
     db.add(sheet)
     try:
+        db.flush()
+        if sheet.id is not None and bool(sheet.is_published) != was_published:
+            recalculate_season_practice_ratings(db)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -180,7 +184,11 @@ def update(sheet_id: int, payload: SheetPatch, db: DB, actor: Admin):
 
 @router.delete("/admin/sheets/{sheet_id}")
 def remove(sheet_id: int, db: DB, actor: Admin):
-    db.delete(required(db, ProblemSheet, sheet_id))
+    sheet = required(db, ProblemSheet, sheet_id)
+    was_published = bool(sheet.is_published)
+    db.delete(sheet)
+    if was_published:
+        recalculate_season_practice_ratings(db)
     db.commit()
     return {"ok": True}
 

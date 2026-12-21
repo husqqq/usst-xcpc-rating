@@ -9,7 +9,10 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Problem, UserProblemSolve, ExternalContest, ExternalContestResult, Season, SeasonPracticeRating, SystemSetting, utcnow
+from app.models import (
+    Problem, ProblemSheet, ProblemSheetItem, UserProblemSolve,
+    ExternalContest, ExternalContestResult, Season, SeasonPracticeRating, SystemSetting, utcnow,
+)
 from app.schemas import PracticeRatingConfig, PracticeTierStep
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -183,7 +186,7 @@ def contest_problem_key(contest, problem):
     return normalize_problem_key(contest.platform, key or "")
 
 
-def problem_points(problem, config):
+def problem_points(problem, config, *, in_published_sheet: bool = False):
     atcoder = problem.platform == "atcoder"
     if atcoder and any(s.lower().startswith("ahc") for s in (problem.problem_key, problem.contest_external_id or "")):
         return 0, None
@@ -194,11 +197,17 @@ def problem_points(problem, config):
             value, steps = problem.official_score, config.atcoder_score_steps
         else:
             value = problem.official_difficulty
+    deci, label = 0, None
     if value is not None:
         for step in steps:
             if step.min_value <= value and (step.max_value is None or value < step.max_value):
-                return round(step.points * 10), f"{value} → +{step.points:g}"
-    return 0, None
+                deci, label = round(step.points * 10), f"{value} → +{step.points:g}"
+                break
+    floor_deci = round(config.sheet_min_points * 10) if (in_published_sheet and config.sheet_min_points > 0) else 0
+    if deci < floor_deci:
+        prefix = f"{value} (题单保底)" if value is not None else "题单保底"
+        return floor_deci, f"{prefix} → +{config.sheet_min_points:g}"
+    return deci, label
 
 
 def _ledger(events, config, now):
@@ -280,6 +289,14 @@ def recalculate_season_practice_ratings(db: Session) -> int:
     if config.enabled and config.problem_practice_enabled:
         excluded = {(c.platform, contest_problem_key(c, p))
                     for c, _ in eligible.values() for p in c.problems_json}
+        published_sheet_pids = (
+            set(db.scalars(
+                select(ProblemSheetItem.problem_id)
+                .join(ProblemSheet, ProblemSheet.id == ProblemSheetItem.sheet_id)
+                .where(ProblemSheet.is_published.is_(True))
+            ))
+            if config.sheet_min_points > 0 else set()
+        )
         query = select(UserProblemSolve, Problem).join(Problem, (
             (Problem.platform == UserProblemSolve.platform) &
             (Problem.problem_key == UserProblemSolve.problem_key)
@@ -289,7 +306,7 @@ def recalculate_season_practice_ratings(db: Session) -> int:
         for solve, problem in db.execute(query):
             if (solve.platform, normalize_problem_key(solve.platform, solve.problem_key)) in excluded:
                 continue
-            deci, label = problem_points(problem, config)
+            deci, label = problem_points(problem, config, in_published_sheet=(problem.id in published_sheet_pids))
             if not deci:
                 continue
             ac = solve.first_ac_at.astimezone(BEIJING)

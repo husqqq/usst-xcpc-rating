@@ -923,6 +923,7 @@ def difficulty_steps(bounds):
 class PracticeRatingConfig(BaseModel):
     problem_practice_enabled: bool = True
     problem_daily_cap: DeciPoint | None = None
+    sheet_min_points: DeciPoint = 0.1
     rating_difficulty_steps: list[DifficultyRangeStep] = Field(
         default_factory=lambda: difficulty_steps([1600, 1800, 2000, 2400]))
     atcoder_score_steps: list[DifficultyRangeStep] = Field(

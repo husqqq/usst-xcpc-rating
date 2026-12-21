@@ -17,7 +17,7 @@ export function ProblemRulesCard({
       <h3 className="text-lg font-semibold">单题难度训练分规则（0.1 分步长 · 与线上赛严格互斥）</h3>
       <p className="rounded-2xl bg-blue-50 p-4 text-blue-900">
         首次 AC
-        必须在当前赛季内。本赛季启用训练分的线上赛题目不再计单题分。管理员手设难度优先，按统一标尺计分。区间包含下限，不含上限。
+        必须在当前赛季内。本赛季启用训练分的线上赛题目不再计单题分。管理员手设难度优先，按统一标尺计分。已发布题单中的题目若不足最低档，按题单保底分计。区间包含下限，不含上限。
       </p>
       <div className={bar}>
         {change ? (
@@ -29,6 +29,19 @@ export function ProblemRulesCard({
                 onChange={(e) => change({ problem_practice_enabled: e.target.checked })}
               />{' '}
               启用单题训练分
+            </label>
+            <label>
+              题单保底分{' '}
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                className={field + ' w-24'}
+                value={config.sheet_min_points ?? 0.1}
+                onChange={(e) =>
+                  change({ sheet_min_points: Math.max(0, roundDeci(Number(e.target.value) || 0)) })
+                }
+              />
             </label>
             <label>
               单题日上限{' '}
@@ -47,7 +60,11 @@ export function ProblemRulesCard({
           </>
         ) : (
           <p>
-            {config.problem_practice_enabled ? '已启用' : '已停用'} ·{' '}
+            {config.problem_practice_enabled ? '已启用' : '已停用'}
+            {(config.sheet_min_points ?? 0.1) > 0
+              ? ' · 题单保底 +' + formatDeciNumber(config.sheet_min_points ?? 0.1) + ' 分'
+              : ''}
+            {' · '}
             {config.problem_daily_cap == null
               ? '共享全局日上限'
               : '单题日上限 ' + config.problem_daily_cap + ' 分'}

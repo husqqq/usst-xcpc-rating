@@ -924,6 +924,7 @@ export type DifficultyRangeStep = { min_value: number; max_value: number | null;
 export interface ProblemRules {
   problem_practice_enabled: boolean
   problem_daily_cap: number | null
+  sheet_min_points?: number
   rating_difficulty_steps: DifficultyRangeStep[]
   atcoder_score_steps: DifficultyRangeStep[]
 }

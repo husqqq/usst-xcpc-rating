@@ -42,11 +42,11 @@ def parse_reference(raw):
     return None
 
 
-def problem_data(p, config):
+def problem_data(p, config, *, in_published_sheet: bool = False):
     return dict(problem_id=p.id, platform=p.platform, problem_key=p.problem_key, title=p.title, url=p.url,
                 contest_external_id=p.contest_external_id, official_difficulty=p.official_difficulty,
                 official_score=p.official_score, manual_difficulty=p.manual_difficulty,
-                effective_points=problem_points(p, config)[0] / 10)
+                effective_points=problem_points(p, config, in_published_sheet=in_published_sheet)[0] / 10)
 
 
 def preview(db, text):
@@ -91,7 +91,7 @@ def preview(db, text):
             row["manual_difficulty"] = manual
         problem = Problem(**{k: row.get(k) for k in ("platform", "problem_key", "contest_external_id",
                                                     "manual_difficulty", "official_difficulty", "official_score")})
-        row["suggested_points"] = problem_points(problem, config)[0] / 10
+        row["suggested_points"] = problem_points(problem, config, in_published_sheet=True)[0] / 10
     return rows
 
 
@@ -250,7 +250,7 @@ def sheet_detail(db, sheet, user):
                     inactive_solvers_by_pid[pid].append(entry)
     items = [
         dict(
-            **problem_data(p, config),
+            **problem_data(p, config, in_published_sheet=bool(sheet.is_published)),
             id=i.id,
             section_name=i.section_name,
             sort_order=i.sort_order,
