@@ -4,7 +4,7 @@ import { BookOpen, ArrowUpRight } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../api/client'
 import type { Sheet } from '../types'
-import { bar, btn, field, Progress, Tags } from '../components/SheetControls'
+import { bar, btn, filterPill, SheetSearch, Progress, Tags } from '../components/SheetControls'
 export function SheetsPage() {
   const { user } = useAuth(),
     admin = user?.role === 'admin'
@@ -60,18 +60,12 @@ export function SheetsPage() {
         )}
       </div>
       <div className={bar}>
-        <input
-          type="search"
-          className={field + ' w-full sm:w-72'}
-          placeholder="搜索题单或标签"
-          value={q}
-          onChange={(e) => search(e.target.value)}
-        />
+        <SheetSearch placeholder="搜索题单或标签" value={q} change={search} />
         {['', ...new Set(data.flatMap((s) => s.tags))].map((t) => (
           <button
             key={t}
             aria-pressed={t === tag}
-            className={'rounded-full px-4 py-2 text-sm ' + (tag === t ? 'bg-[#1D1D1F] text-white' : 'bg-white')}
+            className={filterPill(tag === t)}
             onClick={() => filter(t)}
           >
             {t || '全部'}
@@ -83,15 +77,18 @@ export function SheetsPage() {
         {visible.map((s) => (
           <Link
             key={s.id}
-            className="apple-card flex flex-col gap-4 p-6 transition hover:-translate-y-1 hover:shadow-lg"
+            className="apple-card group flex min-w-0 flex-col gap-3 p-5 transition hover:-translate-y-0.5 hover:shadow-md sm:p-6"
             to={'/sheets/' + encodeURIComponent(s.slug)}
           >
             <div className={bar + ' text-sm text-[#0071E3]'}>
-              <BookOpen size={20} />
-              {s.total_count} 题<ArrowUpRight className="ml-auto" size={18} />
+              <span className="flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1.5 font-medium tabular-nums">
+                <BookOpen size={16} />
+                {s.total_count} 题
+              </span>
+              <ArrowUpRight className="ml-auto text-[#86868B] group-hover:text-[#0071E3]" size={18} />
             </div>
             <h2 className="text-2xl font-semibold break-words">{s.title}</h2>
-            <p className="grow text-sm text-[#6E6E73]">{s.summary}</p>
+            <p className="grow text-sm leading-6 break-words text-[#6E6E73]">{s.summary}</p>
             <Tags sheet={s} />
             {user && <Progress sheet={s} />}
           </Link>

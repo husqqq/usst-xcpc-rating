@@ -1,21 +1,25 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { CircleCheck, Circle, ArrowLeft } from 'lucide-react'
+import { CircleCheck, Circle, ArrowLeft, ChevronDown, BookOpen, Users } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import type { Detail, Item, ExternalPlatform } from '../types'
 import {
   bar,
-  field,
+  SheetSearch,
+  filterPill,
   link,
   card,
   Progress,
   Tags,
   Badge,
   PlatformSelect,
-  points,
+  PointsBadge,
   Difficulty,
 } from '../components/SheetControls'
+import { SheetLeaderboardMatrix } from '../components/SheetLeaderboardMatrix'
+import { SheetSolversModal, SolverButton } from '../components/SheetSolversModal'
+
 export function SheetDetailPage() {
   const { slug = '' } = useParams(),
     { user } = useAuth()
@@ -23,11 +27,21 @@ export function SheetDetailPage() {
     [error, fail] = useState(''),
     [toast, notify] = useState(''),
     [version, reload] = useState(0)
+  const [ranking, setRanking] = useState(false)
+  const [selected, open] = useState<Item>()
+  const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
+  const participants = useMemo(
+    () => new Set(sheet?.items.flatMap((p) => p.solvers?.map((s) => s.student_id) ?? [])).size,
+    [sheet]
+  )
   const [q, search] = useState(''),
     [status, filter] = useState(''),
     [platform, select] = useState<ExternalPlatform | ''>('')
   useEffect(() => {
     set(undefined)
+    open(undefined)
+    setRanking(false)
+    setCollapsed(new Set())
   }, [slug, user?.student_id, user?.role])
   useEffect(() => {
     let live = true
@@ -79,109 +93,170 @@ export function SheetDetailPage() {
       )}
       <header className={card}>
         <Tags sheet={sheet} />
-        <h1 className="text-3xl font-bold">{sheet.title}</h1>
-        <p className="text-[#6E6E73]">{sheet.summary}</p>
-        {user ? <Progress sheet={sheet} /> : <p>{sheet.total_count} 题</p>}
-        <div className="text-sm leading-7 whitespace-pre-wrap break-words">{sheet.description_md}</div>
+        <h1 className="text-3xl font-bold tracking-tight break-words">{sheet.title}</h1>
+        {sheet.summary && <p className="leading-7 break-words text-[#6E6E73]">{sheet.summary}</p>}
+        <div className={bar + ' text-sm font-medium tabular-nums'}>
+          <span className="inline-flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1.5 text-[#0071E3]">
+            <BookOpen size={16} />
+            {sheet.total_count} 题
+          </span>
+          <span className="inline-flex items-center gap-2 rounded-full bg-[#F5F5F7] px-3 py-1.5">
+            <Users size={16} />
+            {participants} 人参与
+          </span>
+        </div>
+        {sheet.description_md && (
+          <div className="text-sm leading-7 whitespace-pre-wrap break-words">{sheet.description_md}</div>
+        )}
+        {user && <Progress sheet={sheet} />}
       </header>
-      <div className={bar}>
-        <select
-          className={field}
-          value={status}
-          aria-label="通过状态"
-          disabled={!user}
-          onChange={(e) => filter(e.target.value)}
-        >
-          <option value="">全部状态</option>
-          <option value="no">未通过</option>
-          <option value="yes">已通过</option>
-        </select>
-        <PlatformSelect value={platform} change={select} />
-        <input
-          className={field + ' grow'}
-          type="search"
-          placeholder="搜索题号、标题、章节或备注"
-          value={q}
-          onChange={(e) => search(e.target.value)}
-        />
+      <div
+        role="group"
+        aria-label="题单视图"
+        className="inline-flex max-w-full rounded-xl bg-black/[0.06] p-1 text-sm font-medium tabular-nums"
+      >
+        {['题目列表 (' + sheet.total_count + ')', '题单榜单 (' + participants + ' 人)'].map((label, i) => (
+          <button
+            key={i}
+            aria-pressed={ranking === !!i}
+            onClick={() => setRanking(!!i)}
+            className={
+              'rounded-lg px-3 py-2 transition sm:px-5 ' +
+              (ranking === !!i ? 'bg-white shadow-sm' : 'text-[#6E6E73] hover:text-[#0071E3]')
+            }
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      {!sheet.items.some(matches) && '暂无匹配的题目'}
-      {groups.map(({ name, items }, i) => {
-        const rows = items.filter(matches)
-        if (!rows.length) return null
-        const body = (
-          <div className="divide-y divide-black/5">
-            {rows.map((p) => (
-              <div className={bar + ' py-4 text-sm'} key={p.id}>
-                {user &&
-                  (p.solved ? (
-                    <span
-                      title={
-                        p.first_ac_at
-                          ? new Date(p.first_ac_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) +
-                            ' 北京时间'
-                          : '已通过'
+      {selected && <SheetSolversModal item={selected} onClose={() => open(undefined)} />}
+      {ranking ? (
+        <SheetLeaderboardMatrix items={sheet.items} open={open} />
+      ) : (
+        <>
+          <div className={bar}>
+            <SheetSearch placeholder="搜索题号、标题、章节或备注" value={q} change={search} />
+            <PlatformSelect value={platform} change={select} />
+            {user && (
+              <div className="flex gap-1.5">
+                {[
+                  ['', '全部'],
+                  ['no', '未通过'],
+                  ['yes', '已通过'],
+                ].map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={filterPill(status === value)}
+                    aria-pressed={status === value}
+                    onClick={() => filter(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {!sheet.items.some(matches) && (
+            <p className="apple-card py-12 text-center text-sm text-[#6E6E73]">暂无匹配的题目</p>
+          )}
+          {groups.map(({ name, items }, i) => {
+            const rows = items.filter(matches)
+            if (!rows.length) return null
+            const body = (
+              <div className="divide-y divide-black/[0.06]">
+                {rows.map((p) => (
+                  <div className="flex flex-col gap-3 py-4 text-sm md:flex-row md:items-center" key={p.id}>
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {user &&
+                        (p.solved ? (
+                          <span
+                            title={
+                              p.first_ac_at
+                                ? new Date(p.first_ac_at).toLocaleString('zh-CN', {
+                                    timeZone: 'Asia/Shanghai',
+                                  }) + ' 北京时间'
+                                : '已通过'
+                            }
+                          >
+                            <CircleCheck size={19} className="text-emerald-600" />
+                          </span>
+                        ) : (
+                          <Circle size={19} className="text-black/20" />
+                        ))}
+                      <Badge platform={p.platform} />
+                      <div className="min-w-0 flex-1 break-words">
+                        <a
+                          className="font-medium hover:text-[#0071E3]"
+                          href={p.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <span className="mr-2 font-mono text-[#0071E3]">{p.problem_key}</span>
+                          {p.title}
+                        </a>
+                        {p.note && <p className="mt-1 text-xs text-[#6E6E73]">{p.note}</p>}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 tabular-nums md:flex-nowrap">
+                      <div className="text-center md:w-32">
+                        <Difficulty
+                          p={p}
+                          updated={
+                            user?.role === 'admin'
+                              ? (n) => {
+                                  notify('难度已更新，已重算 ' + n + ' 人')
+                                  reload((v) => v + 1)
+                                }
+                              : undefined
+                          }
+                        />
+                      </div>
+                      <div className="text-center md:w-16">
+                        <PointsBadge value={p.effective_points} />
+                      </div>
+                      <div className="text-right md:w-44">
+                        <SolverButton item={p} open={open} />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+            const expanded = !collapsed.has(i)
+            return (
+              <section className="apple-card px-4 sm:px-5" key={i}>
+                {name && (
+                  <h2>
+                    <button
+                      aria-expanded={expanded}
+                      className="flex w-full items-center gap-3 py-4 text-left font-semibold"
+                      onClick={() =>
+                        setCollapsed((prev) => {
+                          const next = new Set(prev)
+                          if (next.has(i)) next.delete(i)
+                          else next.add(i)
+                          return next
+                        })
                       }
                     >
-                      <CircleCheck size={19} className="text-emerald-600" />
-                    </span>
-                  ) : (
-                    <Circle size={19} className="text-black/20" />
-                  ))}
-                <Badge platform={p.platform} />
-                <div className="min-w-40 flex-1 break-words">
-                  <a
-                    className="font-medium hover:text-[#0071E3]"
-                    href={p.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <span className="mr-2 font-mono text-[#0071E3]">{p.problem_key}</span>
-                    {p.title}
-                  </a>
-                  {p.note && <p className="mt-1 text-xs text-[#6E6E73]">{p.note}</p>}
-                </div>
-                <Difficulty
-                  p={p}
-                  updated={
-                    user?.role === 'admin'
-                      ? (n) => {
-                          notify('难度已更新，已重算 ' + n + ' 人')
-                          reload((v) => v + 1)
-                        }
-                      : undefined
-                  }
-                />
-                <span
-                  className={
-                    'rounded-full px-3 py-1 font-semibold ' +
-                    (p.effective_points ? 'bg-blue-50 text-blue-700' : 'text-gray-400')
-                  }
-                >
-                  {points(p.effective_points)}
-                </span>
-                <span className="text-xs text-[#6E6E73]">全队 {p.team_solved_count} 人</span>
-              </div>
-            ))}
-          </div>
-        )
-        return name ? (
-          <details open key={i} className="apple-card px-5 py-3">
-            <summary className="cursor-pointer py-2 font-semibold">
-              {name}
-              <span className="float-right text-sm text-[#6E6E73]">
-                {user && items.filter((p) => p.solved).length + ' / '}
-                {items.length} 题
-              </span>
-            </summary>
-            {body}
-          </details>
-        ) : (
-          <div className="apple-card px-5" key={i}>
-            {body}
-          </div>
-        )
-      })}
+                      <span className="min-w-0 flex-1 break-words">{name}</span>
+                      <span className="rounded-full bg-[#F5F5F7] px-3 py-1 text-xs font-medium text-[#6E6E73] tabular-nums">
+                        {user && items.filter((p) => p.solved).length + ' / '}
+                        {items.length} 题
+                      </span>
+                      <ChevronDown
+                        size={17}
+                        className={'text-[#86868B] transition-transform ' + (expanded ? '' : '-rotate-90')}
+                      />
+                    </button>
+                  </h2>
+                )}
+                {expanded && <div className={name ? 'border-t border-black/[0.06]' : ''}>{body}</div>}
+              </section>
+            )
+          })}
+        </>
+      )}
     </div>
   )
 }

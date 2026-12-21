@@ -865,7 +865,16 @@ export type ProblemData = {
   manual_difficulty: number | null
   effective_points: number
 }
+export interface SheetSolver {
+  student_id: string
+  display_name: string
+  grade: string | null
+  is_active: boolean
+  avatar_url: string | null
+  first_ac_at: string
+}
 export type Item = ProblemData & {
+  solvers?: SheetSolver[]
   id: number
   section_name: string
   sort_order: number

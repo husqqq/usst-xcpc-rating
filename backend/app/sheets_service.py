@@ -1,11 +1,12 @@
 """Parse mixed-platform problem lists and present sheet progress."""
+from collections import defaultdict
 import re
 
 import httpx
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, select
 
 from app.config import get_settings
-from app.models import Problem, ProblemSheetItem, UserProblemSolve, utcnow
+from app.models import Problem, ProblemSheetItem, User, UserProblemSolve, utcnow
 from app.practice_rating_service import get_practice_config, problem_points
 from app.platforms.atcoder import lookup_atcoder_problem
 from app.platforms.codeforces import lookup_codeforces_problem
@@ -110,12 +111,50 @@ def sheet_detail(db, sheet, user):
     config = get_practice_config(db)
     item = ProblemSheetItem
     solve = UserProblemSolve
-    query = (select(item, Problem, func.count(solve.user_id),
-                    func.min(solve.first_ac_at).filter(solve.user_id == (user.id if user else -1)))
-             .join(Problem, item.problem_id == Problem.id).outerjoin(solve, solve_match())
-             .where(item.sheet_id == sheet.id).group_by(item.id, Problem.id).order_by(item.sort_order, item.id))
-    items = [dict(**problem_data(p, config), id=i.id, section_name=i.section_name, sort_order=i.sort_order,
-                  note=i.note, team_solved_count=count, solved=stamp is not None, first_ac_at=stamp)
-             for i, p, count, stamp in db.execute(query)]
+    rows = db.execute(
+        select(item, Problem)
+        .join(Problem, item.problem_id == Problem.id)
+        .where(item.sheet_id == sheet.id)
+        .order_by(item.sort_order, item.id)
+    ).all()
+    problem_ids = [p.id for _, p in rows]
+    solvers_by_pid: dict[int, list[dict]] = defaultdict(list)
+    viewer_ac_by_pid: dict[int, object] = {}
+    if problem_ids:
+        solve_rows = db.execute(
+            select(Problem.id, User, solve.first_ac_at)
+            .join(solve, solve_match())
+            .join(User, User.id == solve.user_id)
+            .where(Problem.id.in_(problem_ids))
+            .order_by(solve.first_ac_at.asc(), User.student_id.asc(), User.id.asc())
+        ).all()
+        for pid, solver, first_ac_at in solve_rows:
+            if user and solver.id == user.id:
+                prev = viewer_ac_by_pid.get(pid)
+                if prev is None or first_ac_at < prev:
+                    viewer_ac_by_pid[pid] = first_ac_at
+            if solver.student_id:
+                solvers_by_pid[pid].append(dict(
+                    student_id=solver.student_id,
+                    display_name=solver.display_name,
+                    grade=solver.grade,
+                    is_active=solver.is_active,
+                    avatar_url=solver.avatar_url,
+                    first_ac_at=first_ac_at,
+                ))
+    items = [
+        dict(
+            **problem_data(p, config),
+            id=i.id,
+            section_name=i.section_name,
+            sort_order=i.sort_order,
+            note=i.note,
+            team_solved_count=len(solvers_by_pid[p.id]),
+            solvers=solvers_by_pid[p.id],
+            solved=p.id in viewer_ac_by_pid,
+            first_ac_at=viewer_ac_by_pid.get(p.id),
+        )
+        for i, p in rows
+    ]
     return dict(**sheet_summary(sheet, len(items), sum(i["solved"] for i in items)),
                 description_md=sheet.description_md, items=items)

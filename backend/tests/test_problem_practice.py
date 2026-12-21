@@ -172,6 +172,7 @@ bad"""
     assert client.get("/api/sheets", headers=member).json()[0]["solved_count"] == 1
     item = client.get("/api/sheets/a", headers=member).json()["items"][0]
     assert item["team_solved_count"] == 1 and item["solved"] and item["first_ac_at"]
+    assert len(item["solvers"]) == 1 and item["solvers"][0]["student_id"] == "2026010001" and item["solvers"][0]["first_ac_at"]
     assert client.post("/api/admin/sync-external", headers=admin).json()["practice_recalculated_users"] == 1
     with SessionLocal() as db:
         assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 5
