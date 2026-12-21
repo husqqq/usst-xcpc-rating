@@ -292,6 +292,14 @@ def get_contest_detail(slug: str, db: Session = Depends(get_db)) -> ContestDetai
     return ContestDetailResponse(contest=summary, standings=standings)
 
 
+def _can_view_user_practice(current_user: User | None, target_user: User, season_rating_visible: bool) -> bool:
+    if season_rating_visible:
+        return True
+    if current_user is None:
+        return False
+    return current_user.role == "admin" or current_user.id == target_user.id
+
+
 @router.get("/users/{student_id}", response_model=UserProfileResponse)
 def get_user_profile(
     student_id: str,
@@ -350,14 +358,20 @@ def get_user_profile(
     ]
 
     honors = honors_service.user_honors(db, user.id)
-    summary = practice.practice_summary(db, season, user.id)
+    practice_visible = _can_view_user_practice(current_user, user, visible)
+    if practice_visible:
+        summary = practice.practice_summary(db, season, user.id)
+        if season.is_frozen and sr:
+            summary.update(total_points=sr.practice_rating, contests_scored_count=sr.practice_contests_count)
+    else:
+        summary = practice.empty_practice_summary(db, season)
     elo = sr.current_rating if sr else season.initial_rating
-    if season.is_frozen and sr:
-        summary.update(total_points=sr.practice_rating, contests_scored_count=sr.practice_contests_count)
+    practice_pts = summary["total_points"]
     return UserProfileResponse(
-        elo_rating=elo, practice_rating=summary["total_points"], total_rating=elo + summary["total_points"],
+        elo_rating=elo, practice_rating=practice_pts, total_rating=elo + (practice_pts if visible else 0),
         practice_summary=summary,
         season_rating_visible=visible,
+        practice_rating_visible=practice_visible,
         honors=honors,
         honor_summary=honors_service.build_user_honor_summary(honors),
         user=UserSummary.model_validate(user),
@@ -523,7 +537,9 @@ def _member_fields(user):
     return dict(student_id=user.student_id, display_name=user.display_name, grade=user.grade, avatar_url=user.avatar_url)
 
 
-def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetailResponse:
+def _online_detail(
+    db: Session, contest: ExternalContest, current_user: User | None = None
+) -> OnlineContestDetailResponse:
     er = ExternalRating
     accounts = db.execute(
         select(User, er.handle, er.current_rating, er.rank_title, er.stats_json["nickname"].astext)
@@ -544,24 +560,28 @@ def _online_detail(db: Session, contest: ExternalContest) -> OnlineContestDetail
     config = practice.get_practice_config(db, season)
     metadata = practice.practice_metadata(contest, season, config)
     result = ExternalContestResult
-    results = [
-        OnlineContestResultRow(
-            **practice.result_fields(contest, r, config, metadata, season),
-            participation_type=r.participation_type,
-            **_member_fields(user), team_rank=r.team_rank, global_rank=r.global_rank, is_active=user.is_active,
-            handle=r.handle, handle_display=r.handle_display, solved_count=r.solved_count, points=r.points,
-            penalty_seconds=r.penalty_seconds, old_rating=r.old_rating, new_rating=r.new_rating,
-            rating_delta=r.rating_delta, performance=r.performance, problems=r.problems_json,
+    results = []
+    for r, user in db.execute(
+        select(result, User).join(User).where(result.contest_id == contest.id)
+        .order_by(
+            case((result.participation_type == "official", 0), (result.participation_type == "virtual", 1), else_=2),
+            result.team_rank.nulls_last(), result.global_rank.nulls_last(),
+            result.solved_count.desc(), result.points.desc().nulls_last(), result.penalty_seconds, User.student_id,
         )
-        for r, user in db.execute(
-            select(result, User).join(User).where(result.contest_id == contest.id)
-            .order_by(
-                case((result.participation_type == "official", 0), (result.participation_type == "virtual", 1), else_=2),
-                result.team_rank.nulls_last(), result.global_rank.nulls_last(),
-                result.solved_count.desc(), result.points.desc().nulls_last(), result.penalty_seconds, User.student_id,
+    ):
+        rfields = practice.result_fields(contest, r, config, metadata, season)
+        if not user.is_active and not _can_view_user_practice(current_user, user, False):
+            rfields["practice_points"] = 0.0
+        results.append(
+            OnlineContestResultRow(
+                **rfields,
+                participation_type=r.participation_type,
+                **_member_fields(user), team_rank=r.team_rank, global_rank=r.global_rank, is_active=user.is_active,
+                handle=r.handle, handle_display=r.handle_display, solved_count=r.solved_count, points=r.points,
+                penalty_seconds=r.penalty_seconds, old_rating=r.old_rating, new_rating=r.new_rating,
+                rating_delta=r.rating_delta, performance=r.performance, problems=r.problems_json,
             )
         )
-    ]
     # Pydantic created independent OnlineProblemCell instances from the stored JSON.
     results = order_contest_results(results, platform=contest.platform)
     apply_team_first_blood(results)
@@ -578,7 +598,7 @@ def online_contest_detail(
     platform: str, external_id: str, db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ) -> OnlineContestDetailResponse:
-    return _online_detail(db, _find_online_contest(db, platform, external_id, current_user))
+    return _online_detail(db, _find_online_contest(db, platform, external_id, current_user), current_user)
 
 
 @router.post("/online-contests/{platform}/{external_id}/refresh")
@@ -600,7 +620,7 @@ def refresh_online_standings(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     db.refresh(contest)
     practice.recalculate_season_practice_ratings(db)
-    response = _online_detail(db, contest)
+    response = _online_detail(db, contest, current_user)
     db.commit()
     return response
 

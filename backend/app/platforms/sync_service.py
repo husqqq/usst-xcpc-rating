@@ -651,7 +651,7 @@ def refresh_accounts(
 def sync_all_bound_users(
     db: Session,
     include_history: bool = True,
-    only_active: bool = True,
+    only_active: bool = False,
 ) -> dict[str, Any]:
     filters = [User.role == "member"]
     if only_active:

@@ -185,3 +185,52 @@ bad"""
         assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 3
     assert client.delete(url, headers=admin).is_success
     assert not client.get("/api/sheets").json()
+
+
+def test_inactive_bound_member_practice_private_visibility(client, admin, monkeypatch):
+    sid_inactive = "2026010001"
+    sid_other = "2026010002"
+    assert client.post(
+        "/api/admin/users",
+        headers=admin,
+        json={"student_id": sid_other, "display_name": "Bob", "password": "test123"},
+    ).is_success
+    member_inactive = login(client, sid_inactive, "test123")
+    member_other = login(client, sid_other, "test123")
+
+    def fetch(self, handle, include_history=True):
+        stamp = int(START.timestamp()) + 120
+        items = [dict(problem_key="system:P2001", first_ac_at=stamp, official_difficulty=2000,
+                      title="Hard", url="http://example.org/p/P2001")]
+        return PlatformRatingResult("hydro", handle, "ok", stats=dict(solved_items=items))
+
+    monkeypatch.setattr(HydroAdapter, "fetch_one", fetch)
+    assert client.put("/api/profile/handles", headers=member_inactive, json=dict(hydro_handles=["ret_oj"])).is_success
+    assert client.patch(f"/api/admin/users/{sid_inactive}", headers=admin, json={"is_active": False}).is_success
+
+    # Admin batch sync (default only_active=False) still syncs inactive bound members & recalculates practice rating.
+    sync_res = client.post("/api/admin/sync-external", headers=admin).json()
+    assert sync_res["hydro"] == {"total": 1, "ok": 1, "failed": 0}
+    assert sync_res["practice_recalculated_users"] == 1
+
+    # Inactive member is NOT shown on the leaderboard.
+    lb = client.get("/api/leaderboard").json()
+    assert all(row["student_id"] != sid_inactive for row in lb["rows"])
+
+    # Guest & other members cannot see inactive member's practice rating or breakdown.
+    for hdrs in ({}, member_other):
+        prof = client.get(f"/api/users/{sid_inactive}", headers=hdrs).json()
+        assert prof["season_rating_visible"] is False
+        assert prof["practice_rating_visible"] is False
+        assert prof["practice_rating"] == 0
+        assert prof["practice_summary"]["total_points"] == 0
+        assert prof["practice_summary"]["contributions"] == []
+
+    # Inactive member themselves & admin CAN see their practice rating and full breakdown.
+    for hdrs in (member_inactive, admin):
+        prof = client.get(f"/api/users/{sid_inactive}", headers=hdrs).json()
+        assert prof["season_rating_visible"] is False
+        assert prof["practice_rating_visible"] is True
+        assert prof["practice_rating"] == 0.4
+        assert prof["practice_summary"]["total_points"] == 0.4
+        assert len(prof["practice_summary"]["contributions"]) == 1

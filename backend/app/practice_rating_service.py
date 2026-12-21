@@ -358,6 +358,14 @@ def month_points(row, now) -> float:
     return total_deci / 10
 
 
+def empty_practice_summary(db, season):
+    config = get_practice_config(db, season)
+    return dict(total_points=0, raw_points_total=0, today_points=0, this_week_points=0,
+                problems_scored_count=0, contests_scored_count=0,
+                **{key: getattr(config, key) for key in ("daily_cap", "weekly_cap", "season_cap", "problem_daily_cap")},
+                contributions=[], daily_ledger=[], weekly_ledger=[])
+
+
 def practice_summary(db, season, user_id):
     row = db.get(SeasonPracticeRating, (season.id, user_id))
     details = row.details_json if row else {}

@@ -22,6 +22,7 @@ interface PracticeRatingCardProps {
   isCurrentSeason: boolean
   isFrozen?: boolean
   isOwnProfile?: boolean
+  isPrivateInactive?: boolean
   hasExternalHandles?: boolean
   onPracticeSynced?: () => void
 }
@@ -63,6 +64,7 @@ export function PracticeRatingCard({
   isCurrentSeason,
   isFrozen = false,
   isOwnProfile = false,
+  isPrivateInactive = false,
   hasExternalHandles = false,
   onPracticeSynced,
 }: PracticeRatingCardProps) {
@@ -118,8 +120,17 @@ export function PracticeRatingCard({
               <Calendar className="h-3 w-3" />
               {archived ? '历史赛季已定格' : startDateDisplay + ' ~ 进行中'}
             </span>
+            {isPrivateInactive && (
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80">
+                仅本人与管理员可见 · 不上总榜
+              </span>
+            )}
           </div>
-          <p className="text-sm text-[#6E6E73]">线上赛与单题训练分计入综合分。同一题只按一种规则计分。</p>
+          <p className="text-sm text-[#6E6E73]">
+            {isPrivateInactive
+              ? '不活跃账号绑定外部账号后仍正常计算训练分，仅本人与管理员在主页可见，不展示于总榜。'
+              : '线上赛与单题训练分计入综合分。同一题只按一种规则计分。'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

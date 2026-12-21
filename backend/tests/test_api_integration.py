@@ -1367,9 +1367,9 @@ def test_periodic_sync_lock_survives_commit_and_releases(client, monkeypatch):
 
     monkeypatch.setattr(main, "sync_all_bound_users", sync)
     main._run_external_sync()
-    assert calls == [(True, True)]
+    assert calls == [(True, False)]
     main._run_external_sync()
-    assert calls == [(True, True), (True, True)]
+    assert calls == [(True, False), (True, False)]
 
 
 def test_batch_write_failure_isolated_per_account(client, monkeypatch):

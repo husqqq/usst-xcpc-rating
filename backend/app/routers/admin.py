@@ -1253,7 +1253,7 @@ def admin_delete_contest(contest_id: int, db: Session = Depends(get_db)) -> None
 @router.post("/sync-external")
 def admin_sync_external(
     include_history: bool = Query(default=True),
-    only_active: bool = Query(default=True),
+    only_active: bool = Query(default=False),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     logger.info("External sync requested include_history={} only_active={}", include_history, only_active)

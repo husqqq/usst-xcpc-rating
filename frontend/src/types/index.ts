@@ -402,6 +402,7 @@ export interface UserProfileResponse {
   user: UserSummary
   season: SeasonOut
   season_rating_visible?: boolean
+  practice_rating_visible?: boolean
   current_rating: number
   elo_rating?: number
   practice_rating?: number

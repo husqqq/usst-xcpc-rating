@@ -556,6 +556,7 @@ class UserProfileResponse(BaseModel):
     total_rating: float
     practice_summary: PracticeSummary
     season_rating_visible: bool = True
+    practice_rating_visible: bool = True
     honors: list[UserHonorOut] = Field(default_factory=list)
     honor_summary: UserHonorSummaryOut = Field(default_factory=UserHonorSummaryOut)
     user: UserSummary

@@ -86,7 +86,7 @@ def _run_locked_sync(key, sync) -> None:
 
 
 def _run_external_sync() -> None:
-    _run_locked_sync(0, lambda db: sync_all_bound_users(db, include_history=True, only_active=True))
+    _run_locked_sync(0, lambda db: sync_all_bound_users(db, include_history=True, only_active=False))
 
 
 def _sync_online(db):

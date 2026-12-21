@@ -992,13 +992,11 @@ def _seed_problems_and_sheets(
 
     db.flush()
 
-    # Seed realistic UserProblemSolve rows across active members so both single-problem
-    # 0.1-step practice points (today / this week / season) and sheet progress bars populate nicely.
+    # Seed realistic UserProblemSolve rows across bound members (including inactive ones
+    # so private inactive practice rating visibility can be verified locally).
     solve_count = 0
     all_probs = list(problems_by_key.values())
     for sid, user in users_by_sid.items():
-        if not user.is_active:
-            continue
         skill = skills_by_sid[sid]
         today_budget = 2 if skill >= 1650 else 1
         today_used = 0

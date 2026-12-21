@@ -56,7 +56,7 @@ export function ProfilePage() {
       .getUserProfile(studentId, selectedSeasonId)
       .then(setProfile)
       .catch((e) => setError(e.message))
-  }, [studentId, selectedSeasonId])
+  }, [studentId, selectedSeasonId, authUser?.student_id, authUser?.role])
 
   const practiceSummary = useMemo(
     () => fromApiPracticeSummary(profile?.practice_summary, practiceConfig),
@@ -76,9 +76,13 @@ export function ProfilePage() {
 
   const isActive = profile.user.is_active
   const showSeasonRating = profile.season_rating_visible ?? isActive
+  const showPracticeRating = profile.practice_rating_visible ?? showSeasonRating
   const isHistoricalFrozenView = !isActive && showSeasonRating
   const isCurrentActivePractice = Boolean(
     showSeasonRating && profile.season.is_current && !profile.season.is_frozen && practiceConfig.enabled
+  )
+  const isPrivateInactivePractice = Boolean(
+    !showSeasonRating && showPracticeRating && profile.season.is_current && !profile.season.is_frozen && practiceConfig.enabled
   )
   const displayedTotalRating = isCurrentActivePractice
     ? (profile.total_rating ?? profile.current_rating + practiceSummary.totalPoints)
@@ -302,8 +306,18 @@ export function ProfilePage() {
                   不活跃
                 </span>
               </div>
+              {isPrivateInactivePractice && (
+                <div className="mt-2.5 inline-flex flex-wrap items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-3 py-1 font-mono text-xs font-medium text-[#424245] tabular-nums">
+                  <span className="font-semibold text-emerald-700">
+                    本赛季训练分 +{formatHalfNumber(practiceSummary.totalPoints)} / {formatHalfNumber(practiceSummary.seasonCap)}
+                  </span>
+                  <span className="font-sans text-[#6E6E73]">· 仅本人与管理员可见</span>
+                </div>
+              )}
               <div className="mt-3 text-sm text-[#6E6E73]">
-                不活跃账号已隐藏本赛季校内 Rating（切换历史已定格赛季可查看往届战绩）
+                {isPrivateInactivePractice
+                  ? '不活跃账号不展示于总榜，绑定外部账号后仍正常计算训练分（仅本人与管理员可见）'
+                  : '不活跃账号已隐藏本赛季校内 Rating（切换历史已定格赛季可查看往届战绩）'}
               </div>
             </>
           )}
@@ -316,7 +330,7 @@ export function ProfilePage() {
       </div>
 
       {/* Season Online Practice Rating Breakdown */}
-      {showSeasonRating && (
+      {showPracticeRating && (
         <PracticeRatingCard
           summary={practiceSummary}
           config={practiceConfig}
@@ -324,6 +338,7 @@ export function ProfilePage() {
           isCurrentSeason={profile.season.is_current}
           isFrozen={profile.season.is_frozen}
           isOwnProfile={isOwnProfile}
+          isPrivateInactive={isPrivateInactivePractice}
           hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0 || hydroHandles.length>0}
           onPracticeSynced={() => {
             if (!studentId) return
