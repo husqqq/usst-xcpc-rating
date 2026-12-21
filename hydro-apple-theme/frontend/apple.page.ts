@@ -60,7 +60,7 @@
 
   const enhanceAuthPages = () => {
     const page = document.documentElement.dataset.page || '';
-    if (!['user_login', 'user_register', 'user_lostpass', 'user_lostpass_with_code'].includes(page)) return;
+    if (!['user_login', 'user_register', 'user_register_with_code', 'user_lostpass', 'user_lostpass_with_code'].includes(page)) return;
     const box = document.querySelector<HTMLDivElement>('.immersive--content');
     if (!box) return;
 

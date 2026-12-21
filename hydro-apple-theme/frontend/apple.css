@@ -637,31 +637,51 @@ a:hover {
   padding: 14px 20px 18px !important;
 }
 
-/* Segmented Tabs inside Sections */
+/* Segmented Tabs inside Sections (fix Hydro's margin-bottom:-20px scrollbar hack) */
+.section__tab-header-wrapper {
+  overflow: visible !important;
+  height: auto !important;
+}
+
 .section__tabs,
 .section__tab-header {
   background: transparent !important;
   border-bottom: 1px solid var(--ap-border) !important;
-  padding: 8px 18px !important;
+  margin: 0 !important;
+  padding: 12px 24px !important;
   display: flex !important;
-  gap: 6px !important;
+  align-items: center !important;
+  gap: 8px !important;
+  overflow-x: auto !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
 }
 
-.section__tab-header-item {
+.section__tab-header-item,
+.section__tab-header .section__tab-header-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 34px !important;
+  line-height: 1 !important;
+  padding: 0 16px !important;
+  margin: 0 !important;
   border-radius: 9999px !important;
-  padding: 7px 16px !important;
   border: none !important;
   color: var(--ap-text-3) !important;
+  font-size: 14px !important;
   font-weight: 500 !important;
+  text-decoration: none !important;
   transition: all 0.16s ease !important;
 }
 
-.section__tab-header-item:hover {
+.section__tab-header .section__tab-header-item:hover {
   background: var(--ap-hover) !important;
   color: var(--ap-text) !important;
 }
 
-.section__tab-header-item.tab--active {
+.section__tab-header .section__tab-header-item.tab--active,
+.section__tab-header .section__tab-header-item.tab--active:hover {
   background: var(--ap-active-pill-bg) !important;
   color: var(--ap-active-pill-text) !important;
   font-weight: 600 !important;
@@ -1216,6 +1236,38 @@ html.layout--immersive .main {
   color: var(--ap-blue) !important;
 }
 
+/* Problem Metadata Pills (Problem Detail header) */
+.problem__tags {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+  float: none !important;
+}
+
+.problem__tag-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 5px 13px !important;
+  margin: 0 !important;
+  border-radius: 9999px !important;
+  background-color: var(--ap-surface-3) !important;
+  color: var(--ap-text-2) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.3 !important;
+  border: 1px solid var(--ap-border) !important;
+  text-decoration: none !important;
+  transition: background-color 0.15s ease, color 0.15s ease !important;
+}
+
+a.problem__tag-item:hover,
+.problem__tag-item.interactive:hover {
+  background-color: var(--ap-blue-soft) !important;
+  color: var(--ap-blue) !important;
+}
+
 /* Tags & Chips */
 .problem__tag-link,
 .chip-list__item a,
@@ -1262,41 +1314,53 @@ html.layout--immersive .main {
 
 /* ---------- 11. Apple Pill Pagination ---------- */
 
-.pager {
-  padding: 14px 20px !important;
+ul.pager {
+  padding: 12px 20px !important;
+  margin: 0 !important;
   display: flex !important;
   flex-wrap: wrap !important;
   align-items: center !important;
   gap: 6px !important;
   border-bottom: 1px solid var(--ap-border) !important;
+  list-style: none !important;
 }
 
-.pager-bottom {
+/* Hide redundant pagination bar when there is only 1 page */
+ul.pager:has(> li:only-child) {
+  display: none !important;
+}
+
+ul.pager.pager-bottom {
   border-bottom: none !important;
   border-top: 1px solid var(--ap-border) !important;
 }
 
-.pager__item {
+ul.pager .pager__item {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
   min-width: 34px !important;
   height: 34px !important;
-  line-height: 34px !important;
+  line-height: 1 !important;
   padding: 0 11px !important;
   border-radius: 9999px !important;
   border: none !important;
   color: var(--ap-text-2) !important;
+  font-size: 14px !important;
   font-weight: 500 !important;
   text-align: center !important;
   transition: all 0.15s ease !important;
 }
 
-.pager__item:hover {
+ul.pager .pager__item:hover {
   background-color: var(--ap-hover) !important;
   color: var(--ap-text) !important;
 }
 
-.pager__item.current {
+ul.pager .pager__item.current {
   background-color: var(--ap-active-pill-bg) !important;
   color: var(--ap-active-pill-text) !important;
+  border-color: transparent !important;
   font-weight: 600 !important;
 }
 
