@@ -19,11 +19,13 @@ from app.platforms.nowcoder import fetch_nowcoder_problem_meta
 def parse_reference(raw):
     raw = re.split("[?#]", raw)[0].rstrip("/")
     raw = re.sub(r"^https?://(?:www\.)?", "", raw, flags=re.I)
-    match = re.fullmatch(r"(?:codeforces\.com/(?:problemset/problem/|contest/)|CF)?(\d+)(?:/problem/|/)?([a-z]+\d*)", raw, re.I)
+    match = re.fullmatch(r"(?:codeforces\.com/(?:problemset/problem/|contest/|gym/)|CF|GYM)?(\d+)(?:/problem/|/)?([a-z]+\d*)", raw, re.I)
     if match:
         cid, index = match[1], match[2].upper()
+        kind = "gym" if int(cid) >= 100000 else "problemset/problem"
         return dict(platform="codeforces", problem_key=cid + index, contest_external_id=cid,
-                    url=f"https://codeforces.com/problemset/problem/{cid}/{index}")
+                    url=f"https://codeforces.com/{kind}/{cid}/{index}" if kind == "problemset/problem"
+                    else f"https://codeforces.com/gym/{cid}/problem/{index}")
     match = re.fullmatch(r"(?:atcoder\.jp/contests/([\w-]+)/tasks/)?([a-z][\w-]*_[\w-]+)", raw.lower())
     if match:
         key = match[2]
