@@ -1,9 +1,10 @@
 import './apple.css';
 
-// Upgrade-safe lightweight DOM polish: keep USSTOJ branding crisp in both guest & logged-in views.
+// Upgrade-safe Apple UX & USSTOJ branding enhancement (zero core template overrides).
 (() => {
   if (typeof document === 'undefined') return;
-  const applyBrandPolish = () => {
+
+  const enhanceNavbar = () => {
     const secondary = document.querySelector<HTMLOListElement>('.nav__list--secondary');
     if (secondary) {
       const domainImgs = secondary.querySelectorAll<HTMLImageElement>('img.user-profile-avatar');
@@ -12,7 +13,7 @@ import './apple.css';
           img.src = '/usstoj-icon.png';
         }
       });
-      // For guest view (no domain avatar shown in top-right), show a crisp USST globe badge on top-right
+      // Guest view (no domain switcher avatar): show crisp USST globe mark on top-right
       if (domainImgs.length === 0 && !secondary.querySelector('.usstoj-nav-badge')) {
         const li = document.createElement('li');
         li.className = 'nav__list-item';
@@ -20,8 +21,6 @@ import './apple.css';
         a.href = '/';
         a.className = 'nav__item usstoj-nav-badge';
         a.title = 'USSTOJ';
-        a.style.display = 'inline-flex';
-        a.style.alignItems = 'center';
         a.style.padding = '0 10px';
         const img = document.createElement('img');
         img.src = '/usstoj-icon.png';
@@ -36,8 +35,98 @@ import './apple.css';
       }
     }
   };
-  applyBrandPolish();
+
+  const enhanceHomepage = () => {
+    if (document.documentElement.dataset.page !== 'homepage') return;
+    if (document.querySelector('.ap-hero-wrap')) return;
+
+    const mainRow = document.querySelector<HTMLDivElement>('.main > .row');
+    if (!mainRow) return;
+
+    const heroWrap = document.createElement('div');
+    heroWrap.className = 'columns ap-hero-wrap';
+    heroWrap.innerHTML = `
+      <section class="ap-hero">
+        <div class="ap-hero__content">
+          <div class="ap-hero__eyebrow">
+            <span class="ap-hero__dot"></span>
+            USST XCPC Training Team · Online Judge
+          </div>
+          <h1 class="ap-hero__title"><span>USSTOJ</span> 在线评测平台</h1>
+          <p class="ap-hero__subtitle">
+            上海理工大学 XCPC 集训队校内评测与算法训练系统。支持传统题、Special Judge、Subtask 与交互题评测，与集训队 Rating 系统深度联动。
+          </p>
+          <div class="ap-hero__actions">
+            <a class="ap-btn ap-btn--primary" href="/p">进入题库 →</a>
+            <a class="ap-btn ap-btn--dark" href="/contest">校内比赛</a>
+            <a class="ap-btn ap-btn--ghost" href="/training">训练计划</a>
+            <a class="ap-btn ap-btn--ghost" href="/record">实时评测</a>
+          </div>
+        </div>
+        <div class="ap-hero__visual">
+          <img src="/usstoj-icon.png" alt="USSTOJ Logo" />
+        </div>
+      </section>
+      <div class="ap-bento-grid">
+        <a class="ap-bento-card" href="/p">
+          <div class="ap-bento-card__icon ap-bento-card__icon--blue">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </div>
+          <div>
+            <div class="ap-bento-card__title">题库 Problemset</div>
+            <div class="ap-bento-card__desc">浏览校内题库与专题训练</div>
+          </div>
+        </a>
+        <a class="ap-bento-card" href="/contest">
+          <div class="ap-bento-card__icon ap-bento-card__icon--emerald">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          </div>
+          <div>
+            <div class="ap-bento-card__title">比赛 Contests</div>
+            <div class="ap-bento-card__desc">集训队周赛、选拔赛与模拟赛</div>
+          </div>
+        </a>
+        <a class="ap-bento-card" href="/training">
+          <div class="ap-bento-card__icon ap-bento-card__icon--indigo">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+          </div>
+          <div>
+            <div class="ap-bento-card__title">训练 Training</div>
+            <div class="ap-bento-card__desc">阶段化算法专题与成长路线</div>
+          </div>
+        </a>
+        <a class="ap-bento-card" href="/ranking">
+          <div class="ap-bento-card__icon ap-bento-card__icon--amber">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>
+          </div>
+          <div>
+            <div class="ap-bento-card__title">排名 Ranking</div>
+            <div class="ap-bento-card__desc">查看全站过题与训练排名</div>
+          </div>
+        </a>
+      </div>
+    `;
+    mainRow.parentElement?.insertBefore(
+      Object.assign(document.createElement('div'), { className: 'row' }),
+      mainRow,
+    )?.appendChild(heroWrap);
+
+    // Hide empty discussion-node sidebar box to keep homepage ultra-clean
+    document.querySelectorAll<HTMLDivElement>('.section.side').forEach((sec) => {
+      const list = sec.querySelector<HTMLUListElement>('ul.group-list');
+      if (list && list.children.length === 0) {
+        sec.style.display = 'none';
+      }
+    });
+  };
+
+  const applyAll = () => {
+    enhanceNavbar();
+    enhanceHomepage();
+  };
+
+  applyAll();
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', applyBrandPolish);
+    document.addEventListener('DOMContentLoaded', applyAll);
   }
 })();
