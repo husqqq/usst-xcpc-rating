@@ -137,12 +137,14 @@ a:hover {
   .nav > .row,
   .nav > .row > .columns {
     height: 68px !important;
+    width: 100% !important;
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
   }
 
   .nav > .row > .columns {
+    flex: 1 1 auto !important;
     padding-left: 20px !important;
     padding-right: 20px !important;
   }
@@ -151,7 +153,7 @@ a:hover {
   .nav__list--secondary {
     display: flex !important;
     align-items: center !important;
-    gap: 5px !important;
+    gap: 4px !important;
     float: none !important;
     height: 68px !important;
     margin: 0 !important;
@@ -209,13 +211,13 @@ a:hover {
 .nav__item {
   height: 38px !important;
   line-height: 38px !important;
-  padding: 0 15px !important;
+  padding: 0 12px !important;
   margin: 0 !important;
   border-radius: 9999px !important;
   border: none !important;
   border-bottom: none !important;
   color: var(--ap-text-2) !important;
-  font-size: 15px !important;
+  font-size: 14.5px !important;
   font-weight: 500 !important;
   letter-spacing: -0.01em !important;
   display: inline-flex !important;
@@ -267,6 +269,36 @@ a:hover {
 
 /* Hide empty discussion-node sidebar card on homepage at Frame 0 (zero CLS) */
 .page--homepage .section.side:has(ul.group-list:empty) {
+  display: none !important;
+}
+
+/* Prevent /p edit-mode-only controls & unmounted SSR category tree from flashing before JS boots */
+html:not(:has(.edit-mode)) .display-mode-hide {
+  display: none !important;
+}
+
+ul.group-list[data-widget-cf-container] {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 4px 12px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  list-style: none !important;
+}
+
+ul.group-list[data-widget-cf-container] > .group-list__item {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+ul.group-list[data-widget-cf-container] > .group-list__item > .section__title {
+  font-size: 14px !important;
+  font-weight: 400 !important;
+  line-height: 2 !important;
+  margin: 0 !important;
+}
+
+ul.group-list[data-widget-cf-container] .chip-list {
   display: none !important;
 }
 
@@ -1444,7 +1476,7 @@ html.theme--dark .section__tab-header .section__tab-header-item:not(.tab--active
   font-size: 14.5px !important;
   line-height: 1.75 !important;
   color: var(--ap-text-2) !important;
-  min-height: 50px;
+  min-height: 92px;
 }
 
 /* ---------- 13. Fixed chrome and transient layers ---------- */
@@ -1474,9 +1506,11 @@ html.theme--dark {
     overscroll-behavior-x: contain;
   }
   .nav__list-item, .nav__list--secondary { flex: none; }
-  .nav__list--main:has(> li:nth-child(10)) { gap: 2px !important; }
-  .nav__list--main:has(> li:nth-child(10)) .nav__item {
-    padding-inline: clamp(7px, 0.8vw, 12px) !important;
+}
+@media (min-width: 601px) and (max-width: 1180px) {
+  .nav__list--main { gap: 2px !important; }
+  .nav__list--main .nav__item {
+    padding-inline: 9px !important;
     font-size: 14px !important;
   }
 }
