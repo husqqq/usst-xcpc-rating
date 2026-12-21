@@ -1,10 +1,189 @@
 ﻿import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowUp, ArrowDown, Trash2, Plus } from 'lucide-react'
+import { ArrowUp, ArrowDown, Trash2, Plus, Tag, Pencil, Check, X } from 'lucide-react'
 import { api } from '../api/client'
-import type { Detail, Sheet, SheetEdit, Preview, ItemInput, ExternalPlatform } from '../types'
+import type { Detail, Sheet, SheetEdit, SheetTagInfo, Preview, ItemInput, ExternalPlatform } from '../types'
 import type { AdminDocSection } from './AdminDocsPanel'
 import { bar, btn, card, link, field, Badge, Difficulty, PlatformSelect, official, points } from './SheetControls'
+
+function SheetTagManager({
+  tags,
+  onRefresh,
+  onNotice,
+}: {
+  tags: SheetTagInfo[]
+  onRefresh: () => void
+  onNotice: (msg: string) => void
+}) {
+  const [newTag, setNewTag] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draftName, setDraftName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault()
+    const name = newTag.trim()
+    if (!name) return
+    setBusy(true)
+    try {
+      await api.adminCreateSheetTag(name)
+      setNewTag('')
+      onRefresh()
+      onNotice(`已添加标签「${name}」`)
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRename(oldName: string) {
+    const next = draftName.trim()
+    if (!next || next === oldName) {
+      setEditing(null)
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await api.adminRenameSheetTag(oldName, next)
+      setEditing(null)
+      onRefresh()
+      onNotice(`已将标签「${oldName}」重命名为「${next}」（同步更新 ${res.updated_sheets} 份题单）`)
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleDelete(tag: SheetTagInfo) {
+    const tip =
+      tag.count > 0
+        ? `标签「${tag.name}」当前被 ${tag.count} 份题单使用，删除后将从这些题单中移除，确定删除？`
+        : `确定删除标签「${tag.name}」？`
+    if (!confirm(tip)) return
+    setBusy(true)
+    try {
+      const res = await api.adminDeleteSheetTag(tag.name)
+      onRefresh()
+      onNotice(`已删除标签「${tag.name}」（影响 ${res.updated_sheets} 份题单）`)
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className={card}>
+      <div className={bar}>
+        <h3 className="flex items-center gap-2 text-lg font-semibold">
+          <Tag size={18} className="text-[#0071E3]" />
+          题单标签管理
+        </h3>
+        <span className="text-xs text-[#6E6E73]">共 {tags.length} 个标签 · 重命名或删除会自动同步所有题单</span>
+      </div>
+
+      <form onSubmit={(e) => void handleCreate(e)} className="flex flex-wrap items-center gap-2">
+        <input
+          type="text"
+          className={field + ' w-56'}
+          placeholder="输入新标签名（如 图论、构造）"
+          value={newTag}
+          maxLength={64}
+          disabled={busy}
+          onChange={(e) => setNewTag(e.target.value)}
+        />
+        <button type="submit" className={btn} disabled={busy || !newTag.trim()}>
+          <Plus size={16} />
+          新增标签
+        </button>
+      </form>
+
+      {tags.length === 0 ? (
+        <p className="text-sm text-[#6E6E73]">暂无标签，可在上方新增或直接在题单中添加。</p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {tags.map((t) =>
+            editing === t.name ? (
+              <div
+                key={t.name}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#0071E3]/40 bg-blue-50/60 px-2.5 py-1 text-sm"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={draftName}
+                  maxLength={64}
+                  disabled={busy}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleRename(t.name)
+                    } else if (e.key === 'Escape') {
+                      setEditing(null)
+                    }
+                  }}
+                  className="w-28 rounded-lg border border-black/10 bg-white px-2 py-0.5 text-xs focus:outline-[#0071E3]"
+                />
+                <button
+                  type="button"
+                  title="保存"
+                  disabled={busy || !draftName.trim()}
+                  onClick={() => void handleRename(t.name)}
+                  className="rounded-full p-1 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                >
+                  <Check size={14} />
+                </button>
+                <button
+                  type="button"
+                  title="取消"
+                  disabled={busy}
+                  onClick={() => setEditing(null)}
+                  className="rounded-full p-1 text-[#6E6E73] hover:bg-black/10"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <div
+                key={t.name}
+                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-[#F5F5F7] py-1 pr-2 pl-3 text-sm"
+              >
+                <span className="font-medium text-[#1D1D1F]">{t.name}</span>
+                <span className="rounded-full bg-white px-1.5 py-0.5 text-[11px] font-medium text-[#6E6E73] tabular-nums">
+                  {t.count}
+                </span>
+                <button
+                  type="button"
+                  title={`重命名「${t.name}」`}
+                  disabled={busy}
+                  onClick={() => {
+                    setEditing(t.name)
+                    setDraftName(t.name)
+                  }}
+                  className="rounded-full p-1 text-[#6E6E73] hover:bg-white hover:text-[#0071E3]"
+                >
+                  <Pencil size={13} />
+                </button>
+                <button
+                  type="button"
+                  title={`删除「${t.name}」`}
+                  disabled={busy}
+                  onClick={() => void handleDelete(t)}
+                  className="rounded-full p-1 text-[#6E6E73] hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
 
 function ProblemManager({ changed }: { changed: (id: number) => void }) {
   const [platform, select] = useState<ExternalPlatform | ''>(''),
@@ -148,7 +327,10 @@ function ratingInput(d: number | null, change: (d: number | null) => void, highl
 }
 export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSection) => void }) {
   const [sheets, list] = useState<Sheet[]>([]),
+    [managedTags, setManagedTags] = useState<SheetTagInfo[]>([]),
     [sheet, set] = useState<Detail>(),
+    [selectedTags, setSelectedTags] = useState<string[]>([]),
+    [tagDraft, setTagDraft] = useState(''),
     [text, paste] = useState(''),
     [preview, show] = useState<Preview[]>([]),
     [recalculate, toggle] = useState(true),
@@ -159,9 +341,19 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
   const [changes, update] = useState<Record<number, number | null>>({})
   useEffect(() => {
     let live = true
-    api
-      .listSheets(true)
-      .then((r) => live && list(r))
+    Promise.all([api.listSheets(true), api.adminListSheetTags()])
+      .then(([s, t]) => {
+        if (!live) return
+        list(s)
+        setManagedTags(t)
+        if (sheet) {
+          const fresh = s.find((item) => item.id === sheet.id)
+          if (fresh) {
+            set((prev) => (prev && prev.id === fresh.id ? { ...prev, tags: fresh.tags } : prev))
+            setSelectedTags(fresh.tags)
+          }
+        }
+      })
       .catch((e) => live && notice(String(e)))
     return () => {
       live = false
@@ -171,9 +363,23 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
   function choose(s?: Detail) {
     markDirty(false)
     set(s)
+    setSelectedTags(s?.tags ?? [])
+    setTagDraft('')
     paste('')
     show([])
     update({})
+  }
+  function toggleSheetTag(name: string) {
+    setSelectedTags((prev) => (prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name]))
+  }
+  function addDraftTag() {
+    const parts = tagDraft
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!parts.length) return
+    setSelectedTags((prev) => [...prev, ...parts.filter((p) => !prev.includes(p))])
+    setTagDraft('')
   }
   async function run(fn: () => Promise<void>) {
     notice('')
@@ -302,15 +508,19 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
             e.preventDefault()
             const d = new FormData(e.currentTarget)
             const val = (k: string) => String(d.get(k) ?? '').trim()
+            const draftExtras = tagDraft
+              .split(/[,，]/)
+              .map((t) => t.trim())
+              .filter(Boolean)
+            const mergedTags = [...selectedTags, ...draftExtras.filter((t) => !selectedTags.includes(t))]
+            setSelectedTags(mergedTags)
+            setTagDraft('')
             void run(() =>
               save({
                 title: val('title'),
                 slug: val('slug'),
                 summary: val('summary'),
-                tags: val('tags')
-                  .split(/[,，]/)
-                  .map((t) => t.trim())
-                  .filter(Boolean),
+                tags: mergedTags,
                 description_md: val('description_md'),
                 sort_order: Number(val('sort_order')),
                 is_published: d.has('published'),
@@ -323,7 +533,6 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
               ['title', '标题'],
               ['slug', '路径标识（字母、数字、下划线或短横线）'],
               ['summary', '简介'],
-              ['tags', '标签（逗号分隔）'],
               ['sort_order', '排序值'],
             ] as const
           ).map(([k, label]) => (
@@ -334,12 +543,57 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
                 name={k}
                 required={k === 'slug' || k === 'title'}
                 type={k === 'sort_order' ? 'number' : 'text'}
-                defaultValue={
-                  k === 'tags' ? sheet?.tags.join(', ') : (sheet?.[k] ?? (k === 'sort_order' ? 0 : ''))
-                }
+                defaultValue={sheet?.[k] ?? (k === 'sort_order' ? 0 : '')}
               />
             </label>
           ))}
+          <div className="space-y-2 sm:col-span-2">
+            <div className="font-medium text-[#1D1D1F]">题单标签（点击选择或新增）</div>
+            <div className="flex flex-wrap items-center gap-2">
+              {[...new Set([...managedTags.map((t) => t.name), ...selectedTags])].map((tagName) => {
+                const active = selectedTags.includes(tagName)
+                return (
+                  <button
+                    key={tagName}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleSheetTag(tagName)}
+                    className={
+                      'rounded-full px-3 py-1 text-xs font-medium transition ' +
+                      (active
+                        ? 'bg-[#0071E3] text-white shadow-xs'
+                        : 'bg-[#F5F5F7] text-[#424245] hover:bg-black/10')
+                    }
+                  >
+                    {tagName}
+                  </button>
+                )
+              })}
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="text"
+                  className={field + ' w-36 py-1 text-xs'}
+                  placeholder="新标签名"
+                  value={tagDraft}
+                  onChange={(e) => setTagDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addDraftTag()
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={!tagDraft.trim()}
+                  onClick={addDraftTag}
+                  className="rounded-full bg-black/[0.06] px-2.5 py-1 text-xs font-medium text-[#1D1D1F] hover:bg-black/10 disabled:opacity-40"
+                >
+                  + 添加
+                </button>
+              </div>
+            </div>
+          </div>
           <label className="self-center">
             <input type="checkbox" name="published" defaultChecked={sheet?.is_published} /> 发布题单
           </label>
@@ -354,6 +608,11 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
           <button className={btn + ' justify-self-start'}>{sheet ? '保存信息' : '创建题单'}</button>
         </form>
       </section>
+      <SheetTagManager
+        tags={managedTags}
+        onRefresh={() => bump((v) => v + 1)}
+        onNotice={(m) => notice(m)}
+      />
       {sheet && (
         <>
           <section className={card}>

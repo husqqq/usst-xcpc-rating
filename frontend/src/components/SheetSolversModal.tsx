@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ExternalLink, X } from 'lucide-react'
+import { useAuth } from '../context/AuthContext'
 import type { Item, SheetSolver } from '../types'
 import { Badge, Difficulty, PointsBadge, SheetSearch } from './SheetControls'
 import { UserAvatar } from './UserAvatar'
@@ -14,11 +15,13 @@ export function SolverButton({
   open: (item: Item) => void
   compact?: boolean
 }) {
+  const { user } = useAuth()
   const solvers = item.solvers ?? []
   const count = item.solvers?.length ?? item.team_solved_count
+  const canOpen = solvers.length > 0 || (user?.role === 'admin' && (item.inactive_solvers?.length ?? 0) > 0)
   return (
     <button
-      disabled={!solvers.length}
+      disabled={!canOpen}
       onClick={() => open(item)}
       aria-label={item.problem_key + ' ' + count + ' 人通过'}
       className={
@@ -74,8 +77,10 @@ export function SolverMember({
 }
 
 export function SheetSolversModal({ item, onClose }: { item: Item; onClose: () => void }) {
+  const { user } = useAuth()
   const ref = useRef<HTMLDialogElement>(null)
   const [query, setQuery] = useState('')
+  const [showInactive, setShowInactive] = useState(false)
   useEffect(() => {
     const dialog = ref.current!
     const previous = document.body.style.overflow
@@ -86,7 +91,9 @@ export function SheetSolversModal({ item, onClose }: { item: Item; onClose: () =
       document.body.style.overflow = previous
     }
   }, [])
-  const solvers = item.solvers ?? []
+  const activeSolvers = item.solvers ?? []
+  const inactiveSolvers = user?.role === 'admin' ? (item.inactive_solvers ?? []) : []
+  const solvers = showInactive ? [...activeSolvers, ...inactiveSolvers] : activeSolvers
   const matches = solvers.filter((s) =>
     [s.display_name, s.student_id, s.grade].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   )
@@ -120,8 +127,19 @@ export function SheetSolversModal({ item, onClose }: { item: Item; onClose: () =
               <ExternalLink size={15} className="inline" />
             </a>
           </h2>
-          <div>
-            <strong>{solvers.length} 人通过</strong>
+          <div className="flex items-center justify-between gap-2">
+            <strong>{activeSolvers.length} 人通过</strong>
+            {inactiveSolvers.length > 0 && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#6E6E73]">
+                <input
+                  type="checkbox"
+                  className="accent-[#0071E3]"
+                  checked={showInactive}
+                  onChange={(e) => setShowInactive(e.target.checked)}
+                />
+                含不活跃 ({inactiveSolvers.length})
+              </label>
+            )}
           </div>
           {solvers.length > 6 && (
             <SheetSearch placeholder="搜索姓名、学号或年级" value={query} change={setQuery} />

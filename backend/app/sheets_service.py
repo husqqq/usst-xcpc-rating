@@ -6,8 +6,10 @@ import httpx
 from sqlalchemy import and_, select
 
 from app.config import get_settings
-from app.models import Problem, ProblemSheetItem, User, UserProblemSolve, utcnow
+from app.models import Problem, ProblemSheet, ProblemSheetItem, SystemSetting, User, UserProblemSolve, utcnow
 from app.practice_rating_service import get_practice_config, problem_points
+
+SHEET_TAGS_KEY = "sheet_tags_catalog"
 from app.platforms.atcoder import lookup_atcoder_problem
 from app.platforms.codeforces import lookup_codeforces_problem
 from app.platforms.hydro import hydro_meta, lookup_hydro_problem
@@ -107,6 +109,102 @@ def solve_match():
     return and_(Problem.platform == UserProblemSolve.platform, Problem.problem_key == UserProblemSolve.problem_key)
 
 
+def normalize_tags(tags: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in tags:
+        name = raw.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name[:64])
+    return out
+
+
+def _get_catalog_tags(db) -> list[str]:
+    row = db.get(SystemSetting, SHEET_TAGS_KEY)
+    raw = (row.value_json or {}).get("tags", []) if row else []
+    return normalize_tags([str(t) for t in raw if isinstance(t, str)])
+
+
+def _save_catalog_tags(db, tags: list[str]) -> list[str]:
+    cleaned = normalize_tags(tags)
+    db.merge(SystemSetting(key=SHEET_TAGS_KEY, value_json={"tags": cleaned}))
+    return cleaned
+
+
+def list_sheet_tags(db) -> list[dict]:
+    catalog = _get_catalog_tags(db)
+    counts: dict[str, int] = {}
+    order: list[str] = list(catalog)
+    seen = set(catalog)
+    for (sheet_tags,) in db.execute(select(ProblemSheet.tags_json)).all():
+        for tag in normalize_tags(sheet_tags or []):
+            counts[tag] = counts.get(tag, 0) + 1
+            if tag not in seen:
+                seen.add(tag)
+                order.append(tag)
+    return [{"name": name, "count": counts.get(name, 0)} for name in order]
+
+
+def ensure_sheet_tags(db, tags: list[str]) -> list[str]:
+    catalog = _get_catalog_tags(db)
+    added = False
+    for raw in normalize_tags(tags):
+        if raw not in catalog:
+            catalog.append(raw)
+            added = True
+    if added:
+        _save_catalog_tags(db, catalog)
+        db.flush()
+    return catalog
+
+
+def create_sheet_tag(db, name: str) -> list[dict]:
+    cleaned = name.strip()[:64]
+    if not cleaned:
+        raise ValueError("标签名称不能为空")
+    ensure_sheet_tags(db, [cleaned])
+    return list_sheet_tags(db)
+
+
+def rename_sheet_tag(db, old_name: str, new_name: str) -> tuple[list[dict], int]:
+    old_clean = old_name.strip()
+    new_clean = new_name.strip()[:64]
+    if not old_clean or not new_clean:
+        raise ValueError("标签名称不能为空")
+    catalog = [new_clean if t == old_clean else t for t in _get_catalog_tags(db)]
+    if new_clean not in catalog:
+        catalog.append(new_clean)
+    _save_catalog_tags(db, catalog)
+    updated = 0
+    for sheet in db.scalars(select(ProblemSheet)).all():
+        tags = list(sheet.tags_json or [])
+        if old_clean in tags:
+            sheet.tags_json = normalize_tags([new_clean if t == old_clean else t for t in tags])
+            sheet.updated_at = utcnow()
+            updated += 1
+    db.flush()
+    return list_sheet_tags(db), updated
+
+
+def delete_sheet_tag(db, name: str) -> tuple[list[dict], int]:
+    target = name.strip()
+    if not target:
+        raise ValueError("标签名称不能为空")
+    catalog = [t for t in _get_catalog_tags(db) if t != target]
+    _save_catalog_tags(db, catalog)
+    updated = 0
+    for sheet in db.scalars(select(ProblemSheet)).all():
+        tags = list(sheet.tags_json or [])
+        if target in tags:
+            sheet.tags_json = [t for t in tags if t != target]
+            sheet.updated_at = utcnow()
+            updated += 1
+    db.flush()
+    return list_sheet_tags(db), updated
+
+
 def sheet_detail(db, sheet, user):
     config = get_practice_config(db)
     item = ProblemSheetItem
@@ -118,8 +216,10 @@ def sheet_detail(db, sheet, user):
         .order_by(item.sort_order, item.id)
     ).all()
     problem_ids = [p.id for _, p in rows]
-    solvers_by_pid: dict[int, list[dict]] = defaultdict(list)
+    active_solvers_by_pid: dict[int, list[dict]] = defaultdict(list)
+    inactive_solvers_by_pid: dict[int, list[dict]] = defaultdict(list)
     viewer_ac_by_pid: dict[int, object] = {}
+    is_admin = bool(user and user.role == "admin")
     if problem_ids:
         solve_rows = db.execute(
             select(Problem.id, User, solve.first_ac_at)
@@ -134,14 +234,18 @@ def sheet_detail(db, sheet, user):
                 if prev is None or first_ac_at < prev:
                     viewer_ac_by_pid[pid] = first_ac_at
             if solver.student_id:
-                solvers_by_pid[pid].append(dict(
+                entry = dict(
                     student_id=solver.student_id,
                     display_name=solver.display_name,
                     grade=solver.grade,
                     is_active=solver.is_active,
                     avatar_url=solver.avatar_url,
                     first_ac_at=first_ac_at,
-                ))
+                )
+                if solver.is_active:
+                    active_solvers_by_pid[pid].append(entry)
+                elif is_admin:
+                    inactive_solvers_by_pid[pid].append(entry)
     items = [
         dict(
             **problem_data(p, config),
@@ -149,8 +253,9 @@ def sheet_detail(db, sheet, user):
             section_name=i.section_name,
             sort_order=i.sort_order,
             note=i.note,
-            team_solved_count=len(solvers_by_pid[p.id]),
-            solvers=solvers_by_pid[p.id],
+            team_solved_count=len(active_solvers_by_pid[p.id]),
+            solvers=active_solvers_by_pid[p.id],
+            **({"inactive_solvers": inactive_solvers_by_pid[p.id]} if is_admin else {}),
             solved=p.id in viewer_ac_by_pid,
             first_ac_at=viewer_ac_by_pid.get(p.id),
         )

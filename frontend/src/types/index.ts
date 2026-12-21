@@ -874,8 +874,10 @@ export interface SheetSolver {
   avatar_url: string | null
   first_ac_at: string
 }
+export type SheetTagInfo = { name: string; count: number }
 export type Item = ProblemData & {
   solvers?: SheetSolver[]
+  inactive_solvers?: SheetSolver[]
   id: number
   section_name: string
   sort_order: number

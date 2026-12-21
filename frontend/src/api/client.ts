@@ -1,5 +1,6 @@
 import type {
   Sheet,
+  SheetTagInfo,
   Detail,
   SheetEdit,
   Preview,
@@ -108,6 +109,22 @@ export const api = {
   adminUpdateSheet: (id: number, payload: Partial<SheetEdit>) =>
     request<Detail>('/api/admin/sheets/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
   adminDeleteSheet: (id: number) => request<{ ok: true }>('/api/admin/sheets/' + id, { method: 'DELETE' }),
+  adminListSheetTags: () => request<SheetTagInfo[]>('/api/admin/sheet-tags'),
+  adminCreateSheetTag: (name: string) =>
+    request<SheetTagInfo[]>('/api/admin/sheet-tags', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  adminRenameSheetTag: (oldName: string, newName: string) =>
+    request<{ tags: SheetTagInfo[]; updated_sheets: number }>(
+      '/api/admin/sheet-tags/' + encodeURIComponent(oldName),
+      { method: 'PATCH', body: JSON.stringify({ new_name: newName }) }
+    ),
+  adminDeleteSheetTag: (name: string) =>
+    request<{ tags: SheetTagInfo[]; updated_sheets: number }>(
+      '/api/admin/sheet-tags/' + encodeURIComponent(name),
+      { method: 'DELETE' }
+    ),
   adminParseSheetImport: (text: string) =>
     request<{ items: Preview[] }>('/api/admin/sheets/parse-import', {
       method: 'POST',

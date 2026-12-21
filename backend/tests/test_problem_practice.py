@@ -234,3 +234,45 @@ def test_inactive_bound_member_practice_private_visibility(client, admin, monkey
         assert prof["practice_rating"] == 0.4
         assert prof["practice_summary"]["total_points"] == 0.4
         assert len(prof["practice_summary"]["contributions"]) == 1
+
+    # On problem sheets: inactive member is excluded from team_solved_count and public solvers,
+    # but inactive member still sees own solved=True, and admin receives inactive_solvers.
+    sheet = client.post("/api/admin/sheets", headers=admin, json=dict(title="S1", slug="s1", tags=["基础", "DP"])).json()
+    assert client.put(
+        f"/api/admin/sheets/{sheet['id']}/items",
+        headers=admin,
+        json=dict(items=[dict(platform="hydro", problem_key="system:P2001")], recalculate=False),
+    ).is_success
+
+    # Guest & other member see 0 team solvers and no inactive_solvers.
+    for hdrs in ({}, member_other):
+        item = client.get("/api/sheets/s1", headers=hdrs).json()["items"][0]
+        assert item["team_solved_count"] == 0
+        assert item["solvers"] == []
+        assert "inactive_solvers" not in item
+        assert item["solved"] is False
+
+    # Inactive member sees own solved=True & solved_count=1, still 0 in public team_solved_count.
+    self_sheet = client.get("/api/sheets/s1", headers=member_inactive).json()
+    assert self_sheet["solved_count"] == 1
+    assert self_sheet["items"][0]["solved"] is True
+    assert self_sheet["items"][0]["team_solved_count"] == 0
+    assert self_sheet["items"][0]["solvers"] == []
+    assert "inactive_solvers" not in self_sheet["items"][0]
+
+    # Admin sees team_solved_count=0 (active only) plus inactive_solvers for inspection.
+    admin_item = client.get("/api/sheets/s1", headers=admin).json()["items"][0]
+    assert admin_item["team_solved_count"] == 0
+    assert admin_item["solvers"] == []
+    assert [s["student_id"] for s in admin_item["inactive_solvers"]] == [sid_inactive]
+
+    # Sheet tag management: list, create, rename across sheets, delete across sheets.
+    assert [t["name"] for t in client.get("/api/admin/sheet-tags", headers=admin).json()] == ["基础", "DP"]
+    assert any(t["name"] == "图论" for t in client.post("/api/admin/sheet-tags", headers=admin, json={"name": "图论"}).json())
+    renamed = client.patch("/api/admin/sheet-tags/DP", headers=admin, json={"new_name": "动态规划"}).json()
+    assert renamed["updated_sheets"] == 1
+    assert "动态规划" in client.get("/api/sheets/s1").json()["tags"]
+    assert "DP" not in client.get("/api/sheets/s1").json()["tags"]
+    deleted = client.delete("/api/admin/sheet-tags/基础", headers=admin).json()
+    assert deleted["updated_sheets"] == 1
+    assert client.get("/api/sheets/s1").json()["tags"] == ["动态规划"]

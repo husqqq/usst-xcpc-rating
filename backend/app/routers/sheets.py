@@ -12,7 +12,20 @@ from app.deps import get_optional_current_user, require_admin
 from app.models import Problem, ProblemSheet, ProblemSheetItem, User, UserProblemSolve, utcnow
 from app.practice_rating_service import get_practice_config, normalize_problem_key, recalculate_season_practice_ratings
 from app.problem_service import upsert_problems
-from app.sheets_service import override, preview, problem_data, sheet_detail, sheet_summary, solve_match
+from app.sheets_service import (
+    create_sheet_tag,
+    delete_sheet_tag,
+    ensure_sheet_tags,
+    list_sheet_tags,
+    normalize_tags,
+    override,
+    preview,
+    problem_data,
+    rename_sheet_tag,
+    sheet_detail,
+    sheet_summary,
+    solve_match,
+)
 
 router = APIRouter(prefix="/api", tags=["sheets"])
 DB = Annotated[Session, Depends(get_db)]
@@ -68,6 +81,14 @@ class DifficultyPatch(BaseModel):
     recalculate: bool = True
 
 
+class TagCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class TagRename(BaseModel):
+    new_name: str = Field(min_length=1, max_length=64)
+
+
 def required(db, model, key):
     row = db.get(model, key, with_for_update=True)
     if not row:
@@ -97,7 +118,12 @@ def detail(slug: str, db: DB, user: Viewer):
 
 def save(db, sheet, payload, actor):
     for name, value in payload.model_dump(exclude_none=True).items():
-        setattr(sheet, "tags_json" if name == "tags" else name, value)
+        if name == "tags":
+            cleaned = normalize_tags(value)
+            setattr(sheet, "tags_json", cleaned)
+            ensure_sheet_tags(db, cleaned)
+        else:
+            setattr(sheet, name, value)
     db.add(sheet)
     try:
         db.commit()
@@ -105,6 +131,41 @@ def save(db, sheet, payload, actor):
         db.rollback()
         raise HTTPException(409, "Sheet slug already exists") from exc
     return sheet_detail(db, sheet, actor)
+
+
+@router.get("/admin/sheet-tags")
+def admin_list_tags(db: DB, actor: Admin):
+    return list_sheet_tags(db)
+
+
+@router.post("/admin/sheet-tags")
+def admin_create_tag(payload: TagCreate, db: DB, actor: Admin):
+    try:
+        tags = create_sheet_tag(db, payload.name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return tags
+
+
+@router.patch("/admin/sheet-tags/{tag_name}")
+def admin_rename_tag(tag_name: str, payload: TagRename, db: DB, actor: Admin):
+    try:
+        tags, updated = rename_sheet_tag(db, tag_name, payload.new_name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return {"tags": tags, "updated_sheets": updated}
+
+
+@router.delete("/admin/sheet-tags/{tag_name}")
+def admin_delete_tag(tag_name: str, db: DB, actor: Admin):
+    try:
+        tags, updated = delete_sheet_tag(db, tag_name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return {"tags": tags, "updated_sheets": updated}
 
 
 @router.post("/admin/sheets")

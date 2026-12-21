@@ -3,7 +3,7 @@ import { roundDeci, formatDeciNumber } from '../utils/practiceRating'
 import { card, field, link, bar } from './SheetControls'
 const tables = [
   ['rating_difficulty_steps', 'CF / 牛客 / USSTOJ 统一标尺'],
-  ['atcoder_score_steps', 'AtCoder 官方 Score 标尺（自动排除 ahc*）'],
+  ['atcoder_score_steps', 'AtCoder 官方 Score 标尺'],
 ] as const
 export function ProblemRulesCard({
   config,

@@ -14,21 +14,29 @@ const medals = ['', 'text-amber-600', 'text-slate-500', 'text-orange-700']
 
 export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (item: Item) => void }) {
   const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [section, setSection] = useState('')
   const [grade, setGrade] = useState('')
-  const [active, setActive] = useState(false)
+  const [includeInactive, setIncludeInactive] = useState(false)
   const [query, setQuery] = useState('')
   const chapters = [...new Set(items.map((p) => p.section_name).filter(Boolean))]
-  const scoped = useMemo(
-    () => (section ? items.filter((p) => p.section_name === section) : items),
-    [items, section]
+  const hasInactive = useMemo(
+    () => isAdmin && items.some((p) => (p.inactive_solvers?.length ?? 0) > 0),
+    [isAdmin, items]
   )
+  const scoped = useMemo(() => {
+    const filtered = section ? items.filter((p) => p.section_name === section) : items
+    if (!isAdmin || !includeInactive) return filtered
+    return filtered.map((p) => ({
+      ...p,
+      solvers: [...(p.solvers ?? []), ...(p.inactive_solvers ?? [])],
+    }))
+  }, [items, section, isAdmin, includeInactive])
   const rows = useMemo(() => rankSolvers(scoped), [scoped])
   const grades = [...new Set(rows.map((row) => row.grade).filter(Boolean))].sort()
   const visible = rows.filter(
     (row) =>
       (!grade || grade === row.grade) &&
-      (!active || row.is_active) &&
       (row.display_name + ' ' + row.student_id).toLowerCase().includes(query.trim().toLowerCase())
   )
   return (
@@ -57,15 +65,17 @@ export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (
           ))}
         </select>
         <SheetSearch placeholder="搜索姓名或学号" value={query} change={setQuery} />
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="accent-[#0071E3]"
-            checked={active}
-            onChange={(e) => setActive(e.target.checked)}
-          />
-          仅看活跃队员
-        </label>
+        {hasInactive && (
+          <label className="flex items-center gap-2 text-sm text-[#424245]">
+            <input
+              type="checkbox"
+              className="accent-[#0071E3]"
+              checked={includeInactive}
+              onChange={(e) => setIncludeInactive(e.target.checked)}
+            />
+            包含不活跃队员
+          </label>
+        )}
       </div>
       <div className="flex flex-wrap justify-between gap-2 px-5 pb-4 text-xs text-[#6E6E73] tabular-nums">
         <span>
