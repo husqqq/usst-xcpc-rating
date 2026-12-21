@@ -1,0 +1,7 @@
+{
+  "name": "hydro-apple-theme",
+  "version": "1.0.0",
+  "description": "Apple-inspired minimal visual skin and USSTOJ branding addon for HydroOJ (upgrade-safe, no core template overrides).",
+  "main": "index.ts",
+  "private": true
+}

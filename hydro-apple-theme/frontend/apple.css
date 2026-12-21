@@ -1,0 +1,251 @@
+/* ==========================================================================
+   USSTOJ Apple-Style Theme Addon for HydroOJ
+   Matches usst-xcpc-rating visual tokens without modifying @hydrooj/ui-default
+   ========================================================================== */
+
+:root {
+  --apple-bg: #F5F5F7;
+  --apple-surface: #FFFFFF;
+  --apple-surface-subtle: #FBFBFD;
+  --apple-text: #1D1D1F;
+  --apple-text-secondary: #6E6E73;
+  --apple-border: rgba(0, 0, 0, 0.06);
+  --apple-border-strong: rgba(0, 0, 0, 0.12);
+  --apple-blue: #0071E3;
+  --apple-blue-hover: #0077ED;
+  --apple-radius-card: 20px;
+  --apple-radius-sm: 12px;
+  --apple-radius-pill: 9999px;
+  --apple-shadow-card: 0 4px 24px rgba(0, 0, 0, 0.04);
+  --apple-shadow-hover: 0 8px 30px rgba(0, 0, 0, 0.07);
+  --apple-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+/* Global canvas & typography */
+html,
+body {
+  font-family: var(--apple-font) !important;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body:not(.theme--dark) {
+  background-color: var(--apple-bg) !important;
+  color: var(--apple-text) !important;
+}
+
+/* Frosted-glass Apple Navigation Bar */
+body:not(.theme--dark) .nav {
+  background: rgba(255, 255, 255, 0.82) !important;
+  backdrop-filter: saturate(180%) blur(20px) !important;
+  -webkit-backdrop-filter: saturate(180%) blur(20px) !important;
+  border-bottom: 1px solid var(--apple-border) !important;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.04) !important;
+  height: 58px !important;
+}
+
+body:not(.theme--dark) .nav__logo {
+  height: 30px !important;
+  width: auto !important;
+  margin-top: 14px !important;
+  margin-right: 12px !important;
+  object-fit: contain;
+  transition: opacity 0.2s ease;
+}
+
+body:not(.theme--dark) .nav__logo:hover {
+  opacity: 0.82;
+}
+
+body:not(.theme--dark) .nav__item {
+  color: #424245 !important;
+  font-weight: 500 !important;
+  font-size: 14.5px !important;
+  line-height: 58px !important;
+  height: 58px !important;
+  padding: 0 14px !important;
+  border-bottom: 2px solid transparent !important;
+  transition: color 0.18s ease, background-color 0.18s ease !important;
+}
+
+body:not(.theme--dark) .nav__item:hover {
+  color: var(--apple-text) !important;
+  background-color: rgba(0, 0, 0, 0.04) !important;
+}
+
+body:not(.theme--dark) .nav__item.nav--active {
+  color: var(--apple-blue) !important;
+  font-weight: 600 !important;
+  border-bottom-color: var(--apple-blue) !important;
+  background-color: transparent !important;
+}
+
+body:not(.theme--dark) .nav__item--round {
+  background-color: var(--apple-blue) !important;
+  color: #FFFFFF !important;
+  border: none !important;
+  border-radius: var(--apple-radius-pill) !important;
+  padding: 6px 16px !important;
+  margin-top: 13px !important;
+  line-height: 1.4 !important;
+  height: auto !important;
+  font-weight: 500 !important;
+  box-shadow: 0 1px 3px rgba(0, 113, 227, 0.25) !important;
+  transition: background-color 0.18s ease, transform 0.15s ease !important;
+}
+
+body:not(.theme--dark) .nav__item--round:hover {
+  background-color: var(--apple-blue-hover) !important;
+}
+
+/* Top-right domain logo icon crisp styling */
+.nav__list--secondary img.user-profile-avatar {
+  border-radius: 6px !important;
+  object-fit: contain !important;
+  background: transparent !important;
+}
+
+/* Dropdown menus */
+body:not(.theme--dark) .dropdown-target.menu,
+body:not(.theme--dark) .nav__dropdown .menu {
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: saturate(180%) blur(20px) !important;
+  border: 1px solid var(--apple-border) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12) !important;
+  padding: 6px !important;
+  overflow: hidden;
+}
+
+body:not(.theme--dark) .dropdown-target .menu__link {
+  border-radius: 8px !important;
+  color: var(--apple-text) !important;
+  transition: background-color 0.15s ease !important;
+}
+
+body:not(.theme--dark) .dropdown-target .menu__link:hover {
+  background-color: rgba(0, 113, 227, 0.08) !important;
+  color: var(--apple-blue) !important;
+}
+
+/* Main Cards (.section) */
+body:not(.theme--dark) .section {
+  background-color: var(--apple-surface) !important;
+  border-radius: var(--apple-radius-card) !important;
+  border: 1px solid var(--apple-border) !important;
+  box-shadow: var(--apple-shadow-card) !important;
+  overflow: hidden;
+  margin-bottom: 20px !important;
+}
+
+body:not(.theme--dark) .section__header {
+  background: transparent !important;
+  border-bottom: 1px solid var(--apple-border) !important;
+  padding: 18px 24px 14px !important;
+}
+
+body:not(.theme--dark) .section__title {
+  color: var(--apple-text) !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+}
+
+body:not(.theme--dark) .section__body {
+  padding: 20px 24px !important;
+}
+
+/* Buttons */
+body:not(.theme--dark) .button,
+body:not(.theme--dark) input[type="submit"].button {
+  border-radius: var(--apple-radius-pill) !important;
+  font-weight: 500 !important;
+  transition: all 0.18s ease !important;
+  box-shadow: none !important;
+}
+
+body:not(.theme--dark) .button.primary {
+  background-color: var(--apple-blue) !important;
+  border-color: var(--apple-blue) !important;
+  color: #FFFFFF !important;
+}
+
+body:not(.theme--dark) .button.primary:hover {
+  background-color: var(--apple-blue-hover) !important;
+  border-color: var(--apple-blue-hover) !important;
+}
+
+body:not(.theme--dark) .button.rounded {
+  border-radius: var(--apple-radius-pill) !important;
+}
+
+/* Inputs & Textareas */
+body:not(.theme--dark) .textbox,
+body:not(.theme--dark) .select,
+body:not(.theme--dark) input[type="text"],
+body:not(.theme--dark) input[type="password"],
+body:not(.theme--dark) input[type="email"],
+body:not(.theme--dark) input[type="search"],
+body:not(.theme--dark) textarea {
+  border-radius: 10px !important;
+  border: 1px solid var(--apple-border-strong) !important;
+  background-color: var(--apple-surface) !important;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease !important;
+}
+
+body:not(.theme--dark) .textbox:focus,
+body:not(.theme--dark) input[type="text"]:focus,
+body:not(.theme--dark) input[type="password"]:focus,
+body:not(.theme--dark) input[type="email"]:focus,
+body:not(.theme--dark) textarea:focus {
+  border-color: var(--apple-blue) !important;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15) !important;
+  outline: none !important;
+}
+
+/* Data Tables */
+body:not(.theme--dark) .data-table {
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+}
+
+body:not(.theme--dark) .data-table thead th {
+  background-color: var(--apple-surface-subtle) !important;
+  color: var(--apple-text-secondary) !important;
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  border-bottom: 1px solid var(--apple-border) !important;
+  padding: 12px 14px !important;
+}
+
+body:not(.theme--dark) .data-table tbody tr {
+  transition: background-color 0.15s ease !important;
+}
+
+body:not(.theme--dark) .data-table tbody tr:hover {
+  background-color: rgba(0, 113, 227, 0.03) !important;
+}
+
+body:not(.theme--dark) .data-table tbody td {
+  border-bottom: 1px solid var(--apple-border) !important;
+  padding: 12px 14px !important;
+}
+
+/* Tags & Badges */
+body:not(.theme--dark) .problem__tag-link,
+body:not(.theme--dark) .badge {
+  border-radius: var(--apple-radius-pill) !important;
+}
+
+/* Code blocks & Problem Markdown readability */
+body:not(.theme--dark) .typo pre,
+body:not(.theme--dark) .typo code {
+  border-radius: 10px !important;
+}
+
+/* Footer subtle Apple look */
+body:not(.theme--dark) .footer {
+  background: transparent !important;
+  color: var(--apple-text-secondary) !important;
+  border-top: 1px solid var(--apple-border) !important;
+}
