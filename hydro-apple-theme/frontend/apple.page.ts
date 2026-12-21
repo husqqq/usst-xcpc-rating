@@ -12,7 +12,6 @@
       secondary.querySelectorAll<HTMLLIElement>(':scope > .nav__list-item').forEach((li) => {
         if (li.querySelector('.icon-global')) {
           li.classList.add('usstoj-hide-lang');
-          li.style.display = 'none';
         }
       });
 
@@ -31,31 +30,16 @@
         a.href = '/';
         a.className = 'nav__item usstoj-nav-badge';
         a.title = 'USSTOJ';
-        a.style.padding = '0 10px';
         const img = document.createElement('img');
         img.src = '/usstoj-icon.png';
         img.alt = 'USSTOJ';
         img.width = 26;
         img.height = 26;
-        img.style.objectFit = 'contain';
-        img.style.display = 'block';
         a.appendChild(img);
         li.appendChild(a);
         secondary.appendChild(li);
       }
     }
-
-    // Ensure empty "More" overflow trigger stays hidden if it has no child menu items
-    const syncMoreVisibility = () => {
-      const moreTrigger = document.querySelector<HTMLLIElement>('.nav__list--main > .nav_more');
-      const moreMenu = document.querySelector<HTMLOListElement>('#menu-nav-more');
-      if (moreTrigger && moreMenu && moreMenu.children.length === 0) {
-        moreTrigger.style.display = 'none';
-      }
-    };
-    syncMoreVisibility();
-    window.setTimeout(syncMoreVisibility, 150);
-    window.setTimeout(syncMoreVisibility, 800);
   };
 
   const enhanceAuthPages = () => {
@@ -63,11 +47,6 @@
     if (!['user_login', 'user_register', 'user_register_with_code', 'user_lostpass', 'user_lostpass_with_code'].includes(page)) return;
     const box = document.querySelector<HTMLDivElement>('.immersive--content');
     if (!box) return;
-
-    // Strip inline white color on checkbox labels designed for Hydro's old dark background
-    box.querySelectorAll<HTMLElement>('[style*="color:#fff"], [style*="color: #fff"]').forEach((el) => {
-      el.style.removeProperty('color');
-    });
 
     if (!box.querySelector('.ap-auth-brand')) {
       const brand = document.createElement('div');
@@ -156,7 +135,7 @@
     document.querySelectorAll<HTMLDivElement>('.section.side').forEach((sec) => {
       const list = sec.querySelector<HTMLUListElement>('ul.group-list');
       if (list && list.children.length === 0) {
-        sec.style.display = 'none';
+        sec.hidden = true;
       }
     });
   };
