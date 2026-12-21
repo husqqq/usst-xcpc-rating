@@ -40,6 +40,9 @@ from app.models import (
     ExternalContest,
     ExternalContestResult,
     ExternalRating,
+    Problem,
+    ProblemSheet,
+    ProblemSheetItem,
     UpcomingOfflineContest,
     HonorAward,
     HonorAwardMember,
@@ -47,6 +50,7 @@ from app.models import (
     Season,
     User,
     UserAvatar,
+    UserProblemSolve,
 )
 from app.platforms.atcoder import atcoder_color_from_rating
 from app.platforms.codeforces import cf_rank_from_rating
@@ -865,6 +869,295 @@ def _seed_nowcoder(db: Session, user: User, idx: int, skill: int) -> None:
     ))
 
 
+def _seed_hydro(db: Session, user: User, idx: int, skill: int) -> None:
+    rng = random.Random(RNG_SEED + 700 + idx)
+    handle = f"demo_oj_{idx:02d}"
+    user.hydro_handle = handle
+    now = datetime.now(CN_TZ)
+    ac: dict[str, int] = {}
+    daily_probs: dict[str, list[str]] = {}
+    solved_probs: dict[str, list] = {}
+    for day_offset in range(90, -1, -1):
+        if rng.random() > min(0.38, 0.14 + (skill - 1100) / 4000.0):
+            continue
+        dt = now - timedelta(days=day_offset)
+        day_str = dt.date().isoformat()
+        count = rng.randint(1, 3)
+        pkeys = sorted({f"P{1000 + rng.randint(1, 180)}" for _ in range(count)})
+        ac[day_str] = len(pkeys)
+        daily_probs[day_str] = pkeys
+        for pk in pkeys:
+            if pk not in solved_probs:
+                solved_probs[pk] = [int(dt.timestamp())]
+    db.add(ExternalRating(
+        user_id=user.id,
+        platform="hydro",
+        handle=handle,
+        is_primary=True,
+        current_rating=None,
+        max_rating=None,
+        rank_title="USSTOJ",
+        history_json=[],
+        stats_json={
+            "total_solved": len(solved_probs),
+            "total_submissions": len(solved_probs) * 2,
+            "ac_submissions": len(solved_probs),
+            "solved_7d": sum(v for d, v in ac.items() if d >= (now - timedelta(days=7)).date().isoformat()),
+            "solved_30d": sum(v for d, v in ac.items() if d >= (now - timedelta(days=30)).date().isoformat()),
+            "daily_ac": ac,
+            "daily_ac_problems": daily_probs,
+            "solved_problems": solved_probs,
+        },
+        sync_status="ok",
+        synced_at=now,
+    ))
+
+
+def _seed_problems_and_sheets(
+    db: Session,
+    users_by_sid: dict[str, User],
+    skills_by_sid: dict[str, int],
+) -> tuple[int, int, int]:
+    """Seed multi-platform curated problems, realistic member solves, and problem sheets."""
+    rng = random.Random(RNG_SEED + 9001)
+    now = datetime.now(CN_TZ).replace(microsecond=0)
+    admin = db.scalar(select(User).where(User.role == "admin"))
+    admin_id = admin.id if admin else None
+
+    # Tuple: (platform, problem_key, title, url, contest_id, official_diff, official_score, manual_diff, tags)
+    problem_specs: list[tuple[str, str, str, str, str | None, int | None, int | None, int | None, list[str]]] = [
+        # USSTOJ (Hydro)
+        ("hydro", "P1001", "校赛热身：区间求和与差分", "http://10.16.2.20:8080/p/P1001", None, None, None, 1400, ["基础", "前缀和"]),
+        ("hydro", "P1004", "集训队排班贪心", "http://10.16.2.20:8080/p/P1004", None, None, None, 1600, ["贪心", "排序"]),
+        ("hydro", "P1008", "校园导航最短路径", "http://10.16.2.20:8080/p/P1008", None, None, None, 1700, ["图论", "最短路"]),
+        ("hydro", "P1012", "矩阵快速幂与递推", "http://10.16.2.20:8080/p/P1012", None, None, None, 1850, ["数学", "矩阵"]),
+        ("hydro", "P1019", "树上路径异或查询", "http://10.16.2.20:8080/p/P1019", None, None, None, 2000, ["树", "数据结构"]),
+        ("hydro", "P1026", "简单通信题（两轮编解码）", "http://10.16.2.20:8080/p/P1026", None, None, None, 2100, ["构造", "通信"]),
+        ("hydro", "P1035", "动态维护区间最大子段和", "http://10.16.2.20:8080/p/P1035", None, None, None, 2200, ["线段树", "数据结构"]),
+        ("hydro", "P1052", "蓝桥杯校选：子串统计", "http://10.16.2.20:8080/p/P1052", None, None, None, 1650, ["蓝桥杯", "字符串"]),
+        ("hydro", "P1056", "蓝桥杯校选：状态压缩旅行", "http://10.16.2.20:8080/p/P1056", None, None, None, 1900, ["蓝桥杯", "状压DP"]),
+        ("hydro", "P1061", "蓝桥杯校选：树上背包优化", "http://10.16.2.20:8080/p/P1061", None, None, None, None, ["蓝桥杯", "树形DP"]),
+        ("hydro", "P2616", "蓝桥杯省赛：日期与周期枚举", "http://10.16.2.20:8080/p/P2616", None, None, None, 1500, ["蓝桥杯", "模拟"]),
+        ("hydro", "P2624", "蓝桥杯国赛：双指针与滑窗", "http://10.16.2.20:8080/p/P2624", None, None, None, None, ["蓝桥杯", "双指针"]),
+        ("hydro", "P1066", "NCPC 2024：几何凸包校验", "http://10.16.2.20:8080/p/P1066", None, None, None, 2400, ["计算几何", "ICPC"]),
+        # Codeforces
+        ("codeforces", "1900C", "Anji's Binary Tree", "https://codeforces.com/problemset/problem/1900/C", "1900", 1300, None, None, ["dfs and similar", "dp", "trees"]),
+        ("codeforces", "1920C", "Partitioning the Array", "https://codeforces.com/problemset/problem/1920/C", "1920", 1600, None, None, ["math", "number theory"]),
+        ("codeforces", "1955E", "Long Inversions", "https://codeforces.com/problemset/problem/1955/E", "1955", 1700, None, None, ["greedy", "data structures"]),
+        ("codeforces", "1985G", "D-Function", "https://codeforces.com/problemset/problem/1985/G", "1985", 1600, None, None, ["combinatorics", "math"]),
+        ("codeforces", "1996F", "Bomb", "https://codeforces.com/problemset/problem/1996/F", "1996", 1900, None, None, ["binary search", "greedy"]),
+        ("codeforces", "2009F", "Firefly's Queries", "https://codeforces.com/problemset/problem/2009/F", "2009", 1700, None, None, ["implementation", "math"]),
+        ("codeforces", "2025D", "Attribute Checks", "https://codeforces.com/problemset/problem/2025/D", "2025", 1800, None, None, ["dp", "data structures"]),
+        ("codeforces", "2033F", "Kosuke's Sloth", "https://codeforces.com/problemset/problem/2033/F", "2033", 1800, None, None, ["math", "number theory"]),
+        ("codeforces", "2044G1", "Medium Demon Problem (easy)", "https://codeforces.com/problemset/problem/2044/G1", "2044", 1700, None, None, ["graphs", "trees"]),
+        ("codeforces", "1857G", "Counting Graphs", "https://codeforces.com/problemset/problem/1857/G", "1857", 2000, None, None, ["dsu", "graphs", "combinatorics"]),
+        ("codeforces", "1974G", "Money Buys Less Happiness Now", "https://codeforces.com/problemset/problem/1974/G", "1974", 2100, None, None, ["greedy", "data structures"]),
+        ("codeforces", "1946E", "Girl Permutation", "https://codeforces.com/problemset/problem/1946/E", "1946", 2200, None, None, ["combinatorics", "math"]),
+        ("codeforces", "1919F1", "Wine Factory (Easy Version)", "https://codeforces.com/problemset/problem/1919/F1", "1919", 2400, None, None, ["data structures", "dp"]),
+        # AtCoder (official score scale: 450->0.1, 550->0.3, 625->0.4, 750->0.5)
+        ("atcoder", "abc350_d", "New Friends", "https://atcoder.jp/contests/abc350/tasks/abc350_d", "abc350", None, 400, None, ["dsu", "graphs"]),
+        ("atcoder", "abc350_e", "Toward 0", "https://atcoder.jp/contests/abc350/tasks/abc350_e", "abc350", None, 475, None, ["dp", "expected value"]),
+        ("atcoder", "abc362_e", "Count Arithmetic Subsequences", "https://atcoder.jp/contests/abc362/tasks/abc362_e", "abc362", None, 500, None, ["dp"]),
+        ("atcoder", "abc370_e", "Avoid K Partition", "https://atcoder.jp/contests/abc370/tasks/abc370_e", "abc370", None, 525, None, ["dp", "prefix sum"]),
+        ("atcoder", "abc375_f", "Road Closed", "https://atcoder.jp/contests/abc375/tasks/abc375_f", "abc375", None, 550, None, ["graphs", "shortest path"]),
+        ("atcoder", "abc380_f", "Exchange Game", "https://atcoder.jp/contests/abc380/tasks/abc380_f", "abc380", None, 600, None, ["bitmask dp", "game"]),
+        ("atcoder", "abc385_g", "Counting Buildings", "https://atcoder.jp/contests/abc385/tasks/abc385_g", "abc385", None, 625, None, ["combinatorics", "ntt"]),
+        ("atcoder", "arc178_c", "Sum of Abs 2", "https://atcoder.jp/contests/arc178/tasks/arc178_c", "arc178", None, 650, None, ["dp", "math"]),
+        ("atcoder", "arc180_d", "Division into 3", "https://atcoder.jp/contests/arc180/tasks/arc180_d", "arc180", None, 750, None, ["segment tree", "greedy"]),
+        # NowCoder
+        ("nowcoder", "274123", "小红的树上染色方案", "https://ac.nowcoder.com/acm/problem/274123", None, 1600, None, None, ["树", "DP"]),
+        ("nowcoder", "275410", "区间反转与最长连续段", "https://ac.nowcoder.com/acm/problem/275410", None, 1800, None, None, ["线段树", "模拟"]),
+        ("nowcoder", "278902", "蓝桥模拟：矩阵子块和", "https://ac.nowcoder.com/acm/problem/278902", None, None, None, 1750, ["前缀和", "蓝桥杯"]),
+        ("nowcoder", "281330", "多源 BFS 与分层图", "https://ac.nowcoder.com/acm/problem/281330", None, 2000, None, None, ["图论", "BFS"]),
+    ]
+
+    problems_by_key: dict[tuple[str, str], Problem] = {}
+    for platform, pkey, title, url, cid, off_diff, off_score, man_diff, tags in problem_specs:
+        prob = Problem(
+            platform=platform,
+            problem_key=pkey,
+            title=title,
+            url=url,
+            contest_external_id=cid,
+            official_difficulty=off_diff,
+            official_score=off_score,
+            manual_difficulty=man_diff,
+            manual_difficulty_by=admin_id if man_diff is not None else None,
+            manual_difficulty_at=now - timedelta(days=5) if man_diff is not None else None,
+            tags_json=tags,
+            meta_synced_at=now,
+        )
+        db.add(prob)
+        problems_by_key[(platform, pkey)] = prob
+
+    db.flush()
+
+    # Seed realistic UserProblemSolve rows across active members so both single-problem
+    # 0.1-step practice points (today / this week / season) and sheet progress bars populate nicely.
+    solve_count = 0
+    all_probs = list(problems_by_key.values())
+    for sid, user in users_by_sid.items():
+        if not user.is_active:
+            continue
+        skill = skills_by_sid[sid]
+        today_budget = 2 if skill >= 1650 else 1
+        today_used = 0
+        for idx_p, prob in enumerate(all_probs):
+            # Skip platform if member has no handle bound for that platform
+            if prob.platform == "codeforces" and not user.cf_handle:
+                continue
+            if prob.platform == "atcoder" and not user.atcoder_handle:
+                continue
+            if prob.platform == "nowcoder" and not user.nowcoder_handle:
+                continue
+            if prob.platform == "hydro" and not user.hydro_handle:
+                continue
+
+            est_diff = prob.manual_difficulty or prob.official_difficulty or (
+                1200 + (prob.official_score - 300) * 3 if prob.official_score else 1600
+            )
+            solve_prob = max(0.08, min(0.88, 0.58 + (skill - est_diff) / 900.0))
+            if rng.random() > solve_prob:
+                continue
+
+            if today_used < today_budget and est_diff >= 1600 and idx_p % 5 == 0:
+                ac_at = now - timedelta(minutes=rng.randint(15, 240))
+                today_used += 1
+            elif idx_p == 0 and rng.random() < 0.35:
+                # Pre-season AC (still marks solved on sheet, but excluded from 2026 season points)
+                ac_at = datetime(2026, 8, rng.randint(5, 25), 15, 30, tzinfo=CN_TZ)
+            else:
+                days_ago = rng.randint(1, 35)
+                ac_at = now - timedelta(days=days_ago, hours=rng.randint(1, 14), minutes=rng.randint(0, 59))
+
+            handle = (
+                user.cf_handle if prob.platform == "codeforces"
+                else user.atcoder_handle if prob.platform == "atcoder"
+                else user.nowcoder_handle if prob.platform == "nowcoder"
+                else user.hydro_handle
+            )
+            db.add(UserProblemSolve(
+                user_id=user.id,
+                platform=prob.platform,
+                problem_key=prob.problem_key,
+                first_ac_at=ac_at,
+                source_handle=handle,
+                synced_at=now,
+            ))
+            solve_count += 1
+
+    # Seed 3 published sheets + 1 draft sheet
+    sheet_specs = [
+        dict(
+            slug="2026-freshman-foundation",
+            title="2026 集训队基础入门题单",
+            summary="面向新生与基础巩固，涵盖模拟、贪心、二分与基础图论，穿插 USSTOJ / CF / AtCoder / 牛客精选。",
+            description_md="建议按章节顺序刷题。校内 USSTOJ 题目点击即可直接跳转做题，提交 AC 后同步账号即可自动点亮进度与计算 0.1 分单题训练分。",
+            tags=["基础", "新生", "贪心", "图论"],
+            sort_order=1,
+            is_published=True,
+            items=[
+                ("一、校内热身与模拟", "hydro", "P1001", "差分模板，注意开 long long"),
+                ("一、校内热身与模拟", "codeforces", "1900C", "二叉树基础 DFS，适合热身"),
+                ("一、校内热身与模拟", "hydro", "P1004", "经典排序贪心，已手动定级 1600（+0.1）"),
+                ("一、校内热身与模拟", "atcoder", "abc350_d", "并查集连通块计数"),
+                ("二、二分与贪心策略", "codeforces", "1920C", "数论同余 + 枚举因数"),
+                ("二、二分与贪心策略", "codeforces", "1955E", "差分维护翻转状态"),
+                ("二、二分与贪心策略", "codeforces", "1985G", "数位进位性质 + 快速幂"),
+                ("二、二分与贪心策略", "codeforces", "1996F", "二分阈值 + 等差数列求和"),
+                ("三、基础搜索与最短路", "hydro", "P1008", "Dijkstra 模板，注意重边"),
+                ("三、基础搜索与最短路", "atcoder", "abc375_f", "倒序加边 + Floyd（Score 550 → +0.3）"),
+                ("三、基础搜索与最短路", "nowcoder", "281330", "分层图最短路经典建模"),
+            ],
+        ),
+        dict(
+            slug="dp-and-ds-core",
+            title="动态规划与数据结构进阶",
+            summary="针对 1700–2400 分段强化训练：状态压缩 DP、期望 DP、线段树与离线查询。",
+            description_md="本题单大部分题目位于 1800+ 分段，完成后可稳定获得 0.3 ~ 0.5 单题训练分（若题目属于本赛季有效线上赛，则自动互斥不重复计分）。",
+            tags=["DP", "数据结构", "进阶"],
+            sort_order=2,
+            is_published=True,
+            items=[
+                ("一、DP 建模与优化", "atcoder", "abc350_e", "记忆化期望 DP（Score 475 → +0.1）"),
+                ("一、DP 建模与优化", "atcoder", "abc362_e", "公差状态转移"),
+                ("一、DP 建模与优化", "atcoder", "abc370_e", "前缀和哈希优化 DP"),
+                ("一、DP 建模与优化", "codeforces", "2025D", "差分优化二维状态"),
+                ("一、DP 建模与优化", "atcoder", "abc380_f", "三进制状压博弈 DP（Score 600 → +0.3）"),
+                ("二、树上与组合进阶", "nowcoder", "274123", "基础树形 DP 计数"),
+                ("二、树上与组合进阶", "codeforces", "1857G", "按边权排序 + 并查集合并（2000 → +0.4）"),
+                ("二、树上与组合进阶", "atcoder", "arc178_c", "完全背包转化（Score 650 → +0.4）"),
+                ("二、树上与组合进阶", "codeforces", "1946E", "前后缀最大值组合计数"),
+                ("三、线段树与高压数据结构", "hydro", "P1019", "树链剖分 / 欧拉序 + 异或"),
+                ("三、线段树与高压数据结构", "hydro", "P1035", "GSS 经典线段树维护四元组"),
+                ("三、线段树与高压数据结构", "atcoder", "arc180_d", "分情况讨论 + 线段树（Score 750 → +0.5）"),
+                ("三、线段树与高压数据结构", "codeforces", "1919F1", "线段树维护分段线性函数（2400 → +0.5）"),
+            ],
+        ),
+        dict(
+            slug="lanqiao-and-school-sprint",
+            title="蓝桥杯 & 校赛真题精选",
+            summary="汇总 USSTOJ 校内历年蓝桥杯选拔赛与新生赛高频考点，含未定级题目示例供教练内联标定。",
+            description_md="重点覆盖省赛 / 国赛高频模拟、双指针、状压与树形背包。标有「未定级」的题目可由管理员直接在题单页点击设定 CF 标尺难度。",
+            tags=["蓝桥杯", "校赛", "USSTOJ"],
+            sort_order=3,
+            is_published=True,
+            items=[
+                ("一、历年校内选拔精选", "hydro", "P2616", "蓝桥杯日期枚举防坑指南"),
+                ("一、历年校内选拔精选", "hydro", "P1052", "字符串哈希 / KMP 均可"),
+                ("一、历年校内选拔精选", "hydro", "P1012", "矩阵快速幂求第 N 项"),
+                ("一、历年校内选拔精选", "nowcoder", "278902", "二维前缀和枚举"),
+                ("二、蓝桥杯高频压轴", "hydro", "P1056", "N <= 20 状压 DP 模板"),
+                ("二、蓝桥杯高频压轴", "hydro", "P1061", "未定级示例：管理员可直接在页面内联定级"),
+                ("二、蓝桥杯高频压轴", "hydro", "P2624", "未定级示例：滑动窗口维护频次"),
+                ("二、蓝桥杯高频压轴", "nowcoder", "275410", "线段树维护 01 翻转"),
+            ],
+        ),
+        dict(
+            slug="winter-regional-draft",
+            title="寒假区域赛模拟补题（草稿）",
+            summary="尚未发布的内部草稿题单，用于演示管理员「包含草稿」筛选与发布前编辑。",
+            description_md="仅管理员可见，整理完题解备注后再勾选「发布题单」。",
+            tags=["区域赛", "草稿"],
+            sort_order=4,
+            is_published=False,
+            items=[
+                ("模拟赛补题", "hydro", "P1026", "校内两轮通信题机制演示"),
+                ("模拟赛补题", "hydro", "P1066", "NCPC 2024 几何压轴（2400 → +0.5）"),
+                ("模拟赛补题", "codeforces", "1974G", "反悔贪心模板"),
+                ("模拟赛补题", "codeforces", "2033F", "斐波那契循环节"),
+                ("模拟赛补题", "atcoder", "abc385_g", "第一类斯特林数 / 分治 NTT"),
+            ],
+        ),
+    ]
+
+    for spec in sheet_specs:
+        sheet = ProblemSheet(
+            slug=spec["slug"],
+            title=spec["title"],
+            summary=spec["summary"],
+            description_md=spec["description_md"],
+            tags_json=spec["tags"],
+            sort_order=spec["sort_order"],
+            is_published=spec["is_published"],
+            created_by=admin_id,
+        )
+        db.add(sheet)
+        db.flush()
+        for order_idx, (sec_name, platform, pkey, note) in enumerate(spec["items"]):
+            prob = problems_by_key[(platform, pkey)]
+            db.add(ProblemSheetItem(
+                sheet_id=sheet.id,
+                problem_id=prob.id,
+                section_name=sec_name,
+                sort_order=order_idx,
+                note=note,
+            ))
+
+    db.flush()
+    return len(problems_by_key), solve_count, len(sheet_specs)
+
+
 def _seed_calendar(db: Session) -> None:
     now = datetime.now(CN_TZ).replace(second=0, microsecond=0)
     db.add(UpcomingOfflineContest(
@@ -959,11 +1252,12 @@ def seed_mock_data(*, reset: bool = False) -> None:
         if reset:
             db.execute(
                 text(
-                    "TRUNCATE TABLE upcoming_offline_contests, external_contest_results, external_contests, "
+                    "TRUNCATE TABLE problem_sheet_items, problem_sheets, user_problem_solves, problems, "
+                    "upcoming_offline_contests, external_contest_results, external_contests, "
                     "season_practice_ratings, season_leaderboard_snapshots, user_avatars, "
                     "honor_award_members, honor_awards, honor_contests, "
                     "external_ratings, season_ratings, rating_history, "
-                    "contest_entries, contests, seasons, users RESTART IDENTITY CASCADE"
+                    "contest_entries, contests, seasons, system_settings, users RESTART IDENTITY CASCADE"
                 )
             )
             db.commit()
@@ -1023,6 +1317,9 @@ def seed_mock_data(*, reset: bool = False) -> None:
 
             if idx <= 18:
                 _seed_nowcoder(db, user, idx, skill)
+
+            if idx <= 20:
+                _seed_hydro(db, user, idx, skill)
 
             if cf_primary is not None and cf_base is not None:
                 cur, mx, title, hist, stats = _build_cf_mock_payload(rng, cf_base, idx, is_secondary=False)
@@ -1203,9 +1500,12 @@ def seed_mock_data(*, reset: bool = False) -> None:
         db.flush()
         s2026_records = recalculate_season(db, season_2026.id)
 
-        # 4. Seed Honors Wall & Online Contests + Practice Ratings
+        # 4. Seed Honors Wall, Online Contests, Problems & Sheets, and Practice Ratings
         awards_count = _seed_honors(db, users_by_sid)
         _seed_calendar(db)
+        problems_count, solves_count, sheets_count = _seed_problems_and_sheets(
+            db, users_by_sid, skills_by_sid
+        )
         practice_users = recalculate_season_practice_ratings(db)
 
         db.commit()
@@ -1216,6 +1516,7 @@ def seed_mock_data(*, reset: bool = False) -> None:
     print(f"  - Archived season: 2025 秋季集训赛季 (5 contests, frozen snapshot={frozen_count} rows)")
     print(f"  - Active season:   2026 秋季新生训练赛 (8 contests, {s2026_records} rating history rows, {practice_users} users with practice rating)")
     print(f"  - Honors wall:     {awards_count} awards across XCPC / GPLT / Lanqiao")
+    print(f"  - Problem sheets:  {sheets_count} sheets (3 published + 1 draft), {problems_count} curated problems, {solves_count} member solves")
 
 
 def main() -> None:
