@@ -1064,7 +1064,10 @@ html.layout--immersive .main {
 
 .dialog--signin__side {
   color: #FFFFFF !important;
-  padding: 40px 32px !important;
+  width: 18.125rem !important;
+  right: 0 !important;
+  box-sizing: border-box !important;
+  padding: 36px 28px !important;
   display: flex !important;
   flex-direction: column !important;
   justify-content: center !important;
@@ -1339,11 +1342,14 @@ html.theme--dark .section__tab-header .section__tab-header-item:not(.tab--active
 }
 
 .profile-header .section__tab-header-item:not(.tab--active):not(.selected),
-.profile-header .section__tab-header .section__tab-header-item:not(.tab--active):not(.selected) {
+.profile-header .section__tab-header .section__tab-header-item:not(.tab--active):not(.selected),
+.section__tab-container.immersive .section__tab-header-item:not(.tab--active):not(.selected),
+.section__tab-container.immersive .section__tab-header .section__tab-header-item:not(.tab--active):not(.selected) {
   color: rgba(255, 255, 255, 0.88) !important;
 }
 
-.profile-header .section__tab-header-item:not(.tab--active):not(.selected):hover {
+.profile-header .section__tab-header-item:not(.tab--active):not(.selected):hover,
+.section__tab-container.immersive .section__tab-header-item:not(.tab--active):not(.selected):hover {
   background: rgba(255, 255, 255, 0.16) !important;
   color: #FFFFFF !important;
 }
