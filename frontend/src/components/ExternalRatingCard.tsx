@@ -3,7 +3,8 @@ import type { ExternalRatingOut } from '../types'
 import { getExternalProfileUrl, getExternalRatingTier } from '../utils/colors'
 
 interface ExternalRatingCardProps {
-  platform: 'codeforces' | 'atcoder' | 'nowcoder'
+  solved?: number
+  platform: 'codeforces' | 'atcoder' | 'nowcoder' | 'hydro'
   handles: string[]
   accounts: ExternalRatingOut[]
 }
@@ -27,7 +28,26 @@ function formatHandleLabel(
   return handle
 }
 
-export function ExternalRatingCard({ platform, handles, accounts }: ExternalRatingCardProps) {
+export function ExternalRatingCard({ platform, handles, accounts, solved }: ExternalRatingCardProps) {
+  if (platform === 'hydro')
+    return (
+      <section className="apple-card space-y-3 p-6">
+        <span className="rounded-lg bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-800">USSTOJ</span>
+        <h3 className="text-xl font-semibold">累计通过 {solved ?? 0} 题</h3>
+        {!handles.length && <p className="text-sm text-[#6E6E73]">尚未绑定校内 OJ</p>}
+        {handles.map((h) => {
+          const a = accounts.find((x) => x.handle === h)
+          return (
+            <div key={h} className="flex flex-wrap justify-between gap-2 text-sm">
+              <b>{h}</b>
+              <span title={a?.last_error ?? ''}>
+                {a?.sync_status ?? '待同步'} · {String(a?.stats_json?.total_solved ?? '—')} 题
+              </span>
+            </div>
+          )
+        })}
+      </section>
+    )
   const label = PLATFORM_LABELS[platform]
 
   // Merge account records with any fallback handle strings so order stays consistent (primary first).
@@ -77,10 +97,7 @@ export function ExternalRatingCard({ platform, handles, accounts }: ExternalRati
       ) : (
         <div className="mt-3 flex flex-1 flex-col">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <span
-              className="text-4xl font-bold tracking-tight tabular-nums"
-              style={{ color: primaryTier.color }}
-            >
+            <span className="text-4xl font-bold tracking-tight tabular-nums" style={{ color: primaryTier.color }}>
               {primary.data?.current_rating ?? 'Unrated'}
             </span>
             <span className="whitespace-nowrap text-base font-medium" style={{ color: primaryTier.color }}>

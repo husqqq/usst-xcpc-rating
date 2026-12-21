@@ -1,4 +1,6 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { SheetsPage } from './pages/SheetsPage'
+import { SheetDetailPage } from './pages/SheetDetailPage'
 import { Navbar } from './components/Navbar'
 import { AuthProvider } from './context/AuthContext'
 import { AdminPage } from './pages/AdminPage'
@@ -27,6 +29,8 @@ export function App() {
               <Route path="/contests/:slug" element={<ContestDetailPage />} />
               <Route path="/online-contests" element={<OnlineContestsPage />} />
               <Route path="/online-contests/:platform/:externalId" element={<OnlineContestDetailPage />} />
+              <Route path="/sheets" element={<SheetsPage />} />
+              <Route path="/sheets/:slug" element={<SheetDetailPage />} />
               <Route path="/honors" element={<HonorsPage />} />
               <Route path="/u/:studentId" element={<ProfilePage />} />
               <Route path="/login" element={<LoginPage />} />

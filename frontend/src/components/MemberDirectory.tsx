@@ -8,17 +8,37 @@ interface Props {
   users: AdminMember[]
   busy: boolean
   onToggleActive: (member: AdminMember) => void
+  onHandles: (member: AdminMember, values: Partial<Record<HandleKey, string[]>>) => Promise<void>
   onUpdateGrade: (member: AdminMember, grade: string) => Promise<void>
   onUploadAvatar: (member: AdminMember, file: File) => Promise<void>
   onResetPassword: (studentId: string) => void
   onDelete: (member: AdminMember) => Promise<void>
 }
 
-const field = 'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none'
-const action = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50'
+const platforms = { cf: 'CF', atcoder: 'AtCoder', nowcoder: '牛客 UID', hydro: 'USSTOJ' }
+type HandleKey = `${keyof typeof platforms}_handles`
+const field =
+  'h-11 min-w-0 w-full rounded-2xl border border-black/10 bg-[#FAFAFC] px-3 text-base focus:border-[#0071E3] focus:bg-white focus:outline-none'
+const action =
+  'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50'
 const emptyFilters = { query: '', grade: '', status: '', participation: '' }
 
-export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, onUploadAvatar, onResetPassword, onDelete }: Props) {
+export function MemberDirectory({
+  users,
+  busy,
+  onHandles,
+  onToggleActive,
+  onUpdateGrade,
+  onUploadAvatar,
+  onResetPassword,
+  onDelete,
+}: Props) {
+  const [account, setAccount] = useState<AdminMember | null>(null)
+  const [saving, setSaving] = useState(false)
+  const handleDialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (account) handleDialog.current?.showModal()
+  }, [account])
   const [filters, setFilters] = useState(emptyFilters)
   const [target, setTarget] = useState<AdminMember | null>(null)
   const [gradeTarget, setGradeTarget] = useState<AdminMember | null>(null)
@@ -81,6 +101,8 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
       u.cf_handle,
       u.atcoder_handle,
       u.nowcoder_handle,
+      u.hydro_handle,
+      ...(u.hydro_handles ?? []),
       ...(u.cf_handles ?? []),
       ...(u.atcoder_handles ?? []),
       ...(u.nowcoder_handles ?? []),
@@ -110,7 +132,7 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
             <input
               type="search"
               aria-label="搜索学号、姓名或平台账号"
-              placeholder="学号、姓名、CF / ATC / 牛客"
+              placeholder="学号、姓名、CF / ATC / 牛客 / USSTOJ"
               value={filters.query}
               onChange={(e) => setFilters({ ...filters, query: e.target.value })}
               className={field + ' pl-10'}
@@ -123,8 +145,14 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
             onChange={(e) => setFilters({ ...filters, grade: e.target.value })}
           >
             <option value="">全部入学年级</option>
-            {filters.grade && !grades.includes(filters.grade) && <option value={filters.grade}>{filters.grade}</option>}
-            {grades.map((g) => <option key={g} value={g}>{g}</option>)}
+            {filters.grade && !grades.includes(filters.grade) && (
+              <option value={filters.grade}>{filters.grade}</option>
+            )}
+            {grades.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
           </select>
           <select
             aria-label="活跃状态"
@@ -158,13 +186,16 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
             <th className="px-3 py-3">年级</th>
             <th className="px-3 py-3">状态</th>
             <th className="px-3 py-3 text-center">参赛场次</th>
-            <th className="hidden px-3 py-3 lg:table-cell">CF / ATC / 牛客</th>
+            <th className="hidden px-3 py-3 lg:table-cell">CF / ATC / 牛客 / USSTOJ</th>
             <th className="px-5 py-3 text-right">操作</th>
           </tr>
         </thead>
         <tbody className="block divide-y divide-black/[0.06] md:table-row-group">
           {matches.map((u) => (
-            <tr key={u.id} className="grid grid-cols-2 items-center gap-2 border-black/[0.06] p-4 hover:bg-[#FAFAFC] md:table-row">
+            <tr
+              key={u.id}
+              className="grid grid-cols-2 items-center gap-2 border-black/[0.06] p-4 hover:bg-[#FAFAFC] md:table-row"
+            >
               <td className="md:px-5 md:py-3">
                 <div className="flex items-center gap-3">
                   <UserAvatar
@@ -217,10 +248,15 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
               <td className="col-span-2 font-mono text-sm break-all text-[#6E6E73] md:hidden lg:table-cell lg:max-w-52 lg:px-3">
                 {(u.cf_handles?.length ? u.cf_handles.join(', ') : u.cf_handle) || '—'} /{' '}
                 {(u.atcoder_handles?.length ? u.atcoder_handles.join(', ') : u.atcoder_handle) || '—'} /{' '}
-                {(u.nowcoder_handles?.length ? u.nowcoder_handles.join(', ') : u.nowcoder_handle) || '—'}
+                {(u.nowcoder_handles?.length ? u.nowcoder_handles.join(', ') : u.nowcoder_handle) || '—'} /{' '}
+                {(u.hydro_handles?.length ? u.hydro_handles.join(', ') : u.hydro_handle) || '—'}
               </td>
               <td className="col-span-2 md:px-3">
                 <div className="flex flex-wrap items-center justify-between md:justify-end">
+                  <button disabled={busy} className={action + ' text-[#0071E3]'} onClick={() => setAccount(u)}>
+                    <Pencil size={16} />
+                    外部账号
+                  </button>
                   <button
                     disabled={busy}
                     onClick={() => onToggleActive(u)}
@@ -259,6 +295,61 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
         </div>
       )}
       <dialog
+        ref={handleDialog}
+        onClose={() => setAccount(null)}
+        onCancel={(e) => {
+          if (saving) e.preventDefault()
+        }}
+        className="m-auto w-[min(480px,92vw)] rounded-3xl p-6 shadow-xl backdrop:bg-black/30"
+      >
+        {account && (
+          <form
+            className="space-y-4"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const values: Partial<Record<HandleKey, string[]>> = {}
+              for (const el of Array.from(e.currentTarget.elements)) {
+                if (el instanceof HTMLInputElement && el.value !== el.defaultValue)
+                  values[el.name as HandleKey] = el.value.split(/[，,;；\s]+/).filter(Boolean)
+              }
+              setSaving(true)
+              try {
+                if (Object.keys(values).length) await onHandles(account, values)
+                handleDialog.current?.close()
+              } catch (err) {
+                alert(String(err))
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            <h3 className="text-xl font-semibold">{account.display_name} · 外部账号</h3>
+            <p className="text-sm text-[#6E6E73]">多个账号用逗号或空格分隔，清空后保存即可解绑。</p>
+            {(Object.keys(platforms) as (keyof typeof platforms)[]).map((p) => {
+              const handles = account[`${p}_handles`]
+              return (
+                <label className="block text-sm" key={p}>
+                  {platforms[p]}
+                  <input
+                    name={p + '_handles'}
+                    className={field}
+                    defaultValue={handles?.length ? handles.join(', ') : (account[`${p}_handle`] ?? '')}
+                  />
+                </label>
+              )
+            })}
+            <div className="flex justify-end gap-4">
+              <button disabled={saving} type="button" onClick={() => handleDialog.current?.close()}>
+                取消
+              </button>
+              <button disabled={saving} className="rounded-full bg-[#0071E3] px-5 py-2 text-white">
+                保存
+              </button>
+            </div>
+          </form>
+        )}
+      </dialog>
+      <dialog
         ref={gradeDialog}
         aria-labelledby="edit-grade-title"
         onClose={() => setGradeTarget(null)}
@@ -270,9 +361,12 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
         {gradeTarget && (
           <form onSubmit={saveGrade} className="space-y-5">
             <div>
-              <h3 id="edit-grade-title" className="text-xl font-semibold">修改队员年级</h3>
+              <h3 id="edit-grade-title" className="text-xl font-semibold">
+                修改队员年级
+              </h3>
               <p className="mt-2 break-all font-medium">
-                {gradeTarget.display_name} · <span className="font-mono text-[#6E6E73]">{gradeTarget.student_id}</span>
+                {gradeTarget.display_name} ·{' '}
+                <span className="font-mono text-[#6E6E73]">{gradeTarget.student_id}</span>
               </p>
               <p className="mt-1 text-sm text-[#6E6E73]">当前年级：{gradeTarget.grade || '未填写'}</p>
             </div>
@@ -347,8 +441,12 @@ export function MemberDirectory({ users, busy, onToggleActive, onUpdateGrade, on
       >
         {target && (
           <>
-            <h3 id="delete-member-title" className="text-xl font-semibold">永久删除队员账号？</h3>
-            <p className="mt-4 break-all">{target.display_name} · {target.student_id}</p>
+            <h3 id="delete-member-title" className="text-xl font-semibold">
+              永久删除队员账号？
+            </h3>
+            <p className="mt-4 break-all">
+              {target.display_name} · {target.student_id}
+            </p>
             <p className="mt-2 text-base leading-relaxed text-[#6E6E73]">
               该账号没有参赛记录。删除后，账号和本地保存的训练数据将无法恢复，学号可重新使用。
             </p>

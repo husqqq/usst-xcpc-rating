@@ -1,3 +1,4 @@
+import { ProblemRulesCard } from './ProblemRules'
 import { useEffect, useRef, useState } from 'react'
 import {
   Calendar,
@@ -16,7 +17,7 @@ import {
   createDefaultPracticeConfig,
   formatTierStepsSummary,
   fromApiPracticeConfig,
-  roundHalf,
+  roundDeci,
   sortTierSteps,
   TIER_ORDER,
   toApiPracticeConfig,
@@ -182,9 +183,9 @@ export function AdminPracticePanel({
         lastExact && lastExact.match.kind === 'exact'
           ? {
               match: { kind: 'exact', count: lastExact.match.count + 1 },
-              points: roundHalf(lastExact.points + 0.5),
+              points: roundDeci(lastExact.points + 0.1),
             }
-          : { match: { kind: 'exact', count: 4 }, points: roundHalf((last?.points ?? 0.5) + 0.5) }
+          : { match: { kind: 'exact', count: 4 }, points: roundDeci((last?.points ?? 0) + 0.1) }
       return {
         ...prev,
         tiers: { ...prev.tiers, [tierKey]: { ...tier, steps: sortTierSteps([...sorted, nextStep]) } },
@@ -294,7 +295,7 @@ export function AdminPracticePanel({
                 className={`${inputCls} w-full font-mono`}
               />
               <p className="mt-1 text-[11px] text-[#86868B]">
-                仅统计该时间之后开赛的在线比赛；本赛季补往季老场不计分
+                线上赛按开赛时间判断，单题按首次 AC 时间判断
               </p>
             </div>
             <div>
@@ -313,14 +314,14 @@ export function AdminPracticePanel({
           <div className="grid gap-3 pt-1 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#6E6E73]">
-                每日上限（步长 0.5）
+                每日上限（步长 0.1）
               </label>
               <input
                 type="number"
-                step="0.5"
-                min="0.5"
+                step="0.1"
+                min="0"
                 value={config.dailyCap}
-                onChange={(e) => updateConfig((p) => ({ ...p, dailyCap: Number(e.target.value) || 0.5 }))}
+                onChange={(e) => updateConfig((p) => ({ ...p, dailyCap: roundDeci(Number(e.target.value)) }))}
                 className={`${inputCls} w-full font-mono font-semibold`}
               />
             </div>
@@ -330,10 +331,10 @@ export function AdminPracticePanel({
               </label>
               <input
                 type="number"
-                step="0.5"
-                min="0.5"
+                step="0.1"
+                min="0"
                 value={config.weeklyCap}
-                onChange={(e) => updateConfig((p) => ({ ...p, weeklyCap: Number(e.target.value) || 0.5 }))}
+                onChange={(e) => updateConfig((p) => ({ ...p, weeklyCap: roundDeci(Number(e.target.value)) }))}
                 className={`${inputCls} w-full font-mono font-semibold`}
               />
             </div>
@@ -343,10 +344,10 @@ export function AdminPracticePanel({
               </label>
               <input
                 type="number"
-                step="0.5"
-                min="1"
+                step="0.1"
+                min="0"
                 value={config.seasonCap}
-                onChange={(e) => updateConfig((p) => ({ ...p, seasonCap: Number(e.target.value) || 1 }))}
+                onChange={(e) => updateConfig((p) => ({ ...p, seasonCap: roundDeci(Number(e.target.value)) }))}
                 className={`${inputCls} w-full font-mono font-semibold`}
               />
             </div>
@@ -495,6 +496,9 @@ export function AdminPracticePanel({
         </div>
       </div>
 
+      {/* Section 2.5: Per-problem difficulty practice rules (full width) */}
+      <ProblemRulesCard config={config} change={(patch) => updateConfig((p) => ({ ...p, ...patch }))} />
+
       {/* Section 3: 13 Contest Tiers Editor */}
       {PLATFORM_GROUPS.map((group) => {
         const groupTiers = TIER_ORDER.map((k) => config.tiers[k]).filter((t) => t.platform === group.id)
@@ -594,14 +598,14 @@ export function AdminPracticePanel({
                             <span className="font-mono font-semibold text-emerald-700">+</span>
                             <input
                               type="number"
-                              step="0.5"
-                              min="0.5"
+                              step="0.1"
+                              min="0"
                               max="20"
                               value={step.points}
                               onChange={(e) =>
                                 updateTierStep(tier.key, idx, {
                                   ...step,
-                                  points: Math.max(0.5, Number(e.target.value) || 0.5),
+                                  points: Math.max(0, roundDeci(Number(e.target.value))),
                                 })
                               }
                               onBlur={() => sortTierStepsInPlace(tier.key)}

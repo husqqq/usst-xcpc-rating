@@ -1,11 +1,12 @@
-import { Award, FileSpreadsheet, Terminal, Users } from 'lucide-react'
+import { SheetImportGuide } from "./SheetImportGuide"
+import { BookOpen, Award, FileSpreadsheet, Terminal, Users } from 'lucide-react'
 import type { AdminMember } from '../types'
 import { HonorImportGuide } from './HonorImportGuide'
 import { ImportHelpGuide, type ImportFormatType } from './ImportHelpGuide'
 import { McpApiGuide } from './McpApiGuide'
 import { MemberImportGuide } from './MemberImportGuide'
 
-export type AdminDocSection = 'contests' | 'members' | 'honors' | 'mcp'
+export type AdminDocSection = 'contests' | 'members' | 'honors' | 'sheets' | 'mcp'
 
 interface AdminDocsPanelProps {
   section: AdminDocSection
@@ -40,6 +41,8 @@ const DOC_TABS: {
     icon: Award,
   },
   {
+    id:'sheets',label:'题单导入文档',desc:'章节、题号简写、难度与 AI 转换提示词',icon:BookOpen,
+  }, {
     id: 'mcp',
     label: 'MCP & API 文档',
     desc: '管理员 MCP 接入配置、32 个工具清单与 REST API 速查',
@@ -56,7 +59,7 @@ export function AdminDocsPanel({
 }: AdminDocsPanelProps) {
   return (
     <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {DOC_TABS.map((item) => {
           const Icon = item.icon
           const active = section === item.id
@@ -99,6 +102,7 @@ export function AdminDocsPanel({
       )}
       {section === 'members' && <MemberImportGuide />}
       {section === 'honors' && <HonorImportGuide />}
+      {section === 'sheets' && <SheetImportGuide />}
       {section === 'mcp' && <McpApiGuide />}
     </div>
   )

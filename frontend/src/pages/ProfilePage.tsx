@@ -141,7 +141,9 @@ export function ProfilePage() {
     : profile.user.nowcoder_handle
       ? [profile.user.nowcoder_handle]
       : ncAccounts.map((e) => e.handle)
-  const hasMultipleAccounts = cfHandles.length > 1 || acHandles.length > 1 || ncHandles.length > 1
+  const hydroAccounts=profile.external_ratings.filter(e=>e.platform==='hydro')
+  const hydroHandles=profile.user.hydro_handles?.length?profile.user.hydro_handles:profile.user.hydro_handle?[profile.user.hydro_handle]:hydroAccounts.map(e=>e.handle)
+  const hasMultipleAccounts = hydroHandles.length>1 || cfHandles.length > 1 || acHandles.length > 1 || ncHandles.length > 1
 
   return (
     <div className="space-y-8">
@@ -310,6 +312,7 @@ export function ProfilePage() {
         <ExternalRatingCard platform="codeforces" handles={cfHandles} accounts={cfAccounts} />
         <ExternalRatingCard platform="atcoder" handles={acHandles} accounts={acAccounts} />
         <ExternalRatingCard platform="nowcoder" handles={ncHandles} accounts={ncAccounts} />
+        <div className="md:col-span-2"><ExternalRatingCard platform="hydro" handles={hydroHandles} accounts={hydroAccounts} solved={profile.training_summary.hydro_solved}/></div>
       </div>
 
       {/* Season Online Practice Rating Breakdown */}
@@ -321,7 +324,7 @@ export function ProfilePage() {
           isCurrentSeason={profile.season.is_current}
           isFrozen={profile.season.is_frozen}
           isOwnProfile={isOwnProfile}
-          hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0}
+          hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0 || hydroHandles.length>0}
           onPracticeSynced={() => {
             if (!studentId) return
             api
@@ -335,7 +338,7 @@ export function ProfilePage() {
       {/* CF + AtCoder + NowCoder Combined Training Module: Overview, Heatmap, Tags & Difficulty */}
       <TrainingOverviewModule
         summary={profile.training_summary}
-        hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0}
+        hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0 || hydroHandles.length>0}
         hasMultipleAccounts={hasMultipleAccounts}
       />
 

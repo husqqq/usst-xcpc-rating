@@ -11,6 +11,7 @@ import {
 import { api } from '../api/client'
 import type { ImportFormatType } from '../components/ImportHelpGuide'
 import { AdminContestList } from '../components/AdminContestList'
+import { AdminSheetsPanel } from "../components/AdminSheetsPanel"
 import { AdminDocsPanel, type AdminDocSection } from '../components/AdminDocsPanel'
 import { AdminHonorsPanel } from '../components/AdminHonorsPanel'
 import { AdminLogsPanel } from '../components/AdminLogsPanel'
@@ -28,7 +29,7 @@ import type {
   SeasonOut,
 } from '../types'
 
-type AdminTab = 'contests' | 'users' | 'seasons' | 'practice' | 'honors' | 'logs' | 'docs'
+type AdminTab = 'contests' | 'users' | 'seasons' | 'sheets' | 'practice' | 'honors' | 'logs' | 'docs'
 const studentIdPattern = /^[0-9]{10}$/
 
 function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null) {
@@ -39,7 +40,7 @@ function nameMismatch(row: PreviewStandingRow, boundDisplayName?: string | null)
 
 export function AdminPage() {
   const { user, loading } = useAuth()
-  const [tab, setTab] = useState<AdminTab>('contests')
+  const [tab, setTab] = useState<AdminTab>(()=>new URLSearchParams(window.location.search).get('tab')==='sheets'?'sheets':'contests')
   const [docSection, setDocSection] = useState<AdminDocSection>('contests')
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -402,7 +403,7 @@ export function AdminPage() {
     try {
       const res = await api.adminSyncExternal()
       flash(
-        `同步完成：Codeforces 成功 ${res.codeforces?.ok ?? 0}/${res.codeforces?.total ?? 0}，AtCoder 成功 ${res.atcoder?.ok ?? 0}/${res.atcoder?.total ?? 0}，牛客 成功 ${res.nowcoder?.ok ?? 0}/${res.nowcoder?.total ?? 0}`
+        `同步完成：Codeforces 成功 ${res.codeforces?.ok ?? 0}/${res.codeforces?.total ?? 0}，AtCoder 成功 ${res.atcoder?.ok ?? 0}/${res.atcoder?.total ?? 0}，牛客 成功 ${res.nowcoder?.ok ?? 0}/${res.nowcoder?.total ?? 0}，USSTOJ 成功 ${res.hydro?.ok ?? 0}/${res.hydro?.total ?? 0}，已自动重算 ${res.practice_recalculated_users} 人训练分`
       )
     } catch (e) {
       setError(e instanceof Error ? e.message : '同步失败')
@@ -438,7 +439,7 @@ export function AdminPage() {
           className="inline-flex h-11 items-center gap-2 rounded-full border border-black/10 bg-white px-5 text-base font-medium text-[#1D1D1F] shadow-xs transition-colors hover:bg-black/[0.03] disabled:opacity-50"
         >
           <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-          批量同步全队 CF / ATC / 牛客
+          一键同步外部账号
         </button>
       </div>
 
@@ -496,6 +497,7 @@ export function AdminPage() {
           { id: 'contests', short: '比赛', label: '比赛导入与管理' },
           { id: 'users', short: '队员', label: `队员账号 (${users.length})` },
           { id: 'seasons', short: '赛季', label: `赛季与重置 (${seasons.length})` },
+          { id:'sheets', short:'题单', label:'题单管理' },
           { id: 'practice', short: '练习分', label: '练习分规则' },
           { id: 'honors', short: '荣誉', label: '荣誉管理' },
           { id: 'logs', short: '日志', label: '系统日志' },
@@ -1039,6 +1041,11 @@ export function AdminPage() {
             busy={busy}
             onToggleActive={handleToggleActive}
             onUpdateGrade={handleUpdateGrade}
+            onHandles={async (u,values)=>{
+              await api.adminUpdateUser(u.student_id,values)
+              await loadAll()
+              flash('外部账号已更新')
+            }}
             onUploadAvatar={handleUploadMemberAvatar}
             onResetPassword={handleResetPwd}
             onDelete={handleDeleteMember}
@@ -1223,6 +1230,9 @@ export function AdminPage() {
       )}
 
       {/* TAB 3.5: PRACTICE RATING RULES */}
+      {(tab === 'sheets' || (tab === 'docs' && docSection === 'sheets')) && (
+        <div hidden={tab !== 'sheets'}><AdminSheetsPanel onOpenDocs={openDocs} /></div>
+      )}
       {tab === 'practice' && (
         <AdminPracticePanel
           seasons={seasons}

@@ -159,6 +159,8 @@ export function SettingsPage() {
   const [cfDraft, setCfDraft] = useState('')
   const [atcoderHandles, setAtcoderHandles] = useState<string[]>([])
   const [atcoderDraft, setAtcoderDraft] = useState('')
+  const [hydroHandles,setHydroHandles]=useState<string[]>([])
+  const [hydroDraft,setHydroDraft]=useState('')
   const [nowcoderHandles, setNowcoderHandles] = useState<string[]>([])
   const [nowcoderDraft, setNowcoderDraft] = useState('')
   const [handleMsg, setHandleMsg] = useState<string | null>(null)
@@ -189,6 +191,7 @@ export function SettingsPage() {
             ? [user.atcoder_handle]
             : []
       )
+      setHydroHandles(user.hydro_handles?.length?user.hydro_handles:user.hydro_handle?[user.hydro_handle]:[])
       setNowcoderHandles(
         user.nowcoder_handles?.length
           ? user.nowcoder_handles
@@ -209,6 +212,9 @@ export function SettingsPage() {
 
     const finalCf = cfDraft.trim() ? mergeHandles(cfHandles, cfDraft) : cfHandles
     const finalAc = atcoderDraft.trim() ? mergeHandles(atcoderHandles, atcoderDraft) : atcoderHandles
+    const finalHydro=mergeHandles(hydroHandles,hydroDraft)
+    setHydroHandles(finalHydro)
+    setHydroDraft('')
     const finalNc = nowcoderDraft.trim()
       ? mergeHandles(nowcoderHandles, nowcoderDraft, normalizeNowCoderUid)
       : nowcoderHandles
@@ -226,6 +232,7 @@ export function SettingsPage() {
         cf_handles: finalCf,
         atcoder_handles: finalAc,
         nowcoder_handles: finalNc,
+        hydro_handles:finalHydro,
         verify_online: true,
       })
       await refreshMe()
@@ -250,7 +257,7 @@ export function SettingsPage() {
     setRefreshing(true)
     try {
       await api.refreshExternal()
-      setHandleMsg('所有关联的 Codeforces / AtCoder / 牛客账号均已刷新！')
+      setHandleMsg('所有关联的 Codeforces / AtCoder / 牛客 / USSTOJ 账号均已刷新！')
     } catch (err) {
       setHandleErr(err instanceof Error ? err.message : '刷新失败')
     } finally {
@@ -386,7 +393,7 @@ export function SettingsPage() {
                 disabled={
                   practiceSync.triggering ||
                   practiceSync.active ||
-                  (cfHandles.length === 0 && atcoderHandles.length === 0 && nowcoderHandles.length === 0)
+                  (cfHandles.length === 0 && atcoderHandles.length === 0 && nowcoderHandles.length === 0 && hydroHandles.length === 0)
                 }
                 className="inline-flex h-10 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
               >
@@ -454,6 +461,8 @@ export function SettingsPage() {
               onDraftChange={setNowcoderDraft}
               onChange={setNowcoderHandles}
               normalizeItem={normalizeNowCoderUid}
+            />
+            <HandleListEditor label="USSTOJ（校内 OJ）" placeholder="输入 USSTOJ 用户名后点添加" handles={hydroHandles} draft={hydroDraft} onDraftChange={setHydroDraft} onChange={setHydroHandles}
             />
 
             <div className="flex flex-wrap items-center gap-3 pt-1">

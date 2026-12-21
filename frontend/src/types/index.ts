@@ -9,9 +9,11 @@ export interface UserSummary {
   cf_handle: string | null
   atcoder_handle: string | null
   nowcoder_handle?: string | null
+  hydro_handle?: string | null
   cf_handles?: string[]
   atcoder_handles?: string[]
   nowcoder_handles?: string[]
+  hydro_handles?: string[]
   avatar_url?: string | null
   created_at: string
 }
@@ -79,7 +81,7 @@ export interface SeasonReplayStatusOut {
 
 export interface ExternalRatingOut {
   id?: number | null
-  platform: 'codeforces' | 'atcoder' | 'nowcoder' | string
+  platform: ExternalPlatform
   handle: string
   is_primary?: boolean
   current_rating: number | null
@@ -114,6 +116,7 @@ export interface TrainingSummaryOut {
   total_solved: number
   cf_solved: number
   atcoder_solved: number
+  hydro_solved?: number
   nowcoder_solved?: number
   solved_7d: number
   solved_30d: number
@@ -156,7 +159,9 @@ export interface LeaderboardRow {
   atcoder_max_rating?: number | null
   atcoder_rank_title?: string | null
   nowcoder_handle?: string | null
+  hydro_handle?: string | null
   nowcoder_handles?: string[]
+  hydro_handles?: string[]
   nowcoder_rating?: number | null
   nowcoder_max_rating?: number | null
   nowcoder_rank_title?: string | null
@@ -224,13 +229,7 @@ export interface ProfileRatingPoint {
 
 export type HonorCategory = 'xcpc' | 'gplt' | 'lanqiao'
 export type HonorPodium = '冠军' | '亚军' | '季军'
-export type HonorDivision =
-  | 'C/C++ A组'
-  | 'C/C++ B组'
-  | 'Java A组'
-  | 'Java B组'
-  | 'Python A组'
-  | 'Python B组'
+export type HonorDivision = 'C/C++ A组' | 'C/C++ B组' | 'Java A组' | 'Java B组' | 'Python A组' | 'Python B组'
 
 export interface HonorMemberRef {
   student_id: string
@@ -421,9 +420,7 @@ export interface UserProfileResponse {
   honor_summary?: UserHonorSummaryOut
 }
 
-export type PracticeRuleMatchApi =
-  | { kind: 'exact'; count: number }
-  | { kind: 'from_top'; offset: number }
+export type PracticeRuleMatchApi = { kind: 'exact'; count: number } | { kind: 'from_top'; offset: number }
 
 export interface PracticeTierStepApi {
   match: PracticeRuleMatchApi
@@ -459,7 +456,7 @@ export interface AtCoderSessionStatus {
   last_error: string | null
 }
 
-export interface PracticeRatingConfigApi {
+export interface PracticeRatingConfigApi extends ProblemRules {
   enabled: boolean
   daily_cap: number
   weekly_cap: number
@@ -470,24 +467,36 @@ export interface PracticeRatingConfigApi {
   tiers: Record<string, PracticeTierConfigApi>
 }
 
-export interface PracticeContributionApi {
+export type PracticeContributionApi = {
   id: string
-  contest_id: number
-  platform: 'codeforces' | 'atcoder' | 'nowcoder' | string
-  external_id: string
+  platform: ExternalPlatform
   title: string
-  tier_key: string | null
-  contest_date: string
-  participation_type: 'official' | 'virtual' | 'upsolve' | string
-  total_slots: number
-  solved_slots: number
-  slot_labels: string[]
   ac_time: number
   ac_date: string
   week_key: string
   raw_points: number
   matched_label: string
-}
+} & (
+  | {
+      source: 'problem'
+      problem_key: string
+      url: string
+      effective_difficulty: number | null
+      official_score: number | null
+      is_manual_difficulty: boolean
+    }
+  | {
+      source?: 'contest'
+      contest_id: number
+      external_id: string
+      tier_key: string | null
+      contest_date: string
+      participation_type: string
+      total_slots: number
+      solved_slots: number
+      slot_labels: string[]
+    }
+)
 
 export interface PracticeDailyLedgerApi {
   date: string
@@ -508,6 +517,8 @@ export interface PracticeWeeklyLedgerApi {
 }
 
 export interface PracticeSummaryApi {
+  problems_scored_count: number
+  problem_daily_cap: number | null
   total_points: number
   raw_points_total: number
   season_cap: number
@@ -823,4 +834,84 @@ export interface PracticeSyncJobOut {
   started_at: string | null
   finished_at: string | null
   updated_at: string | null
+}
+
+export type ExternalPlatform = 'codeforces' | 'atcoder' | 'nowcoder' | 'hydro'
+export type SheetEdit = {
+  slug: string
+  title: string
+  summary?: string
+  tags?: string[]
+  description_md?: string
+  sort_order?: number
+  is_published?: boolean
+}
+export type Sheet = Required<Omit<SheetEdit, 'description_md'>> & {
+  id: number
+  total_count: number
+  solved_count: number
+  created_at: string
+  updated_at: string
+}
+export type ProblemData = {
+  problem_id: number
+  platform: ExternalPlatform
+  problem_key: string
+  title: string
+  url: string
+  contest_external_id: string | null
+  official_difficulty: number | null
+  official_score: number | null
+  manual_difficulty: number | null
+  effective_points: number
+}
+export type Item = ProblemData & {
+  id: number
+  section_name: string
+  sort_order: number
+  note: string
+  team_solved_count: number
+  solved: boolean
+  first_ac_at: string | null
+}
+export type Detail = Sheet & { description_md: string; items: Item[] }
+export type Preview = {
+  valid: boolean
+  error: string | null
+  section_name: string
+  note: string
+  platform: ExternalPlatform | null
+  problem_key: string | null
+  title: string
+  url: string
+  official_difficulty: number | null
+  official_score: number | null
+  manual_difficulty: number | null
+  suggested_points: number
+  problem_id?: number
+  contest_external_id?: string | null
+  tags?: string[]
+  effective_points?: number
+}
+export type ItemInput = Partial<Omit<ProblemData, 'effective_points'>> &
+  ({ problem_id: number } | { platform: ExternalPlatform; problem_key: string }) & {
+    section_name?: string
+    note?: string
+    tags?: string[]
+  }
+
+export type SheetItemsPayload = { items: ItemInput[]; recalculate?: boolean }
+export type ProblemQuery = {
+  platform?: ExternalPlatform
+  q?: string
+  unrated_only?: boolean
+  offset?: number
+  limit?: number
+}
+export type DifficultyRangeStep = { min_value: number; max_value: number | null; points: number }
+export interface ProblemRules {
+  problem_practice_enabled: boolean
+  problem_daily_cap: number | null
+  rating_difficulty_steps: DifficultyRangeStep[]
+  atcoder_score_steps: DifficultyRangeStep[]
 }

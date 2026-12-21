@@ -1,3 +1,4 @@
+import { ProblemRulesCard } from './ProblemRules'
 import { Link } from 'react-router-dom'
 import {
   Calendar,
@@ -62,7 +63,7 @@ export function PracticeRulesSection({ config }: PracticeRulesSectionProps) {
             <Sparkles className="h-5 w-5 text-emerald-600" />
             <h2 className="text-xl font-semibold text-[#1D1D1F]">线上练习分详细加分规则</h2>
             <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 font-mono text-xs font-medium text-[#6E6E73]">
-              最小单位 0.5 分
+              最小单位 0.1 分
             </span>
           </div>
           <p className="mt-1 text-sm text-[#6E6E73]">
@@ -78,7 +79,8 @@ export function PracticeRulesSection({ config }: PracticeRulesSectionProps) {
         </Link>
       </div>
 
-      {/* 4 Core Rule Highlights */}
+      <ProblemRulesCard config={config}  />
+        {/* 4 Core Rule Highlights */}
       <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/45 p-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">

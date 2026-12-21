@@ -8,6 +8,7 @@ import { formatHalfNumber } from '../utils/practiceRating'
 const PLATFORM_LABELS: Record<string, { label: string; cls: string }> = {
   codeforces: { label: 'CF', cls: 'bg-blue-50 text-[#0071E3] ring-1 ring-blue-200/80' },
   atcoder: { label: 'AtCoder', cls: 'bg-slate-100 text-[#1D1D1F] ring-1 ring-black/[0.08]' },
+  hydro: {label:'USSTOJ',cls:'bg-amber-50 text-amber-800'},
   nowcoder: { label: '牛客', cls: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80' },
 }
 

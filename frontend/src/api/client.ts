@@ -1,4 +1,12 @@
 import type {
+  Sheet,
+  Detail,
+  SheetEdit,
+  Preview,
+  SheetItemsPayload,
+  ProblemQuery,
+  ProblemData,
+  ExternalPlatform,
   AdminContestRosterResponse,
   AdminHonorAwardCreate,
   AdminHonorBatchImportResponse,
@@ -34,6 +42,9 @@ import type {
   UserProfileResponse,
   UserSummary,
 } from '../types'
+
+type SheetResult = Detail & { recalculated_users: number }
+type ProblemRecord = ProblemData & { id: number }
 
 interface LoginResponse {
   access_token: string
@@ -89,6 +100,40 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  listSheets: (includeUnpublished = false) =>
+    request<Sheet[]>('/api/sheets?include_unpublished=' + includeUnpublished),
+  getSheet: (slug: string) => request<Detail>('/api/sheets/' + encodeURIComponent(slug)),
+  adminCreateSheet: (payload: SheetEdit) =>
+    request<Detail>('/api/admin/sheets', { method: 'POST', body: JSON.stringify(payload) }),
+  adminUpdateSheet: (id: number, payload: Partial<SheetEdit>) =>
+    request<Detail>('/api/admin/sheets/' + id, { method: 'PATCH', body: JSON.stringify(payload) }),
+  adminDeleteSheet: (id: number) => request<{ ok: true }>('/api/admin/sheets/' + id, { method: 'DELETE' }),
+  adminParseSheetImport: (text: string) =>
+    request<{ items: Preview[] }>('/api/admin/sheets/parse-import', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  adminReplaceSheetItems: (id: number, payload: SheetItemsPayload) =>
+    request<SheetResult>(`/api/admin/sheets/${id}/items`, { method: 'PUT', body: JSON.stringify(payload) }),
+  adminAppendSheetItems: (id: number, payload: SheetItemsPayload) =>
+    request<SheetResult>(`/api/admin/sheets/${id}/items/append`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  adminListProblems: (params: ProblemQuery = {}) => {
+    const query = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) query.set(k, String(v))
+    return request<{ total: number; items: ProblemRecord[] }>('/api/admin/problems?' + query)
+  },
+  adminUpdateProblemDifficulty: (
+    id: number,
+    payload: { manual_difficulty: number | null; recalculate?: boolean }
+  ) =>
+    request<ProblemRecord & { recalculated_users: number }>(`/api/admin/problems/${id}/difficulty`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   // Auth
   login: (username: string, password: string) =>
     request<LoginResponse>('/api/auth/login', {
@@ -150,8 +195,7 @@ export const api = {
     return request<HonorsResponse>(`/api/honors${qs ? `?${qs}` : ''}`)
   },
   getUpcomingContests: () => request<UpcomingContestCard[]>('/api/upcoming-contests'),
-  getOnlineContestSettings: () =>
-    request<{ upcoming_days: number | null }>('/api/online-contests/settings'),
+  getOnlineContestSettings: () => request<{ upcoming_days: number | null }>('/api/online-contests/settings'),
   listOnlineContests: (params?: {
     platform?: string
     phase?: string
@@ -183,19 +227,19 @@ export const api = {
     cf_handle?: string | null
     atcoder_handle?: string | null
     nowcoder_handle?: string | null
-    cf_handles?: string[]
-    atcoder_handles?: string[]
-    nowcoder_handles?: string[]
+    hydro_handle?: string | null
+    cf_handles: string[]
+    atcoder_handles: string[]
+    nowcoder_handles: string[]
+    hydro_handles: string[]
     verify_online?: boolean
   }) =>
     request<ExternalRatingOut[]>('/api/profile/handles', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  refreshExternal: () =>
-    request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
-  getPracticeSyncStatus: () =>
-    request<PracticeSyncJobOut>('/api/profile/practice-sync'),
+  refreshExternal: () => request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
+  getPracticeSyncStatus: () => request<PracticeSyncJobOut>('/api/profile/practice-sync'),
   triggerPracticeSync: (platforms?: string[]) =>
     request<PracticeSyncJobOut>('/api/profile/practice-sync', {
       method: 'POST',
@@ -244,12 +288,15 @@ export const api = {
       clear_cf_handle?: boolean
       clear_atcoder_handle?: boolean
       clear_nowcoder_handle?: boolean
+      clear_hydro_handle?: boolean
       cf_handle?: string | null
       atcoder_handle?: string | null
       nowcoder_handle?: string | null
+      hydro_handle?: string | null
       cf_handles?: string[]
       atcoder_handles?: string[]
       nowcoder_handles?: string[]
+      hydro_handles?: string[]
     }
   ) =>
     request<UserSummary>(`/api/admin/users/${encodeURIComponent(studentId)}`, {
@@ -292,9 +339,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  adminGetSeasonPracticeBackfill: () =>
-    request<AdminSeasonBackfillJob>('/api/admin/practice-rating/backfill'),
-  adminStartSeasonPracticeBackfill: (payload?: { since?: string | null; force?: boolean; all_contests?: boolean }) =>
+  adminGetSeasonPracticeBackfill: () => request<AdminSeasonBackfillJob>('/api/admin/practice-rating/backfill'),
+  adminStartSeasonPracticeBackfill: (payload?: {
+    since?: string | null
+    force?: boolean
+    all_contests?: boolean
+  }) =>
     request<AdminSeasonBackfillJob>('/api/admin/practice-rating/backfill', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
@@ -327,10 +377,7 @@ export const api = {
   adminFreezeSeason: (seasonId: number) =>
     request<SeasonOut>(`/api/admin/seasons/${seasonId}/freeze`, { method: 'POST' }),
   adminRecalculateSeason: (seasonId: number) =>
-    request<SeasonReplayStatusOut>(
-      `/api/admin/seasons/${seasonId}/recalculate`,
-      { method: 'POST' }
-    ),
+    request<SeasonReplayStatusOut>(`/api/admin/seasons/${seasonId}/recalculate`, { method: 'POST' }),
   adminGetReplayStatus: (seasonId: number) =>
     request<SeasonReplayStatusOut>(`/api/admin/seasons/${seasonId}/replay-status`),
   adminPreviewContest: (formData: FormData) =>
@@ -370,7 +417,11 @@ export const api = {
   adminDeleteContest: (contestId: number) =>
     request<void>(`/api/admin/contests/${contestId}`, { method: 'DELETE' }),
   adminSyncExternal: () =>
-    request<Record<string, { total: number; ok: number; failed: number }>>('/api/admin/sync-external', {
+    request<
+      Partial<Record<ExternalPlatform, { total: number; ok: number; failed: number }>> & {
+        practice_recalculated_users: number
+      }
+    >('/api/admin/sync-external', {
       method: 'POST',
     }),
 
@@ -445,8 +496,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ upcoming_days }),
     }),
-  adminGetAtCoderSession: () =>
-    request<AtCoderSessionStatus>('/api/admin/online-contests/atcoder-session'),
+  adminGetAtCoderSession: () => request<AtCoderSessionStatus>('/api/admin/online-contests/atcoder-session'),
   adminUpdateAtCoderSession: (payload: { revel_session: string | null; verify?: boolean }) =>
     request<AtCoderSessionStatus>('/api/admin/online-contests/atcoder-session', {
       method: 'PUT',

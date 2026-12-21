@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Award, Globe, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
+import { Award, BookOpen, Globe, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { UserAvatar } from './UserAvatar'
 
@@ -13,7 +13,7 @@ export function Navbar() {
       path === '/'
         ? location.pathname === '/'
         : location.pathname === path || location.pathname.startsWith(`${path}/`)
-    return `flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap transition-all duration-200 max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 ${
+    return `flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap transition-all duration-200 max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 xl:px-2.5 ${
       active
         ? 'bg-[#1D1D1F] text-white shadow-xs'
         : 'text-[#424245] hover:bg-black/[0.05] hover:text-[#1D1D1F]'
@@ -27,8 +27,8 @@ export function Navbar() {
 
   return (
     <header className="apple-glass-nav sticky top-0 z-30 border-b border-black/[0.06]">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-2.5 sm:px-8 lg:h-[68px] lg:py-0">
-        <div className="contents lg:flex lg:items-center lg:gap-8">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-2 px-5 py-2.5 sm:px-8 xl:min-h-[68px]">
+        <div className="contents xl:flex xl:items-center xl:gap-4">
           <Link to="/" className="flex items-center gap-2.5 text-[#1D1D1F] transition-opacity hover:opacity-80">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#0071E3] to-[#2997FF] text-white shadow-sm">
               <Trophy className="h-5 w-5" />
@@ -36,7 +36,7 @@ export function Navbar() {
             <span className="text-xl font-semibold tracking-tight">USST XCPC</span>
           </Link>
 
-          <nav className="order-last flex w-full items-center justify-center gap-1.5 lg:order-none lg:w-auto">
+          <nav className="order-last flex w-full flex-wrap items-center justify-center gap-1.5 xl:order-none xl:w-auto">
             <Link to="/" className={navLinkClass('/')}>
               <Award className="h-4 w-4" />
               Rating 总榜
@@ -48,6 +48,10 @@ export function Navbar() {
             <Link to="/online-contests" className={navLinkClass('/online-contests')}>
               <Globe className="h-4 w-4" />
               在线比赛
+            </Link>
+            <Link to="/sheets" className={navLinkClass('/sheets')}>
+              <BookOpen className="h-4 w-4" />
+              题单
             </Link>
             <Link to="/honors" className={navLinkClass('/honors')}>
               <Medal className="h-4 w-4" />
@@ -91,7 +95,7 @@ export function Navbar() {
                 className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-base font-medium text-[#424245] transition-colors hover:bg-black/[0.05] hover:text-[#1D1D1F]"
               >
                 <Settings className="h-4 w-4" />
-                <span className="hidden sm:inline">设置</span>
+                <span className="hidden sm:inline xl:hidden">设置</span>
               </Link>
               <button
                 onClick={handleLogout}
@@ -99,7 +103,7 @@ export function Navbar() {
                 className="flex items-center gap-1.5 rounded-full px-3.5 py-2 text-base font-medium text-[#424245] transition-colors hover:bg-rose-50 hover:text-rose-600"
               >
                 <LogOut className="h-4 w-4" />
-                <span className="hidden sm:inline">退出</span>
+                <span className="hidden sm:inline xl:hidden">退出</span>
               </button>
             </>
           ) : (

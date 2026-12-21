@@ -1,8 +1,5 @@
-import type {
-  PracticeRatingConfigApi,
-  PracticeSummaryApi,
-  PracticeTierConfigApi,
-} from '../types'
+import type { ProblemRules, PracticeContributionApi } from '../types'
+import type { PracticeRatingConfigApi, PracticeSummaryApi, PracticeTierConfigApi } from '../types'
 
 /**
  * Frontend helpers & API adapters for Season Practice Rating (线上练习分).
@@ -28,13 +25,11 @@ export type PracticeContestTierKey =
   | 'nc_newbie'
   | 'nc_weekly'
 
-export type PracticeRuleMatch =
-  | { kind: 'exact'; count: number }
-  | { kind: 'from_top'; offset: number }
+export type PracticeRuleMatch = { kind: 'exact'; count: number } | { kind: 'from_top'; offset: number }
 
 export interface PracticeTierStep {
   match: PracticeRuleMatch
-  points: number // multiple of 0.5
+  points: number // multiple of 0.1
 }
 
 export interface PracticeTierConfig {
@@ -56,7 +51,7 @@ export interface PracticeSyncSchedule {
   coldHours: number
 }
 
-export interface PracticeRatingConfig {
+export interface PracticeRatingConfig extends ProblemRules {
   enabled: boolean
   dailyCap: number
   weeklyCap: number
@@ -68,6 +63,7 @@ export interface PracticeRatingConfig {
 }
 
 export interface ContestContributionItem {
+  source: 'contest'
   id: string
   platform: PracticePlatform
   externalId: string
@@ -112,7 +108,9 @@ export interface MemberPracticeSummary {
   thisWeekPoints: number
   weeklyCap: number
   contestsScoredCount: number
-  contributions: ContestContributionItem[]
+  problemsScoredCount: number
+  problemDailyCap: number | null
+  contributions: (ContestContributionItem | Extract<PracticeContributionApi, { source: 'problem' }>)[]
   dailyLedger: DailyLedgerRow[]
   weeklyLedger: WeeklyLedgerRow[]
 }
@@ -133,9 +131,20 @@ export const TIER_ORDER: PracticeContestTierKey[] = [
   'nc_weekly',
 ]
 
+function defaultRanges(bounds: number[]) {
+  return bounds.map((min_value, i) => ({
+    min_value,
+    max_value: bounds[i + 1] ?? null,
+    points: [0.1, 0.3, 0.4, 0.5][i],
+  }))
+}
 export function createDefaultPracticeConfig(): PracticeRatingConfig {
   return {
     enabled: true,
+    problem_practice_enabled: true,
+    problem_daily_cap: null,
+    rating_difficulty_steps: defaultRanges([1600, 1800, 2000, 2400]),
+    atcoder_score_steps: defaultRanges([450, 550, 625, 750]),
     dailyCap: 6,
     weeklyCap: 18,
     seasonCap: 200,
@@ -354,6 +363,10 @@ export function fromApiPracticeConfig(apiCfg: PracticeRatingConfigApi): Practice
   }
   return {
     enabled: apiCfg.enabled,
+    problem_practice_enabled: apiCfg.problem_practice_enabled,
+    problem_daily_cap: apiCfg.problem_daily_cap,
+    rating_difficulty_steps: apiCfg.rating_difficulty_steps,
+    atcoder_score_steps: apiCfg.atcoder_score_steps,
     dailyCap: apiCfg.daily_cap,
     weeklyCap: apiCfg.weekly_cap,
     seasonCap: apiCfg.season_cap,
@@ -369,6 +382,10 @@ export function fromApiPracticeConfig(apiCfg: PracticeRatingConfigApi): Practice
     },
     tiers,
   }
+}
+
+function normalizeRange(step: ProblemRules['rating_difficulty_steps'][number]) {
+  return { ...step, points: Math.max(0, roundDeci(step.points)) }
 }
 
 export function toApiPracticeConfig(cfg: PracticeRatingConfig): PracticeRatingConfigApi {
@@ -387,15 +404,19 @@ export function toApiPracticeConfig(cfg: PracticeRatingConfig): PracticeRatingCo
           s.match.kind === 'exact'
             ? { kind: 'exact', count: Math.max(1, Math.round(s.match.count)) }
             : { kind: 'from_top', offset: Math.max(0, Math.round(s.match.offset)) },
-        points: Math.max(0.5, roundHalf(s.points)),
+        points: Math.max(0, roundDeci(s.points)),
       })),
     }
   }
   return {
     enabled: cfg.enabled,
-    daily_cap: Math.max(0.5, roundHalf(cfg.dailyCap)),
-    weekly_cap: Math.max(0.5, roundHalf(cfg.weeklyCap)),
-    season_cap: Math.max(0.5, roundHalf(cfg.seasonCap)),
+    problem_practice_enabled: cfg.problem_practice_enabled,
+    problem_daily_cap: cfg.problem_daily_cap == null ? null : Math.max(0, roundDeci(cfg.problem_daily_cap)),
+    rating_difficulty_steps: cfg.rating_difficulty_steps.map(normalizeRange),
+    atcoder_score_steps: cfg.atcoder_score_steps.map(normalizeRange),
+    daily_cap: Math.max(0, roundDeci(cfg.dailyCap)),
+    weekly_cap: Math.max(0, roundDeci(cfg.weeklyCap)),
+    season_cap: Math.max(0, roundDeci(cfg.seasonCap)),
     season_start_at: beijingInputToIso(cfg.seasonStartAt),
     merge_subproblems: cfg.mergeSubproblems,
     sync_schedule: {
@@ -423,6 +444,8 @@ export function fromApiPracticeSummary(
       dailyCap: fallbackConfig.dailyCap,
       thisWeekPoints: 0,
       weeklyCap: fallbackConfig.weeklyCap,
+      problemsScoredCount: 0,
+      problemDailyCap: fallbackConfig.problem_daily_cap,
       contestsScoredCount: 0,
       contributions: [],
       dailyLedger: [],
@@ -438,25 +461,32 @@ export function fromApiPracticeSummary(
     thisWeekPoints: apiSummary.this_week_points,
     weeklyCap: apiSummary.weekly_cap,
     contestsScoredCount: apiSummary.contests_scored_count,
-    contributions: (apiSummary.contributions ?? []).map((c) => ({
-      id: c.id,
-      platform: (c.platform as PracticePlatform) || 'codeforces',
-      externalId: c.external_id,
-      title: c.title,
-      tierKey: c.tier_key,
-      contestDate: c.contest_date,
-      participationType:
-        c.participation_type === 'virtual' || c.participation_type === 'upsolve'
-          ? c.participation_type
-          : 'official',
-      totalSlots: c.total_slots,
-      solvedSlots: c.solved_slots,
-      slotLabels: c.slot_labels ?? [],
-      acDate: c.ac_date,
-      weekKey: c.week_key,
-      rawPoints: c.raw_points,
-      matchedLabel: c.matched_label,
-    })),
+    problemsScoredCount: apiSummary.problems_scored_count ?? 0,
+    problemDailyCap: apiSummary.problem_daily_cap ?? null,
+    contributions: (apiSummary.contributions ?? []).map((c) =>
+      c.source === 'problem'
+        ? c
+        : {
+            source: 'contest' as const,
+            id: c.id,
+            platform: (c.platform as PracticePlatform) || 'codeforces',
+            externalId: c.external_id,
+            title: c.title,
+            tierKey: c.tier_key,
+            contestDate: c.contest_date,
+            participationType:
+              c.participation_type === 'virtual' || c.participation_type === 'upsolve'
+                ? c.participation_type
+                : 'official',
+            totalSlots: c.total_slots,
+            solvedSlots: c.solved_slots,
+            slotLabels: c.slot_labels ?? [],
+            acDate: c.ac_date,
+            weekKey: c.week_key,
+            rawPoints: c.raw_points,
+            matchedLabel: c.matched_label,
+          }
+    ),
     dailyLedger: (apiSummary.daily_ledger ?? []).map((d) => ({
       date: d.date,
       weekKey: d.week_key,
@@ -476,20 +506,20 @@ export function fromApiPracticeSummary(
   }
 }
 
-export function roundHalf(val: number): number {
-  return Math.round(val * 2) / 2
+export function roundDeci(val: number): number {
+  return Math.round(val * 10) / 10
 }
 
-export function toHalfPoints(val: number): number {
-  return Math.round(val * 2)
+export function toDeciPoints(val: number): number {
+  return Math.round(val * 10)
 }
 
-export function fromHalfPoints(half: number): number {
-  return half / 2
+export function fromDeciPoints(tenths: number): number {
+  return tenths / 10
 }
 
-export function formatHalfNumber(val: number): string {
-  const rounded = roundHalf(val)
+export function formatDeciNumber(val: number): string {
+  const rounded = roundDeci(val)
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
 
@@ -517,7 +547,7 @@ export function sortTierSteps(steps: PracticeTierStep[]): PracticeTierStep[] {
 export function formatTierStepsSummary(steps: PracticeTierStep[]): string {
   if (!steps.length) return '未设置档位'
   return sortTierSteps(steps)
-    .map((s) => `${formatRuleMatch(s.match)} +${formatHalfNumber(s.points)}`)
+    .map((s) => `${formatRuleMatch(s.match)} +${formatDeciNumber(s.points)}`)
     .join(' · ')
 }
 
@@ -612,22 +642,19 @@ export function evaluateContestPracticeScore(
   if (!tier || !tier.enabled || totalSlots <= 0 || solvedSlots <= 0) {
     return { points: 0, matchedStep: null }
   }
-  let bestHalf = 0
+  let bestDeci = 0
   let bestStep: PracticeTierStep | null = null
   for (const step of tier.steps) {
-    const required =
-      step.match.kind === 'exact'
-        ? step.match.count
-        : Math.max(1, totalSlots - step.match.offset)
+    const required = step.match.kind === 'exact' ? step.match.count : Math.max(1, totalSlots - step.match.offset)
     if (solvedSlots >= required) {
-      const half = toHalfPoints(step.points)
-      if (half > bestHalf) {
-        bestHalf = half
+      const tenths = toDeciPoints(step.points)
+      if (tenths > bestDeci) {
+        bestDeci = tenths
         bestStep = step
       }
     }
   }
-  return { points: fromHalfPoints(bestHalf), matchedStep: bestStep }
+  return { points: fromDeciPoints(bestDeci), matchedStep: bestStep }
 }
 
 export interface AutoSyncBadgeInfo {
@@ -692,3 +719,5 @@ export function getAutoSyncBadge(
     toneClass: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/80',
   }
 }
+
+export const formatHalfNumber = formatDeciNumber

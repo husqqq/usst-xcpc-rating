@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Plus, RotateCcw, Save, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import {
   formatTierStepsSummary,
-  roundHalf,
+  roundDeci,
   sortTierSteps,
   TIER_ORDER,
   type PracticeRatingConfig,
@@ -103,9 +103,9 @@ export function ContestPracticeOverrideModal({
         lastExact && lastExact.match.kind === 'exact'
           ? {
               match: { kind: 'exact', count: lastExact.match.count + 1 },
-              points: roundHalf(lastExact.points + 0.5),
+              points: roundDeci(lastExact.points + 0.1),
             }
-          : { match: { kind: 'exact', count: 4 }, points: roundHalf((last?.points ?? 0.5) + 0.5) }
+          : { match: { kind: 'exact', count: 4 }, points: roundDeci((last?.points ?? 0) + 0.1) }
       return sortTierSteps([...sorted, next])
     })
   }
@@ -136,7 +136,7 @@ export function ContestPracticeOverrideModal({
               s.match.kind === 'exact'
                 ? { kind: 'exact' as const, count: Math.max(1, Math.round(s.match.count)) }
                 : { kind: 'from_top' as const, offset: Math.max(0, Math.round(s.match.offset)) },
-            points: Math.max(0.5, roundHalf(s.points)),
+            points: Math.max(0, roundDeci(s.points)),
           }))
         )
       : null
@@ -304,14 +304,14 @@ export function ContestPracticeOverrideModal({
                         <span className="font-mono font-semibold text-emerald-700">+</span>
                         <input
                           type="number"
-                          step="0.5"
-                          min="0.5"
+                          step="0.1"
+                          min="0"
                           max="20"
                           value={step.points}
                           onChange={(e) =>
                             updateStep(idx, {
                               ...step,
-                              points: Math.max(0.5, Number(e.target.value) || 0.5),
+                              points: Math.max(0, roundDeci(Number(e.target.value))),
                             })
                           }
                           onBlur={() => setSteps((prev) => sortTierSteps(prev))}
