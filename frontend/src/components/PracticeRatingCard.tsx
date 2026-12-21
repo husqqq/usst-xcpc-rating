@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { api } from '../api/client'
+import type { AtCoderVerifyResponse } from '../types'
 import { Link } from 'react-router-dom'
 import {
   Archive,
@@ -23,6 +25,7 @@ interface PracticeRatingCardProps {
   isFrozen?: boolean
   isOwnProfile?: boolean
   isPrivateInactive?: boolean
+  hasAtCoderHandle?: boolean
   hasExternalHandles?: boolean
   onPracticeSynced?: () => void
 }
@@ -65,9 +68,11 @@ export function PracticeRatingCard({
   isFrozen = false,
   isOwnProfile = false,
   isPrivateInactive = false,
+  hasAtCoderHandle = false,
   hasExternalHandles = false,
   onPracticeSynced,
 }: PracticeRatingCardProps) {
+  const [verifyOpen, setVerifyOpen] = useState(false)
   const [source, filter] = useState('all')
   const contributions = summary.contributions.filter((c) => source === 'all' || (c.source ?? 'contest') === source)
   const [innerTab, setInnerTab] = useState<'contests' | 'ledger'>('contests')
@@ -132,6 +137,7 @@ export function PracticeRatingCard({
           {!archived && isOwnProfile && hasExternalHandles && (
             <button
               type="button"
+              title="同步 Codeforces、AtCoder、牛客和 USSTOJ 的单题过题记录、本赛季线上赛与题单进度"
               onClick={() => void practiceSync.triggerSync()}
               disabled={practiceSync.triggering || practiceSync.active}
               className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
@@ -139,7 +145,17 @@ export function PracticeRatingCard({
               <RefreshCw
                 className={`h-3.5 w-3.5 ${practiceSync.active || practiceSync.triggering ? 'animate-spin' : ''}`}
               />
-              {practiceSync.active ? '同步本赛季中...' : '同步本赛季练习分'}
+              {practiceSync.active ? '同步本赛季中...' : '同步本赛季过题与训练分'}
+            </button>
+          )}
+          {!archived && isOwnProfile && hasAtCoderHandle && (
+            <button
+              type="button"
+              aria-expanded={verifyOpen}
+              className="h-10 rounded-full bg-blue-50 px-4 text-sm font-medium text-[#0071E3] hover:bg-blue-100/80"
+              onClick={() => setVerifyOpen((v) => !v)}
+            >
+              登记 AtCoder 补题
             </button>
           )}
           <Link
@@ -159,6 +175,10 @@ export function PracticeRatingCard({
           onRetry={() => void practiceSync.triggerSync()}
           retrying={practiceSync.triggering}
         />
+      )}
+
+      {!archived && isOwnProfile && hasAtCoderHandle && verifyOpen && (
+        <AtCoderVerification onSynced={onPracticeSynced} />
       )}
 
       {/* Three Cap Quota Cards */}
@@ -555,5 +575,74 @@ export function PracticeRatingCard({
           )
         })()}
     </section>
+  )
+}
+
+function AtCoderVerification({ onSynced }: { onSynced?: () => void }) {
+  const [text, setText] = useState('')
+  const [pending, setPending] = useState(false)
+  const [result, setResult] = useState<AtCoderVerifyResponse>()
+  const [error, setError] = useState('')
+
+  async function verify() {
+    setPending(true)
+    setError('')
+    setResult(undefined)
+    try {
+      setResult(await api.verifyAtCoderProblems(text.trim()))
+      onSynced?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '校验失败，请稍后重试')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-2xl bg-[#F5F5F7] p-4 text-sm">
+      <p>将校验所填比赛中的全部 AC 记录，重复提交只保留首次通过时间。</p>
+      <textarea
+        className="w-full resize-y rounded-xl bg-white p-3 leading-6 ring-1 ring-black/5 focus:ring-2 focus:ring-[#0071E3] focus:outline-none"
+        aria-label="AtCoder 题号、比赛号或链接"
+        rows={4}
+        maxLength={4000}
+        placeholder={'输入 AtCoder 题号、比赛号或链接（每行或空格分隔，最多 10 场），例如：\nabc290_e\nhttps://atcoder.jp/contests/arc178/tasks/arc178_c\nabc350'}
+        value={text}
+        disabled={pending}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <button
+        type="button"
+        disabled={pending || !text.trim()}
+        onClick={() => void verify()}
+        className="rounded-full bg-[#0071E3] px-4 py-2 font-medium text-white hover:bg-[#0077ED] disabled:opacity-50"
+      >
+        {pending ? '正在校验…' : '官方直连验题并计分'}
+      </button>
+      <div aria-live="polite">
+        {error && <p className="text-rose-700">{error}</p>}
+        {result && (result.matched_count === 0 ? (
+          <p>未找到已绑定账号在这些比赛中的 AC 记录。</p>
+        ) : (
+          <>
+            <p className="font-medium">
+              已核验 {result.matched_count} 题 · 本赛季训练分 {result.practice_rating_after.toFixed(1)}
+            </p>
+            <ul className="mt-2 divide-y divide-black/5">
+              {result.verified_problems.map((p) => (
+                <li key={p.problem_key} className="flex flex-wrap items-center gap-3 py-2 tabular-nums">
+                  <a className="mr-auto break-all text-[#0071E3]" href={p.url} target="_blank" rel="noreferrer">
+                    {p.problem_key}
+                  </a>
+                  {p.official_score != null && <span>Score {p.official_score}</span>}
+                  {p.effective_points > 0 && <span className="text-emerald-700">+{p.effective_points.toFixed(1)}</span>}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-[#6E6E73]">单题分值为上限扣减前的分值，已登记的题目不会重复加分。</p>
+          </>
+        ))}
+      </div>
+    </div>
   )
 }

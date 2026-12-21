@@ -17,7 +17,10 @@ from app.problem_service import sync_user_problem_solves
 from app.practice_rating_service import recalculate_season_practice_ratings
 from app.platforms.nowcoder import NowCoderAdapter, fetch_nowcoder_problem_meta
 from app.config import get_settings
-from app.models import ExternalRating, Problem, User
+from app.models import ExternalRating, Problem, ProblemSheetItem, User
+from app.platforms.atcoder_session import load_atcoder_session
+from app.platforms.online_contests_service import SOURCE_ERRORS, _client
+from app.platforms.online_standings import _atcoder_direct_submissions
 from app.platforms import PlatformRatingResult, get_platform_adapter
 from app.schemas import DifficultyStatOut, HeatmapCellOut, TagStatOut, TrainingSummaryOut
 
@@ -94,6 +97,119 @@ def _adapter(platform: str, override: Any = None):
             adapter.close()
 
 
+def merge_atcoder_stats(previous, incoming):
+    """Keep both account formats consistent, including legacy compact-only solves."""
+    items, difficulty = {}, {}
+    for stats in (previous, incoming):
+        entries = list(stats.get("solved_items") or [])
+        for key, data in (stats.get("solved_problems") or {}).items():
+            if isinstance(data, dict):
+                data = [data.get("first_ac"), data.get("rating")]
+            if data:
+                entries.append(dict(problem_key=key, first_ac_at=data[0]))
+                if len(data) > 1 and data[1] is not None:
+                    difficulty[key.lower()] = data[1]
+        for item in entries:
+            key = item["problem_key"].lower()
+            stamp = item.get("first_ac_at")
+            if not stamp:
+                continue
+            old = items.setdefault(key, {})
+            earliest = min(old.get("first_ac_at", stamp), stamp)
+            old.update({k: v for k, v in item.items() if v is not None and v != ""})
+            old.update(problem_key=key, first_ac_at=earliest)
+    compact = {k: [i["first_ac_at"], difficulty.get(k)] for k, i in items.items()}
+    # Keep the heatmap in sync even when the public feed omits recent days.
+    cutoff = (datetime.now(CN_TZ) - timedelta(days=375)).date().isoformat()
+    daily = {}
+    for stats in (previous, incoming):
+        for day, keys in (stats.get("daily_ac_problems") or {}).items():
+            if day >= cutoff:
+                daily.setdefault(day, set()).update(keys)
+    for key, (stamp, _) in compact.items():
+        day = datetime.fromtimestamp(stamp, CN_TZ).date().isoformat()
+        if day >= cutoff:
+            daily.setdefault(day, set()).add(key)
+    return {**previous, **incoming, "solved_items": list(items.values()),
+            "daily_ac_problems": {d: sorted(keys) for d, keys in daily.items()},
+            "daily_ac": {d: len(keys) for d, keys in daily.items()},
+            "solved_problems": compact, "total_solved": len(items)}
+
+
+class AtCoderSessionUnavailable(Exception):
+    pass
+
+
+def sync_atcoder_direct_contests(db, user_id, handles, contest_ids, *, client=None, strict=False,
+                                 recalculate=True) -> list[dict]:
+    session = load_atcoder_session(db)
+    if not session.active:
+        if strict:
+            raise AtCoderSessionUnavailable()
+        return []
+    cids = list(dict.fromkeys(c.strip().lower() for c in contest_ids if c and c.strip()))
+    fetched = {}
+    # _client shares the host throttle with standings and leaves injected clients unpaced.
+    with _client(client) as http:
+        for handle in dict.fromkeys(handles):
+            items = []
+            for cid in cids:
+                try:
+                    rows = _atcoder_direct_submissions(http, handle, cid, session, status="AC")
+                except SOURCE_ERRORS:
+                    if strict:
+                        raise
+                    logger.warning("AtCoder AC fetch failed for contest %s", cid)
+                    continue
+                if rows is None:
+                    if strict:
+                        raise AtCoderSessionUnavailable()
+                    break
+                for row in rows:
+                    if row["result"] != "AC":
+                        continue
+                    key = row["problem_id"].lower()
+                    score = row.get("point")
+                    items.append(dict(problem_key=key, first_ac_at=row["epoch_second"],
+                                      contest_external_id=cid, title=row.get("title"),
+                                      official_score=round(score) if isinstance(score, (int, float)) else None,
+                                      url=f"https://atcoder.jp/contests/{cid}/tasks/{key}"))
+            if items:
+                fetched[handle.lower()] = items
+    if not fetched:
+        return []
+    # Recheck bindings after HTTP and merge against the latest committed stats.
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    verified = []
+    for account in db.scalars(select(ExternalRating).where(
+            ExternalRating.user_id == user_id, ExternalRating.platform == "atcoder",
+            func.lower(ExternalRating.handle).in_(fetched)
+    ).with_for_update().execution_options(populate_existing=True)):
+        items = fetched[account.handle.lower()]
+        account.stats_json = merge_atcoder_stats(account.stats_json or {}, {"solved_items": items})
+        verified.extend(items)
+    sync_user_problem_solves(db, user_id, "atcoder")
+    if recalculate:
+        recalculate_season_practice_ratings(db)
+    return merge_atcoder_stats({}, {"solved_items": verified})["solved_items"]
+
+
+def _sheet_contest_ids(db):
+    return db.scalars(select(Problem.contest_external_id).join(ProblemSheetItem)
+                      .where(Problem.platform == "atcoder", Problem.contest_external_id.is_not(None),
+                             Problem.contest_external_id != "").distinct()).all()
+
+
+def _sync_sheet_contests(db, uid, handles, cids=None):
+    if cids is None:
+        cids = _sheet_contest_ids(db)
+    if cids and load_atcoder_session(db).active:
+        try:
+            sync_atcoder_direct_contests(db, uid, handles, cids, recalculate=False)
+        except SOURCE_ERRORS:
+            logger.warning("AtCoder sheet sync unavailable for user %s", uid)
+
+
 def _apply_result(record: ExternalRating, result: PlatformRatingResult) -> None:
     record.sync_status = result.status
     record.last_error = result.error
@@ -106,7 +222,9 @@ def _apply_result(record: ExternalRating, result: PlatformRatingResult) -> None:
         if result.history is not None:
             record.history_json = result.history
         if result.stats is not None:
-            if result.platform == "nowcoder":
+            if result.platform == "atcoder":
+                record.stats_json = merge_atcoder_stats(record.stats_json or {}, result.stats)
+            elif result.platform == "nowcoder":
                 previous = record.stats_json or {}
                 for field in ("daily_sub", "daily_ac"):
                     if field in result.stats:
@@ -325,6 +443,10 @@ def sync_user_platform_handles(
     setattr(user, PRIMARY_HANDLES[platform].key, primary_handle)
     db.flush()
     sync_user_problem_solves(db, user.id, platform, bound_only=True)
+    if platform == "atcoder":
+        new_handles = [h for h in handles if h.lower() not in by_handle]
+        if new_handles:
+            _sync_sheet_contests(db, user.id, new_handles)
     return (synced_rows, None)
 
 
@@ -643,6 +765,20 @@ def refresh_accounts(
                     counts["failed"] += 1
                     continue
                 counts["ok" if record is not None and result.status == "ok" else "failed"] += 1
+        if platform == "atcoder":
+            grouped = {}
+            for _, uid, _, handle in rows:
+                grouped.setdefault(uid, []).append(handle)
+            cids = _sheet_contest_ids(db)
+            db.commit()
+            if cids:
+                for uid, handles in grouped.items():
+                    try:
+                        _sync_sheet_contests(db, uid, handles, cids)
+                        db.commit()
+                    except SQLAlchemyError:
+                        db.rollback()
+                        logger.exception("AtCoder sheet sync failed for user %s", uid)
     summary["practice_recalculated_users"] = recalculate_season_practice_ratings(db)
     db.commit()
     return summary

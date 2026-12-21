@@ -338,6 +338,7 @@ export function ProfilePage() {
           isFrozen={profile.season.is_frozen}
           isOwnProfile={isOwnProfile}
           isPrivateInactive={isPrivateInactivePractice}
+          hasAtCoderHandle={acHandles.length > 0}
           hasExternalHandles={cfHandles.length > 0 || acHandles.length > 0 || ncHandles.length > 0 || hydroHandles.length>0}
           onPracticeSynced={() => {
             if (!studentId) return

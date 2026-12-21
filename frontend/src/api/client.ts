@@ -34,6 +34,7 @@ import type {
   AdminSeasonBackfillJob,
   AtCoderSessionStatus,
   PracticeRatingConfigApi,
+  AtCoderVerifyResponse,
   PracticeSyncJobOut,
   PracticeTierStepApi,
   SeasonOut,
@@ -256,6 +257,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   refreshExternal: () => request<ExternalRatingOut[]>('/api/profile/refresh-external', { method: 'POST' }),
+  verifyAtCoderProblems: (text: string) =>
+    request<AtCoderVerifyResponse>('/api/profile/atcoder-verify', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   getPracticeSyncStatus: () => request<PracticeSyncJobOut>('/api/profile/practice-sync'),
   triggerPracticeSync: (platforms?: string[]) =>
     request<PracticeSyncJobOut>('/api/profile/practice-sync', {

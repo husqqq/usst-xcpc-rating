@@ -657,13 +657,16 @@ def _parse_atcoder_submissions_html(page: str, cid: str, handle: str) -> list[di
             "contest_id": cid,
             "result": verdict,
         }
+        anchor = re.match(r"[^>]*>(.*?)</a>", tr[task_match.end():], re.S | re.I)
+        if anchor:
+            row["title"] = html.unescape(re.sub(r"<[^>]+>", "", anchor[1])).strip()
         if point is not None:
             row["point"] = point
         parsed.append(row)
     return parsed
 
 
-def _atcoder_direct_submissions(client, handle: str, cid: str, session: AtCoderSessionHandle) -> list[dict] | None:
+def _atcoder_direct_submissions(client, handle: str, cid: str, session: AtCoderSessionHandle, *, status=None) -> list[dict] | None:
     """Fetch all submissions for one handle in one AtCoder contest directly using REVEL_SESSION."""
     if not session or not session.active:
         return None
@@ -672,6 +675,8 @@ def _atcoder_direct_submissions(client, handle: str, cid: str, session: AtCoderS
     previous_page = None
     for page_num in range(1, ATCODER_SUBMISSIONS_MAX_PAGES + 1):
         params = {"f.User": handle}
+        if status:
+            params["f.Status"] = status
         if page_num > 1:
             params["page"] = str(page_num)
         response = _atcoder_auth_get(client, f"{ATCODER_BASE}/contests/{cid}/submissions", session, **params)
@@ -689,7 +694,7 @@ def _atcoder_direct_submissions(client, handle: str, cid: str, session: AtCoderS
                     continue
                 seen_ids.add(sid)
             collected.append(row)
-        if not re.search(rf"""href=["'][^"']*[?&]page={page_num + 1}(?:[&"'])""", body):
+        if not re.search(rf"""href=["'][^"']*[?&]page={page_num + 1}(?:[&"'])""", html.unescape(body)):
             break
     collected.sort(key=lambda r: (r["epoch_second"], r.get("id") or 0))
     return collected

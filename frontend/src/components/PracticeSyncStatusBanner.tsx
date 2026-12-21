@@ -146,8 +146,8 @@ export function PracticeSyncStatusBanner({
             <Loader2 className="h-4 w-4 animate-spin text-[#0071E3]" />
             <span className="text-sm font-semibold text-[#1D1D1F]">
               {job.status === 'queued'
-                ? '已加入队列，准备回溯本赛季在线比赛记录…'
-                : '正在同步本赛季历史比赛过题数并重算练习分…'}
+                ? '已加入队列，准备同步过题与比赛记录…'
+                : '正在同步过题、题单进度与本赛季训练分…'}
             </span>
             {platforms.map((p) => {
               const badge = PLATFORM_LABELS[p]

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+from threading import Lock
+from time import monotonic
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from loguru import logger
 from sqlalchemy import select
@@ -11,11 +15,17 @@ from sqlalchemy.orm import Session
 from app.avatar_service import delete_user_avatar, read_validated_avatar, save_user_avatar
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import ExternalRating, User
+from app.config import get_settings
+from app.models import ExternalRating, Problem, User, UserProblemSolve
+from app.platforms.online_contests_service import SOURCE_ERRORS
+from app.practice_rating_service import practice_summary
+from app.schemas import AtCoderVerifyRequest, AtCoderVerifyResponse
 from app.platforms.user_practice_backfill import handle_snapshot, handles_committed, practice_backfill_manager
 from app.practice_rating_service import current_season, recalculate_season_practice_ratings
 from app.schemas import PracticeSyncJobOut, PracticeSyncTriggerRequest
 from app.platforms.sync_service import (
+    AtCoderSessionUnavailable,
+    sync_atcoder_direct_contests,
     HandleConflict,
     check_manual_sync_cooldown,
     handle_taken,
@@ -183,3 +193,71 @@ def trigger_practice_sync(
         raise HTTPException(status_code=429, detail=f"同步过于频繁，请在 {remaining} 秒后再试")
     logger.info("Practice sync requested platforms={}", targets)
     return job
+
+
+_verify_lock = Lock()
+_verify_times: dict[int, float] = {}
+
+
+def _atcoder_contests(text):
+    contests = {}
+    for token in re.split(r"[\s,，]+", text.strip().lower()):
+        url = re.fullmatch(r"https?://atcoder\.jp/contests/([a-z0-9][a-z0-9_-]*)"
+                           r"(?:/tasks/[a-z0-9_-]+)?/?(?:[?#].*)?", token)
+        if url:
+            cid = url[1]
+        elif re.fullmatch(r"[a-z0-9][a-z0-9-]*(?:_[a-z0-9_-]+)?", token):
+            cid = token.rsplit("_", 1)[0].replace("_", "-")
+            if "_" not in token and not any(c.isdigit() for c in cid) and cid not in {
+                "dp", "practice", "abs", "math-and-algorithm", "tessoku-book"
+            }:
+                continue
+        else:
+            continue
+        contests[cid] = None
+    return list(contests)
+
+
+@router.post("/atcoder-verify", response_model=AtCoderVerifyResponse)
+def verify_atcoder(payload: AtCoderVerifyRequest, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    if current_user.role != "member":
+        raise HTTPException(403, "仅队员可校验 AtCoder 补题")
+    cids = _atcoder_contests(payload.text)
+    if not cids:
+        raise HTTPException(400, "请输入有效的 AtCoder 题号、比赛号或链接")
+    if len(cids) > 10:
+        raise HTTPException(400, "单次最多校验 10 场 AtCoder 比赛")
+    uid = current_user.id
+    handles = db.scalars(select(ExternalRating.handle).where(
+        ExternalRating.user_id == uid, ExternalRating.platform == "atcoder")).all()
+    if not handles:
+        raise HTTPException(400, "请先绑定 AtCoder 账号")
+    cooldown = min(15, get_settings().manual_sync_cooldown_seconds)
+    if cooldown > 0:
+        with _verify_lock:
+            now = monotonic()
+            if now < _verify_times.get(uid, 0):
+                raise HTTPException(429, "校验过于频繁，请稍后再试")
+            _verify_times[uid] = now + cooldown
+    try:
+        matched = sync_atcoder_direct_contests(db, uid, handles, cids, strict=True)
+    except AtCoderSessionUnavailable:
+        raise HTTPException(503, "管理员尚未配置有效的 AtCoder 登录态，暂无法直连校验") from None
+    except SOURCE_ERRORS:
+        raise HTTPException(502, "AtCoder 直连失败，请检查比赛号或稍后重试") from None
+
+    season = current_season(db)
+    summary = practice_summary(db, season, uid) if season else {}
+    points = {e["problem_key"]: e["raw_points"] for e in summary.get("contributions", [])
+              if e.get("source") == "problem" and e.get("platform") == "atcoder"}
+    query = select(Problem, UserProblemSolve.first_ac_at).join(UserProblemSolve, (
+        (Problem.platform == UserProblemSolve.platform) & (Problem.problem_key == UserProblemSolve.problem_key)
+    )).where(UserProblemSolve.user_id == uid, Problem.platform == "atcoder",
+             Problem.problem_key.in_([item["problem_key"] for item in matched])).order_by(Problem.problem_key)
+    problems = [dict(problem_key=p.problem_key, title=p.title or p.problem_key, url=p.url,
+                     official_score=p.official_score, first_ac_at=stamp, effective_points=points.get(p.problem_key, 0))
+                for p, stamp in db.execute(query)]
+    db.commit()
+    return dict(checked_contests=cids, verified_problems=problems, matched_count=len(problems),
+                practice_rating_after=summary.get("total_points", 0))

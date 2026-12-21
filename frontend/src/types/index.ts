@@ -927,3 +927,20 @@ export interface ProblemRules {
   rating_difficulty_steps: DifficultyRangeStep[]
   atcoder_score_steps: DifficultyRangeStep[]
 }
+
+
+export interface AtCoderVerifiedProblem {
+  problem_key: string
+  title: string
+  url: string
+  official_score: number | null
+  first_ac_at: string
+  effective_points: number
+}
+
+export interface AtCoderVerifyResponse {
+  checked_contests: string[]
+  verified_problems: AtCoderVerifiedProblem[]
+  matched_count: number
+  practice_rating_after: number
+}

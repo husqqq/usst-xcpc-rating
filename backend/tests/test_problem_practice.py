@@ -276,3 +276,91 @@ def test_inactive_bound_member_practice_private_visibility(client, admin, monkey
     deleted = client.delete("/api/admin/sheet-tags/基础", headers=admin).json()
     assert deleted["updated_sheets"] == 1
     assert client.get("/api/sheets/s1").json()["tags"] == ["动态规划"]
+
+
+def test_direct_atcoder_verify_and_sheet_refresh(client, admin, monkeypatch):
+    from app.models import ExternalRating, ProblemSheet, ProblemSheetItem
+    from app.platforms.atcoder_session import AtCoderSessionHandle
+
+    member = login(client, "2026010001", "test123")
+
+    def verify(text):
+        return client.post("/api/profile/atcoder-verify", headers=member, json={"text": text})
+
+    assert verify("abc290").status_code == 400
+    assert verify("https://example.org/contests/abc290").status_code == 400
+    assert verify(" ".join(f"abc{i}" for i in range(11))).json()["detail"] == "单次最多校验 10 场 AtCoder 比赛"
+    session = AtCoderSessionHandle()
+    monkeypatch.setattr(sync_service, "load_atcoder_session", lambda db: session)
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.role == "member"))
+        row = ExternalRating(user_id=uid, platform="atcoder", handle="Alice",
+                             stats_json={"solved_problems": {"dp_a": [100, 800]}})
+        db.add(row)
+        db.commit()
+        rid = row.id
+    assert verify("abc290_e").status_code == 503
+    session.token = "mock"
+    calls = []
+
+    def handler(request):
+        assert request.url.params["f.User"] in {"Alice", "Bob"}
+        assert request.url.params["f.Status"] == "AC"
+        assert "REVEL_SESSION=mock" in request.headers["cookie"]
+        cid = request.url.path.split("/")[2]
+        calls.append(cid)
+        if cid == "abc999":
+            return httpx.Response(302, headers={"location": "/login"})
+        if request.url.params["f.User"] == "Bob":
+            return httpx.Response(200, text="<tbody></tbody>")
+        if cid != "abc290":
+            return httpx.Response(200, text="<tbody></tbody>")
+        second = "page" in request.url.params
+        more = '' if second else '<a href="?f.User=Alice&amp;page=2">2</a>'
+        return httpx.Response(200, text=f"""
+            <tbody><tr><time>2026-01-0{2 if second else 3} 12:00:00+0900</time>
+            <a href="/users/Alice">Alice</a><a href="/contests/abc290/tasks/abc290_e">E - Test</a>
+            <td class="submission-score" data-id="{1 if second else 2}">450.0</td>
+            <span class="label label-success">AC</span></tr></tbody>{more}""")
+
+    monkeypatch.setattr(sync_service, "_client", lambda _: httpx.Client(transport=httpx.MockTransport(handler)))
+    result = verify("https://atcoder.jp/contests/abc290/tasks/abc290_e, ABC290_e dp_a "
+                    "https://atcoder.jp/contests/arc178 abc350").json()
+    assert result["checked_contests"] == ["abc290", "dp", "arc178", "abc350"]
+    assert result["matched_count"] == 1
+    problem = result["verified_problems"][0]
+    assert problem["title"] == "E - Test" and problem["official_score"] == 450
+    assert datetime.fromisoformat(problem["first_ac_at"]) == START + timedelta(days=1, hours=3)
+    assert problem["effective_points"] == result["practice_rating_after"] == 0.1
+    assert verify("dp").json()["matched_count"] == 0
+    adapter = MagicMock()
+    adapter.fetch_one.return_value = PlatformRatingResult("atcoder", "Alice", "ok",
+                                                         stats={"solved_items": [], "solved_problems": {}})
+    monkeypatch.setattr(sync_service, "get_platform_adapter", lambda _: adapter)
+    with SessionLocal() as db:
+        accounts = [(rid, uid, "atcoder", "Alice")]
+        calls.clear()
+        sync_service.refresh_accounts(db, accounts, True, batch=False)
+        assert not calls
+        stats = db.get(ExternalRating, rid).stats_json
+        assert set(stats["solved_problems"]) == {"dp_a", "abc290_e"}
+        assert stats["total_solved"] == 2
+        pid = db.scalar(select(Problem.id).where(Problem.problem_key == "abc290_e"))
+        db.add(ProblemSheet(title="ABC", slug="abc", items=[ProblemSheetItem(problem_id=pid)]))
+        db.commit()
+        sync_service.refresh_accounts(db, accounts, True, batch=False)
+        assert calls == ["abc290", "abc290"]
+        calls.clear()
+        sync_service.sync_user_platform_handles(db, db.get(User, uid), "atcoder", ["Alice", "Bob"],
+                                               verify_online=False)
+        assert calls == ["abc290"]
+        db.rollback()
+    assert verify("abc999").status_code == 503
+
+
+def test_atcoder_older_feed_keeps_direct_score():
+    direct = dict(problem_key="abc290_e", first_ac_at=200, official_score=450)
+    older = dict(problem_key="abc290_e", first_ac_at=100, official_score=None)
+    merged = sync_service.merge_atcoder_stats({"solved_items": [direct]}, {"solved_items": [older]})
+    assert merged["solved_items"] == [dict(direct, first_ac_at=100)]
+    assert merged["solved_problems"] == {"abc290_e": [100, None]}

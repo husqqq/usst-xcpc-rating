@@ -1146,6 +1146,26 @@ class OfflineContestOut(OfflineContestCreate):
     created_at: datetime
 
 
+class AtCoderVerifyRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class AtCoderVerifiedProblem(BaseModel):
+    problem_key: str
+    title: str
+    url: str
+    official_score: int | None
+    first_ac_at: datetime
+    effective_points: float
+
+
+class AtCoderVerifyResponse(BaseModel):
+    checked_contests: list[str]
+    verified_problems: list[AtCoderVerifiedProblem]
+    matched_count: int
+    practice_rating_after: float
+
+
 class PracticeSyncTriggerRequest(BaseModel):
     platforms: list[Literal["codeforces", "atcoder", "nowcoder", "hydro"]] | None = None
 

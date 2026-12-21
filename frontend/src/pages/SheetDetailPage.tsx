@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { CircleCheck, Circle, ArrowLeft, ChevronDown, BookOpen, Users } from 'lucide-react'
+import { PracticeSyncStatusBanner, usePracticeSyncJob } from '../components/PracticeSyncStatusBanner'
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import type { Detail, Item, ExternalPlatform } from '../types'
@@ -27,6 +28,8 @@ export function SheetDetailPage() {
     [error, fail] = useState(''),
     [toast, notify] = useState(''),
     [version, reload] = useState(0)
+  const member = user?.role === 'member'
+  const sync = usePracticeSyncJob({ enabled: member, onCompleted: () => reload((v) => v + 1) })
   const [ranking, setRanking] = useState(false)
   const [selected, open] = useState<Item>()
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
@@ -104,11 +107,29 @@ export function SheetDetailPage() {
             <Users size={16} />
             {participants} 人参与
           </span>
+          {member && (
+            <button
+              type="button"
+              className="rounded-full bg-[#F5F5F7] px-3 py-1.5 text-[#0071E3] transition-colors hover:bg-blue-50 disabled:opacity-50"
+              disabled={sync.active || sync.triggering}
+              onClick={() => void sync.triggerSync()}
+            >
+              {sync.active || sync.triggering ? '同步中…' : '同步我的过题'}
+            </button>
+          )}
         </div>
         {sheet.description_md && (
           <div className="text-sm leading-7 whitespace-pre-wrap break-words">{sheet.description_md}</div>
         )}
         {user && <Progress sheet={sheet} />}
+        {member && (
+          <PracticeSyncStatusBanner
+            job={sync.job}
+            triggerError={sync.triggerError}
+            onRetry={() => void sync.triggerSync()}
+            retrying={sync.triggering}
+          />
+        )}
       </header>
       <div
         role="group"

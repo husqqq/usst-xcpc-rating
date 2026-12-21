@@ -285,8 +285,12 @@ def sync_user_season_contests(
         contests[contest.platform].append(contest)
         summary["total_contests"] += 1
     summary["practice_rating_before"] = _rating(db, season.id, user_id)
-    if accounts.get("hydro") and (platforms is None or "hydro" in platforms):
-        rows = [(a.id, user_id, "hydro", a.handle) for a in accounts["hydro"]]
+    rows = [(a.id, user_id, p, a.handle) for p in (*DELAYS, "hydro")
+            if (client is None or p == "hydro") and (platforms is None or p in platforms)
+            for a in accounts.get(p, [])]
+    if rows:
+        if progress_cb:
+            progress_cb(dict(summary, current_platform=None, current_contest_title="同步各平台过题与题单进度"))
         db.commit()
         refresh_accounts(db, rows, True, batch=False)
     snapshot = {p: {(a.id, a.handle) for a in accounts[p]} for p in targets}

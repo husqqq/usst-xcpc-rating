@@ -537,3 +537,24 @@ def test_atcoder_direct_personal_backfill_without_kenkoooo(members):
         assert row.problems_json["E"]["status"] == "upsolved"
         db.expire_all()
         assert db.get(SystemSetting, ATCODER_SESSION_KEY).value_json["revel_session"] == renewed
+
+
+def test_refresh_all_single_problem_accounts(members, monkeypatch):
+    _, _, uid, _ = members
+    platforms = {"atcoder", "codeforces", "nowcoder", "hydro"}
+    refreshed = []
+    progress = []
+
+    def refresh(db, rows, include_history, *, batch):
+        assert include_history and not batch
+        refreshed.extend(r[2] for r in rows)
+
+    monkeypatch.setattr(backfill, "refresh_accounts", refresh)
+    with SessionLocal() as db:
+        for platform in platforms:
+            account(db, uid, platform)
+        backfill.sync_user_season_contests(db, uid, progress_cb=progress.append)
+        assert set(refreshed) == platforms and progress
+        refreshed.clear()
+        backfill.sync_user_season_contests(db, uid, ["nowcoder"])
+        assert refreshed == ["nowcoder"]
