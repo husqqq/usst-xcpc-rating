@@ -311,12 +311,11 @@ export function ProfilePage() {
                   <span className="font-semibold text-emerald-700">
                     本赛季训练分 +{formatHalfNumber(practiceSummary.totalPoints)} / {formatHalfNumber(practiceSummary.seasonCap)}
                   </span>
-                  <span className="font-sans text-[#6E6E73]">· 仅本人与管理员可见</span>
                 </div>
               )}
               <div className="mt-3 text-sm text-[#6E6E73]">
                 {isPrivateInactivePractice
-                  ? '不活跃账号不展示于总榜，绑定外部账号后仍正常计算训练分（仅本人与管理员可见）'
+                  ? '不活跃账号不展示于总榜，绑定外部账号后仍正常计算训练分'
                   : '不活跃账号已隐藏本赛季校内 Rating（切换历史已定格赛季可查看往届战绩）'}
               </div>
             </>

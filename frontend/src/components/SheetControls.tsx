@@ -136,10 +136,11 @@ export function Difficulty({ p, updated }: { p: ProblemData; updated?: (n: numbe
   ) : (
     <button
       disabled={!updated}
+      title={p.manual_difficulty != null ? '手动标定难度' : undefined}
       onClick={() => set(true)}
       className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-2.5 py-1 text-xs font-medium tabular-nums enabled:hover:text-[#0071E3]"
     >
-      {p.manual_difficulty != null ? '手动 ' + p.manual_difficulty : official(p)}
+      {p.manual_difficulty != null ? '*' + p.manual_difficulty : official(p)}
       {updated && <Pencil size={13} />}
     </button>
   )

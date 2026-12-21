@@ -120,15 +120,10 @@ export function PracticeRatingCard({
               <Calendar className="h-3 w-3" />
               {archived ? '历史赛季已定格' : startDateDisplay + ' ~ 进行中'}
             </span>
-            {isPrivateInactive && (
-              <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200/80">
-                仅本人与管理员可见 · 不上总榜
-              </span>
-            )}
           </div>
           <p className="text-sm text-[#6E6E73]">
             {isPrivateInactive
-              ? '不活跃账号绑定外部账号后仍正常计算训练分，仅本人与管理员在主页可见，不展示于总榜。'
+              ? '不活跃账号不展示于总榜，绑定外部账号后仍正常计算训练分。'
               : '线上赛与单题训练分计入综合分。同一题只按一种规则计分。'}
           </p>
         </div>
@@ -325,7 +320,7 @@ export function PracticeRatingCard({
                               <td>
                                 <span className="rounded-full bg-black/5 px-3 py-1">
                                   {c.is_manual_difficulty
-                                    ? '手动 ' + c.effective_difficulty
+                                    ? '*' + c.effective_difficulty
                                     : c.official_score != null
                                       ? 'Score ' + c.official_score
                                       : (c.effective_difficulty ?? '未定级')}
