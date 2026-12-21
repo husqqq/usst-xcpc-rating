@@ -66,6 +66,15 @@ html.theme--dark {
 
 /* ---------- 1. Global Canvas, Grid & Typography ---------- */
 
+html {
+  scrollbar-gutter: stable;
+}
+
+html.mode--scratchpad,
+html:has(> body.mode--scratchpad) {
+  scrollbar-gutter: auto;
+}
+
 html,
 body,
 .slideout-panel,
@@ -254,6 +263,24 @@ a:hover {
   background-color: var(--ap-blue-hover) !important;
   color: #FFFFFF !important;
   transform: translateY(-0.5px);
+}
+
+/* Hide empty discussion-node sidebar card on homepage at Frame 0 (zero CLS) */
+.page--homepage .section.side:has(ul.group-list:empty) {
+  display: none !important;
+}
+
+/* Guest top-right USSTOJ emblem rendered at Frame 0 via CSS (zero navbar CLS) */
+@media (min-width: 601px) {
+  .nav__list--secondary:not(:has(img.user-profile-avatar))::after {
+    content: "";
+    display: inline-block;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 9999px;
+    background: url("/usstoj-icon.png") center / 26px 26px no-repeat;
+  }
 }
 
 .nav__list--secondary img.user-profile-avatar {
@@ -601,6 +628,9 @@ a:hover {
   box-shadow: var(--ap-shadow-card) !important;
   margin-bottom: 24px !important;
   overflow: hidden;
+  opacity: 1 !important;
+  transform: none !important;
+  transition: none !important;
 }
 
 .section__header {
@@ -977,6 +1007,15 @@ html.layout--immersive #panel > .main {
   border: 1px solid var(--ap-border) !important;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.08) !important;
   color: var(--ap-text) !important;
+}
+
+html:is([data-page="user_login"], [data-page="user_register"], [data-page="user_register_with_code"], [data-page="user_lostpass"], [data-page="user_lostpass_with_code"]) .immersive--content::before {
+  content: "";
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 18px;
+  background: url("/usstoj-icon.png") center / contain no-repeat;
 }
 
 .ap-auth-brand {
@@ -1405,6 +1444,7 @@ html.theme--dark .section__tab-header .section__tab-header-item:not(.tab--active
   font-size: 14.5px !important;
   line-height: 1.75 !important;
   color: var(--ap-text-2) !important;
+  min-height: 50px;
 }
 
 /* ---------- 13. Fixed chrome and transient layers ---------- */

@@ -21,38 +21,6 @@
           img.src = '/usstoj-icon.png';
         }
       });
-
-      // Guest view (no domain switcher avatar): show crisp USST globe mark on top-right
-      if (domainImgs.length === 0 && !secondary.querySelector('.usstoj-nav-badge')) {
-        const li = document.createElement('li');
-        li.className = 'nav__list-item';
-        const a = document.createElement('a');
-        a.href = '/';
-        a.className = 'nav__item usstoj-nav-badge';
-        a.title = 'USSTOJ';
-        const img = document.createElement('img');
-        img.src = '/usstoj-icon.png';
-        img.alt = 'USSTOJ';
-        img.width = 26;
-        img.height = 26;
-        a.appendChild(img);
-        li.appendChild(a);
-        secondary.appendChild(li);
-      }
-    }
-  };
-
-  const enhanceAuthPages = () => {
-    const page = document.documentElement.dataset.page || '';
-    if (!['user_login', 'user_register', 'user_register_with_code', 'user_lostpass', 'user_lostpass_with_code'].includes(page)) return;
-    const box = document.querySelector<HTMLDivElement>('.immersive--content');
-    if (!box) return;
-
-    if (!box.querySelector('.ap-auth-brand')) {
-      const brand = document.createElement('div');
-      brand.className = 'ap-auth-brand';
-      brand.innerHTML = `<img src="/usstoj-icon.png" alt="USSTOJ" />`;
-      box.insertBefore(brand, box.firstChild);
     }
   };
 
@@ -142,7 +110,6 @@
 
   const applyAll = () => {
     enhanceNavbar();
-    enhanceAuthPages();
     enhanceHomepage();
   };
 
