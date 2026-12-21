@@ -70,7 +70,7 @@ html,
 body,
 .slideout-panel,
 #panel,
-.main {
+#panel > .main {
   background-color: var(--ap-bg) !important;
   color: var(--ap-text) !important;
   font-family: var(--ap-font) !important;
@@ -94,7 +94,7 @@ a:hover {
   color: var(--ap-blue-hover);
 }
 
-.row {
+.row:not(.monaco-editor *) {
   max-width: 1280px !important;
 }
 
@@ -158,7 +158,7 @@ a:hover {
     list-style: none !important;
   }
 
-  .main {
+  #panel > .main {
     padding-top: 94px !important;
     padding-bottom: 64px !important;
   }
@@ -176,7 +176,7 @@ a:hover {
     margin: 2px 0 !important;
   }
 
-  .main {
+  #panel > .main {
     padding-top: 24px !important;
     padding-bottom: 48px !important;
   }
@@ -961,7 +961,7 @@ a.button.primary:hover {
 html.layout--immersive,
 html.layout--immersive body,
 html.layout--immersive .slideout-panel,
-html.layout--immersive .main {
+html.layout--immersive #panel > .main {
   background: radial-gradient(circle at 20% 20%, rgba(0, 113, 227, 0.08), transparent 45%),
               radial-gradient(circle at 80% 80%, rgba(249, 115, 22, 0.06), transparent 45%),
               var(--ap-bg) !important;
@@ -1623,6 +1623,10 @@ html.mode--scratchpad, html:has(> body.mode--scratchpad),
 #scratchpad .Resizer, #scratchpad .splitpane { border-color: var(--ap-border-strong); }
 #scratchpad .Resizer:hover { background: var(--ap-blue); }
 #scratchpad .ScratchpadMonacoEditor:focus-within { outline: 1px solid var(--ap-blue); outline-offset: -1px; }
+.monaco-editor .suggest-widget {
+  border-radius: 10px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14) !important;
+}
 
 
 /* ---------- 15. Native form controls, including immersive inverse labels ---------- */
