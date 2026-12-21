@@ -842,3 +842,248 @@ def test_atcoder_past_fifteen_pages_and_stalled_cursor(monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=rows[:2]))) as http:
         with pytest.raises(ValueError, match="cursor stalled"):
             standings._submissions(http, "user", "abc1", 0)
+
+
+def _fake_revel_session(handle: str, session_key: str = "sess123", ts: str = "1800000000") -> str:
+    return (
+        f"sig{session_key}-%00SessionKey%3A{session_key}%00%00"
+        f"UserScreenName%3A{handle}%00%00UserName%3A{handle}%00%00_TS%3A{ts}%00"
+    )
+
+
+def _atcoder_sub_row_html(cid: str, pid: str, handle: str, sid: int, ts_str: str, verdict: str, score: int) -> str:
+    return (
+        f"<tr>"
+        f"<td><time class='fixtime'>{ts_str}</time></td>"
+        f"<td><a href=\"/contests/{cid}/tasks/{pid}\">{pid}</a></td>"
+        f"<td><a href=\"/users/{handle}\">{handle}</a></td>"
+        f"<td>C++</td>"
+        f"<td class=\"text-right submission-score\" data-id=\"{sid}\">{score}</td>"
+        f"<td>100 Byte</td>"
+        f"<td><span class='label label-success'>{verdict}</span></td>"
+        f"<td><a href=\"/contests/{cid}/submissions/{sid}\">Detail</a></td>"
+        f"</tr>"
+    )
+
+
+def test_atcoder_direct_standings_submissions_and_cookie_renewal(client, members, monkeypatch):
+    from datetime import datetime, timezone
+    from app.models import SystemSetting
+    from app.platforms.atcoder_session import ATCODER_SESSION_KEY
+
+    admin, member = members
+    initial_cookie = _fake_revel_session("bot_helper", "key1", "1800000001")
+    verified_cookie = _fake_revel_session("bot_helper", "key2", "1800000002")
+    renewed_cookie = _fake_revel_session("bot_helper", "key3", "1800000003")
+
+    # Non-admin blocked
+    assert client.get("/api/admin/online-contests/atcoder-session", headers=member).status_code == 403
+    assert client.put(
+        "/api/admin/online-contests/atcoder-session",
+        headers=member,
+        json={"revel_session": initial_cookie},
+    ).status_code == 403
+
+    # Unconfigured initial state
+    initial_status = client.get("/api/admin/online-contests/atcoder-session", headers=admin).json()
+    assert initial_status["configured"] is False and initial_status["status"] == "unconfigured"
+
+    # Anonymous/malformed cookie rejected with 422
+    anon_cookie = "sig0-%00csrf_token%3Atok%00%00_TS%3A1800000000%00"
+    assert client.put(
+        "/api/admin/online-contests/atcoder-session",
+        headers=admin,
+        json={"revel_session": anon_cookie},
+    ).status_code == 422
+
+    # Valid cookie verified and saved (with REVEL_SESSION= prefix stripped)
+    monkeypatch.setattr(
+        "app.routers.admin.verify_atcoder_session",
+        lambda token: (True, verified_cookie, None),
+    )
+    saved = client.put(
+        "/api/admin/online-contests/atcoder-session",
+        headers=admin,
+        json={"revel_session": f"REVEL_SESSION={initial_cookie}; Path=/"},
+    )
+    assert saved.status_code == 200, saved.text
+    saved_body = saved.json()
+    assert saved_body["configured"] is True
+    assert saved_body["source"] == "db"
+    assert saved_body["status"] == "active"
+    assert saved_body["account_handle"] == "bot_helper"
+    assert "revel_session" not in saved_body
+
+    # Set up abc489 contest (2026-12-20 12:00:00Z, 100 min = 6000s) and 3 members
+    start = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+    epoch = int(start.timestamp())
+    with SessionLocal() as db:
+        c = ExternalContest(
+            platform="atcoder", external_id="abc489", title="AtCoder Beginner Contest 489",
+            phase="FINISHED", start_time=start, duration_seconds=6000,
+            url="https://atcoder.jp/contests/abc489",
+        )
+        db.add(c)
+        for idx, handle in enumerate(["hellllll", "vp_user", "up_user"], 1):
+            u = db.query(User).filter_by(student_id=f"202601000{idx}").one()
+            db.add(ExternalRating(user_id=u.id, platform="atcoder", handle=handle, is_primary=True))
+        db.commit()
+
+    seen_cookies = []
+
+    def handler(request):
+        host = request.url.host
+        path = request.url.path
+        if host == "kenkoooo.com":
+            # Cookie must NEVER leak to non-AtCoder hosts, and Kenkoooo being 503 must not break sync.
+            assert "cookie" not in {k.lower() for k in request.headers.keys()}
+            return httpx.Response(503)
+        if path.endswith("/standings/json"):
+            seen_cookies.append(request.headers.get("Cookie"))
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": f"REVEL_SESSION={renewed_cookie}; Path=/; HttpOnly; Secure"},
+                json={
+                    "Fixed": True,
+                    "TaskInfo": [
+                        {"Assignment": idx, "TaskName": f"Task {idx}", "TaskScreenName": f"abc489_{idx.lower()}"}
+                        for idx in ("A", "B", "C", "D", "E")
+                    ],
+                    "StandingsData": [
+                        {
+                            "Rank": 1442,
+                            "UserScreenName": "hellllll",
+                            "IsRated": True,
+                            "OldRating": 0,
+                            "Rating": 203,
+                            "TotalResult": {"Count": 5, "Accepted": 4, "Penalty": 1, "Score": 100000, "Elapsed": 2572_000_000_000},
+                            "TaskResults": {
+                                "abc489_a": {"Count": 2, "Failure": 1, "Penalty": 0, "Score": 10000, "Elapsed": 84_000_000_000, "Status": 1},
+                                "abc489_b": {"Count": 2, "Failure": 2, "Penalty": 1, "Score": 20000, "Elapsed": 444_000_000_000, "Status": 1},
+                                "abc489_c": {"Count": 1, "Failure": 1, "Penalty": 0, "Score": 30000, "Elapsed": 994_000_000_000, "Status": 1},
+                                "abc489_d": {"Count": 1, "Failure": 1, "Penalty": 0, "Score": 40000, "Elapsed": 2272_000_000_000, "Status": 1},
+                                "abc489_e": {"Count": 2, "Failure": 2, "Penalty": 0, "Score": 0, "Elapsed": 0, "Status": 10},
+                            },
+                        },
+                    ],
+                },
+            )
+        if path.endswith("/results/json"):
+            return httpx.Response(200, json=[
+                {"UserScreenName": "hellllll", "Place": 1442, "OldRating": 0, "NewRating": 203, "Performance": 1329},
+            ])
+        if path.endswith("/submissions"):
+            seen_cookies.append(request.headers.get("Cookie"))
+            user = request.url.params["f.User"]
+            page = request.url.params.get("page", "1")
+            if user == "hellllll":
+                if page == "1":
+                    # Post-contest upsolve on E (2026-12-20 23:10:00+0900 = start + 7800s) + pagination link
+                    rows = _atcoder_sub_row_html("abc489", "abc489_e", "hellllll", 9002, "2026-12-20 23:10:00+0900", "AC", 450)
+                    pager = '<a href="/contests/abc489/submissions?f.User=hellllll&page=2">Next</a>'
+                    return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>{pager}")
+                rows = _atcoder_sub_row_html("abc489", "abc489_a", "hellllll", 9001, "2026-12-20 21:01:24+0900", "AC", 100)
+                return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>")
+            if user == "vp_user":
+                rows = (
+                    _atcoder_sub_row_html("abc489", "abc489_b", "vp_user", 9102, "2026-12-21 10:20:00+0900", "AC", 200)
+                    + _atcoder_sub_row_html("abc489", "abc489_a", "vp_user", 9101, "2026-12-21 10:05:00+0900", "AC", 100)
+                )
+                return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>")
+            if user == "up_user":
+                rows = _atcoder_sub_row_html("abc489", "abc489_a", "up_user", 9201, "2026-12-21 12:00:00+0900", "AC", 100)
+                return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>")
+        return httpx.Response(404)
+
+    _mock(monkeypatch, handler)
+    resp = client.post("/api/online-contests/atcoder/abc489/refresh", headers=admin)
+    assert resp.status_code == 200, resp.text
+    detail = resp.json()
+
+    assert [p["index"] for p in detail["contest"]["problems"]] == ["A", "B", "C", "D", "E"]
+    assert detail["contest"]["problems"][0]["title"] == "Task A"
+    by_handle = {r["handle"]: r for r in detail["results"]}
+    assert set(by_handle) == {"hellllll", "vp_user", "up_user"}
+
+    h = by_handle["hellllll"]
+    assert (h["participation_type"], h["global_rank"], h["solved_count"], h["points"], h["penalty_seconds"]) == (
+        "official", 1442, 4, 1000, 2572,
+    )
+    assert (h["old_rating"], h["new_rating"], h["rating_delta"], h["performance"]) == (0, 203, 203, 1329)
+    assert h["problems"]["A"]["status"] == "ac" and h["problems"]["A"]["wrong_count"] == 0
+    assert h["problems"]["A"]["time_seconds"] == 84 and h["problems"]["A"]["ac_time"] == epoch + 84
+    assert h["problems"]["B"]["status"] == "ac" and h["problems"]["B"]["wrong_count"] == 1
+    assert h["problems"]["E"]["status"] == "upsolved" and h["problems"]["E"]["ac_time"] == epoch + 7800
+
+    assert by_handle["vp_user"]["participation_type"] == "virtual"
+    assert by_handle["vp_user"]["solved_count"] == 2 and by_handle["vp_user"]["points"] == 300
+    assert by_handle["up_user"]["participation_type"] == "upsolve"
+    assert by_handle["up_user"]["problems"]["A"]["status"] == "upsolved"
+
+    # Renewed cookie was used for subsequent requests AND persisted back to DB
+    assert seen_cookies[0] == f"REVEL_SESSION={verified_cookie}"
+    assert seen_cookies[1] == f"REVEL_SESSION={renewed_cookie}"
+    with SessionLocal() as db:
+        stored = db.get(SystemSetting, ATCODER_SESSION_KEY).value_json
+        assert stored["revel_session"] == renewed_cookie
+        assert stored["status"] == "active"
+
+    # Clear DB cookie
+    cleared = client.put(
+        "/api/admin/online-contests/atcoder-session",
+        headers=admin,
+        json={"revel_session": None, "verify": False},
+    )
+    assert cleared.status_code == 200 and cleared.json()["configured"] is False
+
+
+def test_atcoder_session_expiry_marks_expired_and_falls_back_to_kenkoooo(client, members, monkeypatch):
+    from app.models import SystemSetting
+    from app.platforms.atcoder_session import ATCODER_SESSION_KEY
+
+    admin, _ = members
+    old_cookie = _fake_revel_session("bot_helper", "expiredkey", "1700000000")
+    anon_cookie = "sig0-%00csrf_token%3Atok%00%00_TS%3A1800000000%00"
+    start = utcnow() - timedelta(days=1)
+    epoch = int(start.timestamp())
+
+    with SessionLocal() as db:
+        u = db.query(User).filter_by(student_id="2026010001").one()
+        db.add(_contest("atcoder", "abc9", start))
+        db.add(ExternalRating(user_id=u.id, platform="atcoder", handle="alpha"))
+        db.add(SystemSetting(key=ATCODER_SESSION_KEY, value_json={
+            "revel_session": old_cookie, "status": "active", "last_error": None,
+        }))
+        db.commit()
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/standings/json"):
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "/login?continue=https%3A%2F%2Fatcoder.jp%2Fcontests%2Fabc9%2Fstandings%2Fjson",
+                    "Set-Cookie": f"REVEL_SESSION={anon_cookie}; Path=/; HttpOnly; Secure",
+                },
+            )
+        if path.endswith("contest-problem.json"):
+            return httpx.Response(200, json=[dict(contest_id="abc9", problem_id="abc9_a", problem_index="A")])
+        if path.endswith("submissions") and request.url.host == "kenkoooo.com":
+            return httpx.Response(200, json=[
+                dict(id=1, contest_id="abc9", problem_id="abc9_a", epoch_second=epoch + 60, result="AC", point=100),
+            ])
+        return httpx.Response(404)
+
+    _mock(monkeypatch, handler)
+    resp = client.post("/api/online-contests/atcoder/abc9/refresh", headers=admin)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["results"][0]["solved_count"] == 1
+
+    # Stored cookie must NOT be overwritten by anonymous cookie, and status must be marked expired
+    with SessionLocal() as db:
+        stored = db.get(SystemSetting, ATCODER_SESSION_KEY).value_json
+        assert stored["revel_session"] == old_cookie
+        assert stored["status"] == "expired"
+        assert stored["last_error"]
+    status = client.get("/api/admin/online-contests/atcoder-session", headers=admin).json()
+    assert status["status"] == "expired" and status["account_handle"] == "bot_helper"

@@ -23,6 +23,7 @@ import type {
   OnlineContestDetailResponse,
   OnlineContestSummary,
   AdminSeasonBackfillJob,
+  AtCoderSessionStatus,
   PracticeRatingConfigApi,
   PracticeSyncJobOut,
   PracticeTierStepApi,
@@ -443,6 +444,13 @@ export const api = {
     request<{ upcoming_days: number | null }>('/api/admin/online-contests/settings', {
       method: 'PUT',
       body: JSON.stringify({ upcoming_days }),
+    }),
+  adminGetAtCoderSession: () =>
+    request<AtCoderSessionStatus>('/api/admin/online-contests/atcoder-session'),
+  adminUpdateAtCoderSession: (payload: { revel_session: string | null; verify?: boolean }) =>
+    request<AtCoderSessionStatus>('/api/admin/online-contests/atcoder-session', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   adminListOfflineContests: () => request<OfflineContestOut[]>('/api/admin/offline-contests'),
   adminCreateOfflineContest: (payload: AdminOfflineContestCreate) =>

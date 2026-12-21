@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import datetime
+import html
 import re
 import time
 
@@ -10,9 +12,12 @@ import httpx
 
 from app.models import ExternalContestResult, utcnow
 from app.platforms.atcoder import ATCODER_PAGE_SIZE, iter_submissions
+from app.platforms.atcoder_session import AtCoderSessionHandle, load_atcoder_session
 from app.platforms.nowcoder import BASE, profile_nickname
 
 KENKOOOO = "https://kenkoooo.com/atcoder"
+ATCODER_BASE = "https://atcoder.jp"
+ATCODER_SUBMISSIONS_MAX_PAGES = 10
 NC_API = "https://ac.nowcoder.com/acm-heavy/acm/contest"
 NC_UPSOLVE_PAGE_SIZE = 50
 NC_UPSOLVE_MAX_PAGES = 5
@@ -500,10 +505,194 @@ def _atcoder_problem_rows(cid, rows, models):
     return sorted(problems, key=lambda p: p["index"])
 
 
-def _atcoder_problems(client, cid):
-    rows = _get(client, f"{KENKOOOO}/resources/contest-problem.json")
+def _atcoder_problems_from_task_info(cid, task_info, models=None):
+    models = models or {}
+    problems = []
+    for row in task_info or []:
+        if not isinstance(row, dict):
+            continue
+        pid = str(row.get("TaskScreenName") or "").strip()
+        if not pid:
+            continue
+        index = str(row.get("Assignment") or "").strip() or pid.rsplit("_", 1)[-1].upper()
+        title = html.unescape(str(row.get("TaskName") or "")).strip() or index
+        difficulty = (models.get(pid) or {}).get("difficulty")
+        problems.append(dict(
+            index=index, problem_id=pid, title=title,
+            url=f"{ATCODER_BASE}/contests/{cid}/tasks/{pid}",
+            rating=round(difficulty) if difficulty is not None else None, points=None,
+        ))
+    return problems
+
+
+def _atcoder_problems_from_tasks_html(client, cid, models=None):
+    models = models or {}
+    try:
+        page = client.get(f"{ATCODER_BASE}/contests/{cid}/tasks").raise_for_status().text
+    except httpx.HTTPError:
+        return []
+    tbody = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", page, re.S | re.I)
+    if not tbody:
+        return []
+    problems = []
+    seen = set()
+    link_re = re.compile(
+        rf"""<a\b[^>]*href=["']/contests/{re.escape(cid)}/tasks/([^/"'?#]+)["'][^>]*>(.*?)</a>""",
+        re.S | re.I,
+    )
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", tbody[1], re.S | re.I):
+        links = link_re.findall(tr)
+        if not links:
+            continue
+        pid = links[0][0].strip()
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        index = html.unescape(re.sub(r"<[^>]*>", "", links[0][1])).strip() or pid.rsplit("_", 1)[-1].upper()
+        title = html.unescape(re.sub(r"<[^>]*>", "", links[1][1])).strip() if len(links) >= 2 else index
+        difficulty = (models.get(pid) or {}).get("difficulty")
+        problems.append(dict(
+            index=index, problem_id=pid, title=title or index,
+            url=f"{ATCODER_BASE}/contests/{cid}/tasks/{pid}",
+            rating=round(difficulty) if difficulty is not None else None, points=None,
+        ))
+    return problems
+
+
+def _atcoder_problems(client, cid, *, task_info=None):
     models = _optional(client, f"{KENKOOOO}/resources/problem-models.json") or {}
+    if task_info is not None:
+        rows = _optional(client, f"{KENKOOOO}/resources/contest-problem.json")
+        kenkoooo_problems = _atcoder_problem_rows(cid, rows, models) if isinstance(rows, list) else []
+        info_problems = _atcoder_problems_from_task_info(cid, task_info, models)
+        if not kenkoooo_problems:
+            return info_problems
+        by_pid = {p["problem_id"]: p for p in kenkoooo_problems}
+        merged = []
+        for item in info_problems:
+            existing = by_pid.pop(item["problem_id"], None)
+            if existing:
+                if existing.get("title") in (None, "", existing["index"]) and item.get("title"):
+                    existing = {**existing, "title": item["title"]}
+                merged.append(existing)
+            else:
+                merged.append(item)
+        merged.extend(by_pid.values())
+        return merged or kenkoooo_problems
+    rows = _get(client, f"{KENKOOOO}/resources/contest-problem.json")
     return _atcoder_problem_rows(cid, rows, models)
+
+
+def _atcoder_auth_get(client, url, session: AtCoderSessionHandle, **params):
+    if not session or not session.active:
+        return None
+    response = client.get(url, params=params or None, headers=session.headers(), follow_redirects=False)
+    if not session.handle_response(response):
+        return None
+    response.raise_for_status()
+    return response
+
+
+def _atcoder_standings(client, cid, session: AtCoderSessionHandle):
+    response = _atcoder_auth_get(client, f"{ATCODER_BASE}/contests/{cid}/standings/json", session)
+    if response is None:
+        return None
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("StandingsData"), list):
+        raise ValueError("Invalid AtCoder standings JSON")
+    return data
+
+
+_ATCODER_TIME_RE = re.compile(r"<time\b[^>]*>\s*(\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d[+-]\d\d:?\d\d)\s*</time>", re.I)
+_ATCODER_USER_RE = re.compile(r"""href=["']/users/([^/"'?#]+)["']""", re.I)
+_ATCODER_SCORE_RE = re.compile(
+    r"""class=["'][^"']*submission-score[^"']*["'][^>]*?(?:data-id=["'](\d+)["'][^>]*)?>\s*([0-9]+(?:\.[0-9]+)?)\s*<""",
+    re.S | re.I,
+)
+_ATCODER_DATA_ID_RE = re.compile(r"""data-id=["'](\d+)["']""", re.I)
+_ATCODER_LABEL_RE = re.compile(r"""<span\b[^>]*class=["'][^"']*\blabel\b[^"']*["'][^>]*>\s*([^<]+?)\s*</span>""", re.S | re.I)
+
+
+def _parse_atcoder_submissions_html(page: str, cid: str, handle: str) -> list[dict]:
+    tbody = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", page, re.S | re.I)
+    if not tbody:
+        return []
+    task_re = re.compile(rf"""href=["']/contests/{re.escape(cid)}/tasks/([^/"'?#]+)["']""", re.I)
+    sub_id_re = re.compile(rf"""href=["']/contests/{re.escape(cid)}/submissions/(\d+)["']""", re.I)
+    target_lower = handle.lower()
+    parsed = []
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", tbody[1], re.S | re.I):
+        user_match = _ATCODER_USER_RE.search(tr)
+        if not user_match or user_match[1].strip().lower() != target_lower:
+            continue
+        time_match = _ATCODER_TIME_RE.search(tr)
+        task_match = task_re.search(tr)
+        if not (time_match and task_match):
+            continue
+        try:
+            epoch = int(datetime.strptime(time_match[1].strip(), "%Y-%m-%d %H:%M:%S%z").timestamp())
+        except ValueError:
+            continue
+        pid = task_match[1].strip()
+        sid_match = _ATCODER_DATA_ID_RE.search(tr) or sub_id_re.search(tr)
+        sid = int(sid_match[1]) if sid_match else None
+        score_match = _ATCODER_SCORE_RE.search(tr)
+        point = float(score_match[2]) if score_match else None
+        verdict = ""
+        for label in _ATCODER_LABEL_RE.findall(tr):
+            token = html.unescape(label).strip()
+            if not token:
+                continue
+            if "/" in token or token[0].isdigit():
+                verdict = "WJ"
+                break
+            verdict = token
+            break
+        if not verdict:
+            continue
+        row = {
+            "id": sid,
+            "epoch_second": epoch,
+            "problem_id": pid,
+            "contest_id": cid,
+            "result": verdict,
+        }
+        if point is not None:
+            row["point"] = point
+        parsed.append(row)
+    return parsed
+
+
+def _atcoder_direct_submissions(client, handle: str, cid: str, session: AtCoderSessionHandle) -> list[dict] | None:
+    """Fetch all submissions for one handle in one AtCoder contest directly using REVEL_SESSION."""
+    if not session or not session.active:
+        return None
+    collected = []
+    seen_ids = set()
+    previous_page = None
+    for page_num in range(1, ATCODER_SUBMISSIONS_MAX_PAGES + 1):
+        params = {"f.User": handle}
+        if page_num > 1:
+            params["page"] = str(page_num)
+        response = _atcoder_auth_get(client, f"{ATCODER_BASE}/contests/{cid}/submissions", session, **params)
+        if response is None:
+            return None
+        body = response.text
+        rows = _parse_atcoder_submissions_html(body, cid, handle)
+        if not rows or rows == previous_page:
+            break
+        previous_page = rows
+        for row in rows:
+            sid = row.get("id")
+            if sid is not None:
+                if sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+            collected.append(row)
+        if not re.search(rf"""href=["'][^"']*[?&]page={page_num + 1}(?:[&"'])""", body):
+            break
+    collected.sort(key=lambda r: (r["epoch_second"], r.get("id") or 0))
+    return collected
 
 
 def _submissions(client, handle, cid, start):
@@ -543,19 +732,105 @@ def _atcoder_attempt(sub, problem, cells, elapsed):
                         sub.get("point", problem["points"]), sub["epoch_second"])
 
 
-def _atcoder_results(contest, accounts, problems, ratings, submissions_for):
+def _atcoder_standing_official_result(contest, account, problems, standing_row, rating, cached, post_submissions):
+    """Build an official AtCoder result directly from standings/json and overlay post-contest upsolves."""
+    start = int(contest.start_time.timestamp())
+    end = start + contest.duration_seconds
+    by_pid = {p["problem_id"]: p for p in problems}
+    cells = {p["index"]: _cell() for p in problems}
+    task_results = standing_row.get("TaskResults") or {}
+    for pid, tr in task_results.items():
+        if pid not in by_pid or not isinstance(tr, dict):
+            continue
+        index = by_pid[pid]["index"]
+        raw_score = tr.get("Score") or 0
+        score = raw_score / 100 if raw_score % 100 else raw_score // 100
+        status_code = tr.get("Status")
+        if status_code == 1 and raw_score > 0:
+            raw_elapsed = tr.get("Elapsed")
+            elapsed = int(raw_elapsed) // 1_000_000_000 if raw_elapsed is not None else None
+            ac_time = start + elapsed if elapsed is not None else None
+            wrong = int(tr.get("Penalty") or 0)
+            cells[index] = _cell("ac", elapsed, wrong, score, ac_time)
+        else:
+            wrong = int(tr.get("Failure") or tr.get("Penalty") or 0)
+            if raw_score > 0:
+                cells[index] = _cell("wa", None, wrong, score, None)
+            elif wrong > 0:
+                cells[index] = _cell("wa", None, wrong, None, None)
+
+    for sub in post_submissions or ():
+        pid = sub.get("problem_id")
+        if pid not in by_pid:
+            continue
+        epoch = sub["epoch_second"]
+        if epoch < end or sub.get("result") != "AC":
+            continue
+        cell = cells[by_pid[pid]["index"]]
+        if cell["status"] not in ("ac", "upsolved"):
+            cell.update(status="upsolved", time_seconds=epoch - start, ac_time=epoch)
+
+    ac = [c for c in cells.values() if c["status"] == "ac"]
+    total = standing_row.get("TotalResult") or {}
+    raw_total_score = total.get("Score")
+    if raw_total_score is not None:
+        points = raw_total_score / 100 if raw_total_score % 100 else raw_total_score // 100
+    else:
+        points = sum(c["points"] or 0 for c in ac)
+    raw_total_elapsed = total.get("Elapsed")
+    if raw_total_elapsed is not None:
+        penalty = int(raw_total_elapsed) // 1_000_000_000
+    else:
+        penalty = max((c["time_seconds"] for c in ac if c["time_seconds"] is not None), default=0) + 300 * sum(
+            c["wrong_count"] for c in ac
+        )
+
+    global_rank = rating.get("Place")
+    if global_rank is None:
+        global_rank = standing_row.get("Rank")
+    if global_rank is None:
+        global_rank = cached.get("rank")
+
+    old_rating = rating.get("OldRating", cached.get("old_rating"))
+    new_rating = rating.get("NewRating", cached.get("new_rating"))
+    if old_rating is None and new_rating is None and standing_row.get("IsRated"):
+        old_rating = standing_row.get("OldRating")
+        new_rating = standing_row.get("Rating")
+
+    return ExternalContestResult(
+        contest_id=contest.id, user_id=account.user_id, handle=account.handle, problems_json=cells,
+        participation_type="official", global_rank=global_rank, solved_count=len(ac),
+        points=points, penalty_seconds=penalty,
+        **_rating_fields(old_rating, new_rating, rating.get("Performance", cached.get("performance"))),
+    )
+
+
+def _atcoder_results(contest, accounts, problems, ratings, submissions_for, *, standings_by_handle=None):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
     by_pid = {p["problem_id"]: p for p in problems}
     end = start + contest.duration_seconds
+    standings_by_handle = standings_by_handle or {}
     results = []
     for account in accounts:
-        rating = ratings.get(account.handle.lower(), {})
+        key = account.handle.lower()
+        rating = ratings.get(key, {})
         cached = _history(account, cid)
-        # Even an account synced after the contest may have started a VP since that sync.
-        cells = {p["index"]: _cell() for p in problems}
+        standing_row = standings_by_handle.get(key)
         submissions = [sub for sub in submissions_for(account)
                        if sub["problem_id"] in by_pid]
+        if standing_row is not None and (
+            standing_row.get("TaskResults")
+            or (standing_row.get("TotalResult") or {}).get("Count")
+            or rating
+            or cached
+        ):
+            results.append(_atcoder_standing_official_result(
+                contest, account, problems, standing_row, rating, cached, submissions,
+            ))
+            continue
+        # Even an account synced after the contest may have started a VP since that sync.
+        cells = {p["index"]: _cell() for p in problems}
         participated = bool(rating or cached or (submissions and submissions[0]["epoch_second"] < end))
         if not participated:
             solved = {by_pid[sub["problem_id"]]["index"]: sub["epoch_second"]
@@ -592,19 +867,42 @@ def _atcoder_results(contest, accounts, problems, ratings, submissions_for):
     return problems, results
 
 
-def _atcoder(client, contest, accounts):
+def _atcoder(client, contest, accounts, *, session: AtCoderSessionHandle | None = None):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
-    problems = _atcoder_problems(client, cid)
+    if session is None:
+        session = load_atcoder_session(None)
+    standings_data = _atcoder_standings(client, cid, session) if session.active else None
+    task_info = standings_data.get("TaskInfo") if standings_data else None
+    problems = _atcoder_problems(client, cid, task_info=task_info)
     previous_ids = {p["problem_id"] for p in contest.problems_json or []}
     if not problems or not previous_ids.issubset(p["problem_id"] for p in problems):
         raise ValueError("Incomplete AtCoder contest problems")
-    data = _optional(client, f"https://atcoder.jp/contests/{cid}/results/json")
+    data = _optional(client, f"{ATCODER_BASE}/contests/{cid}/results/json")
     if not isinstance(data, list):
         data = []
     ratings = {r["UserScreenName"].lower(): r for r in data if r.get("UserScreenName")}
-    return _atcoder_results(contest, accounts, problems, ratings,
-                            lambda a: _submissions(client, a.handle, cid, start))
+    standings_by_handle = (
+        {
+            r["UserScreenName"].lower(): r
+            for r in standings_data.get("StandingsData", [])
+            if isinstance(r, dict) and r.get("UserScreenName")
+        }
+        if standings_data
+        else {}
+    )
+
+    def fetch_submissions(account):
+        if session.active:
+            direct = _atcoder_direct_submissions(client, account.handle, cid, session)
+            if direct is not None:
+                return [s for s in direct if s["epoch_second"] >= start]
+        return _submissions(client, account.handle, cid, start)
+
+    return _atcoder_results(
+        contest, accounts, problems, ratings, fetch_submissions,
+        standings_by_handle=standings_by_handle,
+    )
 
 
 def _nowcoder_cells(problems, scores, start):

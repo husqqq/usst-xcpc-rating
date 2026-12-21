@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Calendar,
   Clock,
+  KeyRound,
   Layers,
   Plus,
   RefreshCw,
@@ -25,7 +26,7 @@ import {
   type PracticeRuleMatch,
   type PracticeTierStep,
 } from '../utils/practiceRating'
-import type { AdminSeasonBackfillJob, SeasonOut } from '../types'
+import type { AdminSeasonBackfillJob, AtCoderSessionStatus, SeasonOut } from '../types'
 
 interface AdminPracticePanelProps {
   seasons: SeasonOut[]
@@ -262,6 +263,7 @@ export function AdminPracticePanel({
       />
 
       {/* Section 1: Caps & Season Window */}
+      <AtCoderSessionCard onFlash={onFlash} onError={onError} />
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="apple-card space-y-4 p-6">
           <div className="flex items-center justify-between gap-2">
@@ -640,6 +642,158 @@ export function AdminPracticePanel({
         )
       })}
     </div>
+  )
+}
+
+function AtCoderSessionCard({
+  onFlash,
+  onError,
+}: {
+  onFlash: (msg: string) => void
+  onError: (msg: string) => void
+}) {
+  const [status, setStatus] = useState<AtCoderSessionStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [cookieInput, setCookieInput] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    api
+      .adminGetAtCoderSession()
+      .then((res) => {
+        if (!cancelled) setStatus(res)
+      })
+      .catch((e) => {
+        if (!cancelled) onError(e instanceof Error ? e.message : '加载 AtCoder 登录态失败')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [onError])
+
+  const handleSave = async () => {
+    const trimmed = cookieInput.trim()
+    if (!trimmed) {
+      onError('请先粘贴 REVEL_SESSION Cookie 值')
+      return
+    }
+    setSaving(true)
+    try {
+      const updated = await api.adminUpdateAtCoderSession({ revel_session: trimmed, verify: true })
+      setStatus(updated)
+      setCookieInput('')
+      onFlash(
+        updated.account_handle
+          ? `AtCoder 登录态已校验并保存（账号：${updated.account_handle}），后续同步将自动续期`
+          : 'AtCoder 登录态已校验并保存，后续同步将自动续期'
+      )
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '校验或保存 AtCoder Cookie 失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleClear = async () => {
+    setSaving(true)
+    try {
+      const updated = await api.adminUpdateAtCoderSession({ revel_session: null, verify: false })
+      setStatus(updated)
+      setCookieInput('')
+      onFlash('已清除数据库中的 AtCoder REVEL_SESSION')
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '清除 AtCoder Cookie 失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const badge =
+    status?.status === 'active'
+      ? { text: '已启用（自动续期）', cls: 'bg-emerald-100 text-emerald-800' }
+      : status?.status === 'expired'
+        ? { text: '已失效，需重新配置', cls: 'bg-rose-100 text-rose-800' }
+        : { text: '未配置（仅使用 Kenkoooo）', cls: 'bg-slate-100 text-[#6E6E73]' }
+
+  return (
+    <section className="apple-card space-y-4 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <KeyRound className="h-5 w-5 text-[#0071E3]" />
+          <h3 className="text-lg font-semibold text-[#1D1D1F]">AtCoder 直连抓取会话（REVEL_SESSION）</h3>
+          {!loading && (
+            <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${badge.cls}`}>
+              {badge.text}
+            </span>
+          )}
+        </div>
+        {status?.account_handle && (
+          <span className="font-mono text-xs text-[#6E6E73]">
+            公共账号：{status.account_handle}（来源：{status.source === 'db' ? '后台配置' : '环境变量'}）
+          </span>
+        )}
+      </div>
+
+      <p className="text-sm leading-6 text-[#424245]">
+        全站共用 1 个任意 AtCoder 账号的 <code className="rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-xs">REVEL_SESSION</code>
+        （队员无需绑定 Cookie）。配置后将直接从 AtCoder 官方抓取正式赛榜单与赛后补题提交，彻底不依赖 Kenkoooo；每次抓取都会自动保存 AtCoder 返回的 180 天续期 Cookie。
+      </p>
+
+      {status?.last_error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">
+          {status.last_error}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <input
+          type="password"
+          autoComplete="off"
+          value={cookieInput}
+          disabled={saving}
+          onChange={(e) => setCookieInput(e.target.value)}
+          placeholder="粘贴浏览器中 atcoder.jp 的 REVEL_SESSION 值（支持含 REVEL_SESSION= 前缀）"
+          className={`${inputCls} min-w-0 flex-1 font-mono text-xs`}
+        />
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={saving || !cookieInput.trim()}
+            onClick={() => void handleSave()}
+            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#0071E3] px-5 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Save className="h-4 w-4" />
+            {saving ? '校验保存中...' : '校验并保存'}
+          </button>
+          {status?.source === 'db' && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleClear()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-black/10 bg-white px-4 text-sm font-medium text-[#424245] hover:bg-black/[0.04] disabled:opacity-50"
+            >
+              清除
+            </button>
+          )}
+        </div>
+      </div>
+
+      {(status?.last_verified_at || status?.updated_at) && (
+        <div className="flex flex-wrap gap-4 text-xs text-[#86868B]">
+          {status.last_verified_at && (
+            <span>最近校验/续期：{new Date(status.last_verified_at).toLocaleString('zh-CN')}</span>
+          )}
+          {status.updated_at && (
+            <span>最近更新：{new Date(status.updated_at).toLocaleString('zh-CN')}</span>
+          )}
+        </div>
+      )}
+    </section>
   )
 }
 

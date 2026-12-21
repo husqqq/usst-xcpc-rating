@@ -28,6 +28,13 @@ from app.models import (
     Contest, ContestEntry, ExternalContest, ExternalRating, HonorAwardMember, RatingHistory, Season, SeasonRating,
     SystemSetting, UpcomingOfflineContest, User, utcnow,
 )
+from app.platforms.atcoder_session import (
+    get_atcoder_session_status,
+    is_authenticated_revel_session,
+    normalize_revel_session,
+    save_atcoder_session,
+    verify_atcoder_session,
+)
 from app.platforms.online_contests_service import sync_online_contest_list
 from app.platforms.season_practice_backfill import BackfillAlreadyRunningError, season_backfill_manager
 from app.platforms.user_practice_backfill import handle_snapshot, handles_committed
@@ -36,7 +43,9 @@ from app.rating import get_rating_algorithm, list_rating_algorithms
 from app.rating.replay_worker import replay_manager
 from app.season_snapshot_service import freeze_season_leaderboard, refresh_frozen_season_ratings
 from app.schemas import (
+    AdminAtCoderSessionUpdate,
     AdminSeasonBackfillJobOut, AdminSeasonPracticeBackfillRequest,
+    AtCoderSessionStatusOut,
     PracticeRatingConfig, SeasonUpdateRequest,
     AdminOnlineContestSettingsUpdate,
     AdminOnlineContestUpdate,
@@ -1298,6 +1307,45 @@ def admin_update_online_contest_settings(
         setting.value_json = value
     db.commit()
     return OnlineContestSettingsOut(upcoming_days=payload.upcoming_days)
+
+
+@router.get("/online-contests/atcoder-session", response_model=AtCoderSessionStatusOut)
+def admin_get_atcoder_session(db: Session = Depends(get_db)) -> AtCoderSessionStatusOut:
+    return AtCoderSessionStatusOut(**get_atcoder_session_status(db))
+
+
+@router.put("/online-contests/atcoder-session", response_model=AtCoderSessionStatusOut)
+def admin_update_atcoder_session(
+    payload: AdminAtCoderSessionUpdate,
+    db: Session = Depends(get_db),
+) -> AtCoderSessionStatusOut:
+    normalized = normalize_revel_session(payload.revel_session)
+    if not normalized:
+        status = save_atcoder_session(db, None)
+        logger.info("AtCoder REVEL_SESSION cleared from database")
+        return AtCoderSessionStatusOut(**status)
+
+    if not is_authenticated_revel_session(normalized):
+        raise HTTPException(
+            status_code=422,
+            detail="REVEL_SESSION 格式无效或未包含登录态，请在登录 AtCoder 后从浏览器 Cookie 复制完整的 REVEL_SESSION 值",
+        )
+
+    verified = False
+    if payload.verify:
+        ok, renewed, err = verify_atcoder_session(normalized)
+        if not ok:
+            raise HTTPException(status_code=400, detail=err or "AtCoder REVEL_SESSION 校验失败")
+        normalized = renewed
+        verified = True
+
+    status = save_atcoder_session(db, normalized, verified=verified)
+    logger.info(
+        "AtCoder REVEL_SESSION updated account_handle={handle} verified={verified}",
+        handle=status.get("account_handle"),
+        verified=verified,
+    )
+    return AtCoderSessionStatusOut(**status)
 
 
 @router.get("/offline-contests", response_model=list[OfflineContestOut])

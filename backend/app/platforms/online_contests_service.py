@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.practice_rating_service import current_season, get_practice_config, recalculate_season_practice_ratings
 from app.config import get_settings
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
+from app.platforms.atcoder_session import load_atcoder_session
 from app.platforms.online_standings import (
     FETCH_STANDINGS, KENKOOOO, missing_official_score, rank_results, retain_official_fields,
 )
@@ -30,7 +31,7 @@ URLS = {
 }
 SOURCE_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError)
 
-_intervals = {"codeforces.com": 2.1, "kenkoooo.com": 1.2}
+_intervals = {"codeforces.com": 2.1, "kenkoooo.com": 1.2, "atcoder.jp": 1.2}
 _locks = {host: Lock() for host in _intervals}
 _next_request = {host: 0.0 for host in _intervals}
 
@@ -198,9 +199,13 @@ def sync_online_contest_standings(
             User.role == "member", ExternalRating.platform == contest.platform,
         ).order_by(ExternalRating.is_primary.desc(), ExternalRating.id)
     ).all()
+    atcoder_session = load_atcoder_session(db) if contest.platform == "atcoder" else None
     try:
         with _client(client) as http:
-            problems, rows = FETCH_STANDINGS[contest.platform](http, contest, accounts)
+            if contest.platform == "atcoder":
+                problems, rows = FETCH_STANDINGS["atcoder"](http, contest, accounts, session=atcoder_session)
+            else:
+                problems, rows = FETCH_STANDINGS[contest.platform](http, contest, accounts)
             if contest.platform in ("atcoder", "codeforces", "nowcoder"):
                 previous = {(r.user_id, r.handle.lower()): r for r in db.scalars(
                     select(ExternalContestResult).where(ExternalContestResult.contest_id == contest.id)

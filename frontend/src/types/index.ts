@@ -449,6 +449,16 @@ export interface PracticeSyncScheduleApi {
   cold_hours: number
 }
 
+export interface AtCoderSessionStatus {
+  configured: boolean
+  source: 'db' | 'env' | 'none'
+  status: 'active' | 'expired' | 'unconfigured'
+  account_handle: string | null
+  updated_at: string | null
+  last_verified_at: string | null
+  last_error: string | null
+}
+
 export interface PracticeRatingConfigApi {
   enabled: boolean
   daily_cap: number

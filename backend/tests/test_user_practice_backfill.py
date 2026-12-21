@@ -479,3 +479,61 @@ def test_personal_refresh_preserves_same_handle_official_metadata(members, platf
         run_sync(db, uid, handler)
         row = results(db, uid)[c.id]
         assert row.handle == "another" and row.global_rank is None and row.rating_delta is None
+
+
+def test_atcoder_direct_personal_backfill_without_kenkoooo(members):
+    from datetime import datetime, timezone
+    from app.models import SystemSetting
+    from app.platforms.atcoder_session import ATCODER_SESSION_KEY
+
+    _, _, uid, _ = members
+    cookie = "sig1-%00SessionKey%3Ak1%00%00UserScreenName%3Abot%00%00UserName%3Abot%00"
+    renewed = "sig2-%00SessionKey%3Ak2%00%00UserScreenName%3Abot%00%00UserName%3Abot%00"
+
+    def handler(request):
+        if request.url.host == "kenkoooo.com":
+            return httpx.Response(503)
+        if request.url.path.endswith("/tasks"):
+            rows = "".join(
+                f'<tr><td><a href="/contests/abc489/tasks/abc489_{i.lower()}">{i}</a></td>'
+                f'<td><a href="/contests/abc489/tasks/abc489_{i.lower()}">Title {i}</a></td></tr>'
+                for i in ("A", "B", "C", "D", "E", "F")
+            )
+            return httpx.Response(200, text=f"<table><tbody>{rows}</tbody></table>")
+        assert request.url.path.endswith("/contests/abc489/submissions")
+        assert request.url.params["f.User"] == "hellllll"
+        assert request.headers.get("Cookie") == f"REVEL_SESSION={cookie}"
+        ts_base = datetime.fromtimestamp(EPOCH + 120, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+0000")
+        ts_up = datetime.fromtimestamp(EPOCH + 4000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S+0000")
+        rows = "".join(
+            f'<tr><td><time>{ts_base}</time></td>'
+            f'<td><a href="/contests/abc489/tasks/abc489_{i.lower()}">{i}</a></td>'
+            f'<td><a href="/users/hellllll">hellllll</a></td>'
+            f'<td class="submission-score" data-id="{idx}">{idx * 100}</td>'
+            f'<td><span class="label">AC</span></td></tr>'
+            for idx, i in enumerate(("A", "B", "C", "D"), 1)
+        ) + (
+            f'<tr><td><time>{ts_up}</time></td>'
+            f'<td><a href="/contests/abc489/tasks/abc489_e">E</a></td>'
+            f'<td><a href="/users/hellllll">hellllll</a></td>'
+            f'<td class="submission-score" data-id="5">500</td>'
+            f'<td><span class="label">AC</span></td></tr>'
+        )
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": f"REVEL_SESSION={renewed}; Path=/; HttpOnly"},
+            text=f"<table><tbody>{rows}</tbody></table>",
+        )
+
+    with SessionLocal() as db:
+        c = contest(db, "atcoder", "abc489")
+        db.add(SystemSetting(key=ATCODER_SESSION_KEY, value_json={"revel_session": cookie, "status": "active"}))
+        account(db, uid, "atcoder", "hellllll")
+        summary = run_sync(db, uid, handler)
+        assert summary["matched_contests"] == 1 and summary["failed_contests"] == 0
+        assert summary["practice_rating_after"] > 0
+        row = results(db, uid)[c.id]
+        assert row.participation_type == "official" and row.solved_count == 4 and row.points == 1000
+        assert row.problems_json["E"]["status"] == "upsolved"
+        db.expire_all()
+        assert db.get(SystemSetting, ATCODER_SESSION_KEY).value_json["revel_session"] == renewed

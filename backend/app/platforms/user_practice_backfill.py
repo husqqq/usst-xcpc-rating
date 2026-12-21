@@ -20,6 +20,7 @@ from app.database import SessionLocal
 from app.logging_config import format_actor
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, SeasonPracticeRating, User, utcnow
 from app.platforms import online_standings as standings
+from app.platforms.atcoder_session import load_atcoder_session
 from app.platforms.online_contests_service import SOURCE_ERRORS, _client, phase_expression
 from app.practice_rating_service import current_season, recalculate_season_practice_ratings
 from app.schemas import PracticeSyncJobOut
@@ -150,6 +151,50 @@ def _nowcoder_lookup(http, accounts, nicknames):
     return lookup
 
 
+def _atcoder_direct_lookup(http, accounts, contests, session):
+    """Fetch per-contest AtCoder submissions directly using REVEL_SESSION, falling back to Kenkoooo if expired."""
+    ids = {c.external_id for c in contests}
+    resources = None
+
+    def lookup(contest):
+        nonlocal resources
+        cid = contest.external_id
+        epoch = int(contest.start_time.timestamp())
+        subs_by_account = {}
+        has_submissions = False
+        for account in accounts:
+            direct = standings._atcoder_direct_submissions(http, account.handle, cid, session) if session.active else None
+            if direct is None:
+                direct = standings._submissions(http, account.handle, cid, epoch)
+            filtered = [s for s in direct if s["epoch_second"] >= epoch]
+            subs_by_account[account.id] = filtered
+            if filtered:
+                has_submissions = True
+
+        problems = contest.problems_json
+        if not has_submissions and not any(standings._history(a, cid) for a in accounts):
+            return problems, []
+
+        if not problems:
+            if resources is None:
+                resources = defaultdict(list)
+                raw_rows = standings._optional(http, f"{standings.KENKOOOO}/resources/contest-problem.json")
+                if isinstance(raw_rows, list):
+                    for row in raw_rows:
+                        if row.get("contest_id") in ids:
+                            resources[row["contest_id"]].append(row)
+            problems = standings._atcoder_problem_rows(cid, resources[cid], {})
+            if not problems:
+                problems = standings._atcoder_problems_from_tasks_html(http, cid)
+            if not problems:
+                raise ValueError("Missing contest problems")
+
+        normalized = [{"points": None, **p} for p in problems]
+        return standings._atcoder_results(contest, accounts, normalized, {}, lambda a: subs_by_account[a.id])
+
+    return lookup
+
+
 def _contests(season, platforms):
     stmt = select(ExternalContest).where(
         ExternalContest.platform.in_(platforms), ~ExternalContest.is_hidden,
@@ -239,6 +284,7 @@ def sync_user_season_contests(
         summary["total_contests"] += 1
     summary["practice_rating_before"] = _rating(db, season.id, user_id)
     snapshot = {p: {(a.id, a.handle) for a in accounts[p]} for p in targets}
+    atcoder_session = load_atcoder_session(db) if "atcoder" in targets and accounts["atcoder"] else None
     if any(snapshot.values()):
         # Release the connection during HTTP. Pure cleanup retains the user lock.
         db.commit()
@@ -261,8 +307,12 @@ def sync_user_season_contests(
         with _client(client) as raw:
             http = _PacedClient(raw, platform, delay, shared=client is None and throttle_seconds is None)
             try:
-                lookup = (_nowcoder_lookup(http, bound, nicknames) if platform == "nowcoder" else
-                          _bulk_results(http, platform, bound, batch, int(scope[1].timestamp())))
+                if platform == "nowcoder":
+                    lookup = _nowcoder_lookup(http, bound, nicknames)
+                elif platform == "atcoder" and atcoder_session and atcoder_session.active:
+                    lookup = _atcoder_direct_lookup(http, bound, batch, atcoder_session)
+                else:
+                    lookup = _bulk_results(http, platform, bound, batch, int(scope[1].timestamp()))
             except SOURCE_ERRORS as exc:
                 log.warning("Practice feed failed user={} platform={} error={}", user_id, platform, exc)
                 summary["failed_contests"] += len(batch)

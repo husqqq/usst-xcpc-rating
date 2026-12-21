@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     sync_interval_hours: int = 6
     manual_sync_cooldown_seconds: int = 600
     outbound_proxy: str | None = None
+    atcoder_revel_session: str | None = None
 
     cors_origins: str = "http://localhost:5173,http://localhost:3000,http://localhost:8080"
 

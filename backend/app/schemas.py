@@ -1143,6 +1143,21 @@ class AdminSeasonBackfillJobOut(AdminSeasonPracticeBackfillRequest):
     finished_at: datetime | None = None
 
 
+class AdminAtCoderSessionUpdate(BaseModel):
+    revel_session: str | None = Field(default=None, max_length=4096)
+    verify: bool = True
+
+
+class AtCoderSessionStatusOut(BaseModel):
+    configured: bool
+    source: Literal["db", "env", "none"]
+    status: Literal["active", "expired", "unconfigured"]
+    account_handle: str | None = None
+    updated_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    last_error: str | None = None
+
+
 class PracticeSyncJobOut(BaseModel):
     job_id: str | None = None
     status: Literal["idle", "queued", "running", "completed", "failed"] = "idle"
