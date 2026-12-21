@@ -823,8 +823,8 @@ a:hover {
 }
 
 :is(input[type="text"], input[type="password"], input[type="email"], input[type="number"], input[type="search"], textarea, select):where(:not(.monaco-editor *, .CodeMirror *, .cm-editor *, [class*="mantine-"])),
-.textbox input,
-.select {
+.textbox input:where(:not(.monaco-editor *)),
+.select:where(:not(.monaco-editor *)) {
   border-radius: 12px !important;
   border: 1px solid var(--ap-border-strong) !important;
   background-color: var(--ap-surface) !important;
@@ -866,9 +866,9 @@ label.material.textbox input {
 
 /* ---------- 7. Apple Buttons (Pixel-Perfect Vertical & Horizontal Centering) ---------- */
 
-.button,
-button.button,
-a.button {
+.button:not(.monaco-editor *),
+button.button:not(.monaco-editor *),
+a.button:not(.monaco-editor *) {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -890,8 +890,8 @@ a.button {
   transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.15s ease, box-shadow 0.16s ease !important;
 }
 
-input[type="submit"].button,
-input[type="button"].button {
+input[type="submit"].button:not(.monaco-editor *),
+input[type="button"].button:not(.monaco-editor *) {
   display: inline-block !important;
   box-sizing: border-box !important;
   height: 44px !important;
@@ -909,9 +909,9 @@ input[type="button"].button {
   transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.15s ease, box-shadow 0.16s ease !important;
 }
 
-.button.expanded,
-input[type="submit"].button.expanded,
-a.button.expanded {
+.button.expanded:not(.monaco-editor *),
+input[type="submit"].button.expanded:not(.monaco-editor *),
+a.button.expanded:not(.monaco-editor *) {
   width: 100% !important;
   display: flex !important;
 }
@@ -920,36 +920,36 @@ input[type="submit"].button.expanded {
   display: block !important;
 }
 
-.button.compact,
-.button.small,
-a.button.compact,
-a.button.small,
-input[type="submit"].button.compact,
-input[type="submit"].button.small {
+.button.compact:not(.monaco-editor *),
+.button.small:not(.monaco-editor *),
+a.button.compact:not(.monaco-editor *),
+a.button.small:not(.monaco-editor *),
+input[type="submit"].button.compact:not(.monaco-editor *),
+input[type="submit"].button.small:not(.monaco-editor *) {
   height: 34px !important;
   line-height: 32px !important;
   padding: 0 15px !important;
   font-size: 13.5px !important;
 }
 
-.button:hover,
-a.button:hover,
-input[type="submit"].button:hover {
+.button:not(.monaco-editor *):hover,
+a.button:not(.monaco-editor *):hover,
+input[type="submit"].button:not(.monaco-editor *):hover {
   background-color: var(--ap-surface-3) !important;
 }
 
-.button.primary,
-input[type="submit"].button.primary,
-a.button.primary {
+.button.primary:not(.monaco-editor *),
+input[type="submit"].button.primary:not(.monaco-editor *),
+a.button.primary:not(.monaco-editor *) {
   background-color: var(--ap-blue) !important;
   border-color: var(--ap-blue) !important;
   color: #FFFFFF !important;
   box-shadow: 0 3px 12px rgba(0, 113, 227, 0.26) !important;
 }
 
-.button.primary:hover,
-input[type="submit"].button.primary:hover,
-a.button.primary:hover {
+.button.primary:not(.monaco-editor *):hover,
+input[type="submit"].button.primary:not(.monaco-editor *):hover,
+a.button.primary:not(.monaco-editor *):hover {
   background-color: var(--ap-blue-hover) !important;
   border-color: var(--ap-blue-hover) !important;
   color: #FFFFFF !important;
@@ -1244,7 +1244,7 @@ a.problem__tag-item:hover,
 /* Tags & Chips */
 .problem__tag-link,
 .chip-list__item a,
-.badge {
+.badge:not(.monaco-editor *) {
   display: inline-flex !important;
   align-items: center !important;
   padding: 3px 11px !important;
@@ -1626,6 +1626,10 @@ html.mode--scratchpad, html:has(> body.mode--scratchpad),
 .monaco-editor .suggest-widget {
   border-radius: 10px !important;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14) !important;
+}
+.monaco-editor .suggest-widget > .tree {
+  border-radius: 9px;
+  overflow: hidden;
 }
 
 
