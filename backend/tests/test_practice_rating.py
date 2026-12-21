@@ -49,8 +49,8 @@ def test_classification(platform, cid, title, tier):
 def test_default_thresholds_and_slots():
     tiers = PracticeRatingConfig().tiers
     assert len(tiers) == 13
-    assert [practice._milestone(tiers["cf_div1"].steps, 6, k)[0] for k in range(7)] == [0, 0, 2, 4, 5, 5, 5]
-    assert [practice._milestone(tiers["cf_div3"].steps, 4, k)[0] for k in range(5)] == [0, 0, 0, 2, 3]
+    assert [practice._milestone(tiers["cf_div1"].steps, 6, k)[0] for k in range(7)] == [0, 0, 10, 20, 25, 25, 25]
+    assert [practice._milestone(tiers["cf_div3"].steps, 4, k)[0] for k in range(5)] == [0, 0, 0, 10, 15]
     assert practice.normalize_problem_slot(" aa12 ") == "AA"
     assert practice.normalize_problem_slot("a1", False) == "A1"
 
@@ -126,7 +126,7 @@ def test_midnight_milestones_progress_and_freeze(client, admin):
     assert client.get("/api/leaderboard?season_id=1").json()["rows"] == rows
     with SessionLocal() as db:
         assert not db.scalar(select(SeasonRating))
-        assert db.scalar(select(SeasonPracticeRating)).practice_half_points == 3
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 15
 
 
 def test_config_overrides_and_dedup(client, admin):
@@ -139,7 +139,7 @@ def test_config_overrides_and_dedup(client, admin):
     assert config == client.get("/api/practice-rating/config").json()
     assert client.post(RECALC, headers=admin).is_success
     assert client.get(PROFILE).json()["practice_rating"] == 2.5
-    for cap in (0, -1, 0.2):
+    for cap in (-1, 0.25):
         assert client.put(CONFIG, headers=admin, json={"daily_cap": cap}).status_code == 422
     config["tiers"]["cf_div1"]["enabled"] = False
     assert client.put(CONFIG, headers=admin, json=config).is_success
@@ -171,8 +171,8 @@ def test_three_caps_and_rollover():
         events.append(dict(ac_date=stamp.date().isoformat(), ac_time=int(stamp.timestamp()), id=str(i),
                            contest_id=i, week_key=practice._week(stamp), raw_points=2, title=str(i)))
     row = practice._ledger(events, config, now)
-    assert (row["raw_half_points"], row["today_half_points"], row["week_half_points"],
-            row["practice_half_points"]) == (16, 4, 6, 8)
+    assert (row["raw_deci_points"], row["today_deci_points"], row["week_deci_points"],
+            row["practice_deci_points"]) == (80, 20, 30, 40)
     assert row["details_json"]["daily_ledger"][1]["daily_capped"]
     assert row["details_json"]["weekly_ledger"][0]["weekly_capped"]
 
@@ -213,7 +213,7 @@ def test_auto_refresh_scope(client, admin, monkeypatch):
         assert sync.auto_refresh_due_online_contests(db, client=object()) == 1
         assert sync.auto_refresh_due_online_contests(db, client=object()) == 0
         assert calls == ["1"]
-        assert db.scalar(select(SeasonPracticeRating)).practice_half_points == 3
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 15
 
 
 def test_long_schedule_and_nowcoder_pagination(client, admin):
@@ -252,17 +252,17 @@ def test_season_end_and_fallback_times(client, admin):
         season = practice.current_season(db)
         season.end_at = START + timedelta(seconds=7199)
         practice.recalculate_season_practice_ratings(db)
-        assert db.scalar(select(SeasonPracticeRating)).practice_half_points == 0
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 0
         season.end_at = START + timedelta(seconds=7200)
         practice.recalculate_season_practice_ratings(db)
         row = db.scalar(select(SeasonPracticeRating))
-        assert row.practice_half_points == 2
+        assert row.practice_deci_points == 10
         assert row.details_json["contributions"][0]["ac_time"] == int(contest.start_time.timestamp()) + 7200
         season.is_current = False
         season.frozen_at = utcnow()
         contest.is_hidden = True
         assert practice.recalculate_season_practice_ratings(db) == 0
-        assert row.practice_half_points == 2
+        assert row.practice_deci_points == 10
         assert sync.auto_refresh_due_online_contests(db) == 0
 
 
@@ -298,7 +298,7 @@ def test_practice_leaderboard_periods(client, admin):
         # u1: high season total (from previous month), 0 today/this month
         db.add(SeasonPracticeRating(
             season_id=season.id, user_id=u1.id,
-            practice_half_points=20, raw_half_points=20, today_half_points=0, week_half_points=0,
+            practice_deci_points=100, raw_deci_points=100, today_deci_points=0, week_deci_points=0,
             contests_scored_count=5, updated_at=utcnow(),
             details_json={
                 "season_cap": 200.0,
@@ -310,7 +310,7 @@ def test_practice_leaderboard_periods(client, admin):
         # u2: lower season total (3.0), all earned today (same week & same month)
         db.add(SeasonPracticeRating(
             season_id=season.id, user_id=u2.id,
-            practice_half_points=6, raw_half_points=6, today_half_points=6, week_half_points=6,
+            practice_deci_points=30, raw_deci_points=30, today_deci_points=30, week_deci_points=30,
             contests_scored_count=2, updated_at=utcnow(),
             details_json={
                 "season_cap": 200.0,

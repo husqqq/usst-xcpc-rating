@@ -5,6 +5,7 @@ Submission pagination and stats extraction inspired by lihaoze123/xcpc-workstati
 
 from __future__ import annotations
 
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import time
 from typing import Any
@@ -261,6 +262,8 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                         if existing is None:
                             solved_problems[pkey] = {
                                 "first_ac": created,
+                                "title": prob.get("name") or "",
+                                "cid": str(cid), "idx": idx,
                                 "tags": [
                                     str(t).strip()
                                     for t in (prob.get("tags") or [])
@@ -304,6 +307,12 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 "daily_max_diff": daily_max_diff,
                 "tags": tags_count,
                 "difficulties": diff_count,
+                "solved_items": [
+                    dict(problem_key=key.upper(), first_ac_at=m["first_ac"], title=m["title"],
+                         contest_external_id=m["cid"], official_difficulty=m["rating"], tags=m["tags"],
+                         url=f"https://codeforces.com/problemset/problem/{m['cid']}/{m['idx']}")
+                    for key, m in solved_problems.items() if m["cid"].isdigit() and m["idx"]
+                ],
                 "solved_problems": {
                     pkey: [meta["first_ac"], meta["rating"], meta["tags"]]
                     for pkey, meta in solved_problems.items()
@@ -363,3 +372,17 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 results[orig_h] = self.fetch_one(orig_h, include_history=include_history)
 
         return results
+
+
+
+@lru_cache(maxsize=1)
+def _problem_catalog(day):
+    data = httpx.get("https://codeforces.com/api/problemset.problems",
+                     proxy=get_settings().outbound_proxy or None, timeout=10).raise_for_status().json()
+    return {f"{p['contestId']}{p['index']}".upper(): dict(title=p["name"],
+             official_difficulty=p.get("rating"), tags=p.get("tags", []))
+            for p in data["result"]["problems"] if p.get("contestId")}
+
+
+def lookup_codeforces_problem(key: str):
+    return _problem_catalog(int(time.time() // 86400)).get(key)

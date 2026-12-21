@@ -16,6 +16,7 @@ from sqlalchemy import case, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.problem_service import sync_user_problem_solves
 from app.practice_rating_service import current_season, get_practice_config, recalculate_season_practice_ratings
 from app.config import get_settings
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, User, utcnow
@@ -224,12 +225,16 @@ def sync_online_contest_standings(
     except SOURCE_ERRORS as exc:
         raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc
 
+    affected = set(db.scalars(select(ExternalContestResult.user_id).where(
+        ExternalContestResult.contest_id == contest.id)))
     db.execute(delete(ExternalContestResult).where(ExternalContestResult.contest_id == contest.id))
     db.add_all(results)
     contest.problems_json = problems
     contest.standings_synced_at = utcnow()
     contest.phase = phase_at(contest.start_time, contest.duration_seconds, contest.standings_synced_at)
     db.flush()
+    for uid in sorted(affected | {r.user_id for r in results}):
+        sync_user_problem_solves(db, uid, contest.platform, bound_only=True)
     return len(results)
 
 

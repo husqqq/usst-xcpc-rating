@@ -135,7 +135,7 @@ def client(migrated_pg: str) -> TestClient:
             raise RuntimeError("Refusing to reset a database other than the selected test database")
         db.execute(
             text(
-                "TRUNCATE TABLE system_settings, upcoming_offline_contests, external_contest_results, external_contests, "
+                "TRUNCATE TABLE problem_sheet_items, problem_sheets, problems, user_problem_solves, system_settings, upcoming_offline_contests, external_contest_results, external_contests, "
                 "season_leaderboard_snapshots, user_avatars, honor_award_members, honor_awards, honor_contests, external_ratings, season_ratings, rating_history, "
                 "contest_entries, contests, seasons, users RESTART IDENTITY CASCADE"
             )

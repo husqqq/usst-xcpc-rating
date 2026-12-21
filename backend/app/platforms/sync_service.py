@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+
+import httpx
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -11,8 +13,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.problem_service import sync_user_problem_solves
+from app.practice_rating_service import recalculate_season_practice_ratings
+from app.platforms.nowcoder import NowCoderAdapter, fetch_nowcoder_problem_meta
 from app.config import get_settings
-from app.models import ExternalRating, User
+from app.models import ExternalRating, Problem, User
 from app.platforms import PlatformRatingResult, get_platform_adapter
 from app.schemas import DifficultyStatOut, HeatmapCellOut, TagStatOut, TrainingSummaryOut
 
@@ -60,6 +65,7 @@ def pick_primary_external(rows: list[ExternalRating], platform: str) -> External
 PRIMARY_HANDLES = {
     "codeforces": User.cf_handle,
     "atcoder": User.atcoder_handle,
+    "hydro": User.hydro_handle,
     "nowcoder": User.nowcoder_handle,
 }
 
@@ -100,7 +106,20 @@ def _apply_result(record: ExternalRating, result: PlatformRatingResult) -> None:
         if result.history is not None:
             record.history_json = result.history
         if result.stats is not None:
-            if result.platform == "nowcoder" and result.stats.keys() == {"nickname"}:
+            if result.platform == "nowcoder":
+                previous = record.stats_json or {}
+                for field in ("daily_sub", "daily_ac"):
+                    if field in result.stats:
+                        result.stats[field] = {**previous.get(field, {}), **result.stats[field]}
+                if "daily_ac" in result.stats:
+                    result.stats["ac_submissions"] = sum(result.stats["daily_ac"].values())
+                if "solved_items" in result.stats:
+                    items = {}
+                    for item in previous.get("solved_items", []) + result.stats["solved_items"]:
+                        key = item["problem_key"]
+                        if key not in items or item["first_ac_at"] < items[key]["first_ac_at"]:
+                            items[key] = item
+                    result.stats["solved_items"] = list(items.values())
                 record.stats_json = {**(record.stats_json or {}), **result.stats}
             else:
                 record.stats_json = result.stats
@@ -129,6 +148,7 @@ def _update_existing_external_rating(
         if record.is_primary:
             setattr(user, PRIMARY_HANDLES[record.platform].key, record.handle)
     db.flush()
+    sync_user_problem_solves(db, user_id, record.platform)
     return record
 
 
@@ -203,18 +223,23 @@ def sync_user_platform(
                 ExternalRating.platform == platform,
             )
         )
-        db.flush()
+        setattr(user, PRIMARY_HANDLES[platform].key, None)
+        sync_user_problem_solves(db, user.id, platform, bound_only=True)
+        recalculate_season_practice_ratings(db)
         return None
 
     with _adapter(platform, adapter_override) as adapter:
         res = adapter.fetch_one(handle, include_history=include_history)
-    return _upsert_external_rating(
+    record = _upsert_external_rating(
         db,
         user.id,
         res,
         is_primary=is_primary,
         match_handle=handle,
     )
+    sync_user_problem_solves(db, user.id, platform)
+    recalculate_season_practice_ratings(db)
+    return record
 
 
 def resolve_handles(
@@ -299,6 +324,7 @@ def sync_user_platform_handles(
     primary_handle = synced_rows[0].handle if synced_rows else None
     setattr(user, PRIMARY_HANDLES[platform].key, primary_handle)
     db.flush()
+    sync_user_problem_solves(db, user.id, platform, bound_only=True)
     return (synced_rows, None)
 
 
@@ -540,6 +566,7 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
         total_solved=sum(solved_by_platform.values()),
         cf_solved=solved_by_platform["codeforces"],
         atcoder_solved=solved_by_platform["atcoder"],
+        hydro_solved=solved_by_platform["hydro"],
         nowcoder_solved=solved_by_platform["nowcoder"],
         solved_7d=solved_7d,
         solved_30d=solved_30d,
@@ -554,6 +581,27 @@ def aggregate_training_summary(external_ratings: list[ExternalRating]) -> Traini
     )
 
 
+def enrich_nowcoder(db, result):
+    items = (result.stats or {}).get("solved_items") or []
+    if not items:
+        return
+    cached = set(db.scalars(select(Problem.problem_key).where(
+        Problem.platform == "nowcoder", Problem.problem_key.in_([i["problem_key"] for i in items]),
+        Problem.meta_synced_at.is_not(None))))
+    # Release the read transaction before paced page requests.
+    db.commit()
+    for item in items:
+        key = item["problem_key"]
+        if key in cached or item.get("official_difficulty") is not None:
+            continue
+        try:
+            meta = fetch_nowcoder_problem_meta(key)
+        except httpx.HTTPError:
+            break
+        if meta:
+            item.update({k: v for k, v in meta.items() if v})
+
+
 def refresh_accounts(
     db: Session, accounts: list[tuple[int, int, str, str]], include_history: bool, *, batch: bool,
 ) -> dict[str, Any]:
@@ -564,6 +612,12 @@ def refresh_accounts(
         counts = summary[platform] = {"total": len(rows), "ok": 0, "failed": 0}
         if not rows:
             continue
+        cursors = {}
+        if platform == "nowcoder" and include_history:
+            cursors = dict(db.execute(select(
+                ExternalRating.id, ExternalRating.stats_json["latest_submission"].as_integer()
+            ).where(ExternalRating.id.in_([r[0] for r in rows]))).all())
+            db.commit()
         with _adapter(platform) as adapter:
             results = None
             if batch and platform == "codeforces":
@@ -571,12 +625,16 @@ def refresh_accounts(
             for record_id, user_id, _, handle in rows:
                 result = (
                     results.get(handle) if results is not None
+                    else adapter.fetch_one(handle, stop_before_epoch=cursors[record_id])
+                    if cursors.get(record_id) and isinstance(adapter, NowCoderAdapter)
                     else adapter.fetch_one(handle, include_history=include_history)
                 )
                 if result is None:
                     counts["failed"] += 1
                     continue
                 try:
+                    if platform == "nowcoder":
+                        enrich_nowcoder(db, result)
                     record = _update_existing_external_rating(db, record_id, user_id, result)
                     db.commit()
                 except SQLAlchemyError:
@@ -585,6 +643,8 @@ def refresh_accounts(
                     counts["failed"] += 1
                     continue
                 counts["ok" if record is not None and result.status == "ok" else "failed"] += 1
+    summary["practice_recalculated_users"] = recalculate_season_practice_ratings(db)
+    db.commit()
     return summary
 
 

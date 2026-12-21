@@ -253,6 +253,7 @@ def admin_update_user(
         for platform, clear, handles, single, existing in (
             ("codeforces", payload.clear_cf_handle, payload.cf_handles, payload.cf_handle, user.cf_handles),
             ("atcoder", payload.clear_atcoder_handle, payload.atcoder_handles, payload.atcoder_handle, user.atcoder_handles),
+            ("hydro", payload.clear_hydro_handle, payload.hydro_handles, payload.hydro_handle, user.hydro_handles),
             ("nowcoder", payload.clear_nowcoder_handle, payload.nowcoder_handles, payload.nowcoder_handle, user.nowcoder_handles),
         ):
             if clear:
@@ -267,6 +268,8 @@ def admin_update_user(
                     handles = handles[:MAX_EXTERNAL_HANDLES_PER_PLATFORM]
             sync_user_platform_handles(db, user, platform, handles, verify_online=False)
         after = handle_snapshot(db, user.id)
+        if before != after:
+            practice.recalculate_season_practice_ratings(db)
         db.commit()
     except (IntegrityError, HandleConflict) as exc:
         db.rollback()

@@ -52,6 +52,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     cf_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     atcoder_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    hydro_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     nowcoder_handle: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     avatar_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
@@ -79,6 +80,10 @@ class User(Base):
     @property
     def atcoder_handles(self) -> list[str]:
         return self._ordered_platform_handles("atcoder", self.atcoder_handle)
+
+    @property
+    def hydro_handles(self) -> list[str]:
+        return self._ordered_platform_handles("hydro", self.hydro_handle)
 
     @property
     def nowcoder_handles(self) -> list[str]:
@@ -467,10 +472,84 @@ class SeasonPracticeRating(Base):
 
     season_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("seasons.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    practice_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
-    raw_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
-    today_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
-    week_half_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    practice_deci_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    raw_deci_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    today_deci_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    week_deci_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    problems_scored_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     contests_scored_count: Mapped[int] = mapped_column(Integer, server_default="0")
     details_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"))
+
+
+
+class Problem(Base):
+    __tablename__ = "problems"
+    __table_args__ = (
+        UniqueConstraint("platform", "problem_key"),
+        Index("ix_problems_difficulty", "platform", "manual_difficulty", "official_difficulty"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    problem_key: Mapped[str] = mapped_column(String(128))
+    title: Mapped[str] = mapped_column(String(512), default="", server_default="")
+    url: Mapped[str] = mapped_column(String(512), default="", server_default="")
+    contest_external_id: Mapped[str | None] = mapped_column(String(128))
+    official_difficulty: Mapped[int | None] = mapped_column(Integer)
+    official_score: Mapped[int | None] = mapped_column(Integer)
+    manual_difficulty: Mapped[int | None] = mapped_column(Integer)
+    manual_difficulty_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    manual_difficulty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tags_json: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    extra: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    meta_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=text("now()"))
+
+
+class UserProblemSolve(Base):
+    __tablename__ = "user_problem_solves"
+    __table_args__ = (
+        Index("ix_solves_problem", "platform", "problem_key"),
+        Index("ix_solves_user_time", "user_id", "first_ac_at"),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32), primary_key=True)
+    problem_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    first_ac_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_handle: Mapped[str | None] = mapped_column(String(64))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+
+
+class ProblemSheet(Base):
+    __tablename__ = "problem_sheets"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(128), unique=True)
+    title: Mapped[str] = mapped_column(String(256))
+    summary: Mapped[str] = mapped_column(String(512), default="", server_default="")
+    description_md: Mapped[str] = mapped_column(Text, default="", server_default="")
+    tags_json: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_published: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    created_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=text("now()"))
+    items: Mapped[list[ProblemSheetItem]] = relationship(cascade="all, delete-orphan", order_by="(ProblemSheetItem.sort_order, ProblemSheetItem.id)")
+
+
+class ProblemSheetItem(Base):
+    __tablename__ = "problem_sheet_items"
+    __table_args__ = (
+        UniqueConstraint("sheet_id", "problem_id"),
+        Index("ix_sheet_items_order", "sheet_id", "sort_order", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    sheet_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("problem_sheets.id", ondelete="CASCADE"))
+    problem_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("problems.id", ondelete="RESTRICT"))
+    section_name: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    note: Mapped[str] = mapped_column(String(512), default="", server_default="")

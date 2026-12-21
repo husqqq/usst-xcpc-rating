@@ -32,6 +32,8 @@ class UserSummary(BaseModel):
     is_active: bool
     cf_handle: str | None
     atcoder_handle: str | None
+    hydro_handle: str | None = None
+    hydro_handles: list[str] = Field(default_factory=list)
     nowcoder_handle: str | None = None
     cf_handles: list[str] = Field(default_factory=list)
     atcoder_handles: list[str] = Field(default_factory=list)
@@ -132,6 +134,7 @@ class TrainingSummaryOut(BaseModel):
     total_solved: int = 0
     cf_solved: int = 0
     atcoder_solved: int = 0
+    hydro_solved: int = 0
     nowcoder_solved: int = 0
     solved_7d: int = 0
     solved_30d: int = 0
@@ -146,12 +149,20 @@ class TrainingSummaryOut(BaseModel):
 
 
 class ExternalHandleLists(BaseModel):
+    hydro_handle: str | None = Field(None, max_length=64)
+    hydro_handles: list[str] | None = None
+
+    def resolved_hydro_handles(self):
+        if self.hydro_handles is not None:
+            return self.hydro_handles
+        return [self.hydro_handle] if self.hydro_handle else []
+
     cf_handles: list[str] | None = None
     atcoder_handles: list[str] | None = None
     nowcoder_handles: list[str] | None = None
     nowcoder_handle: str | None = None
 
-    @field_validator("nowcoder_handle", mode="before")
+    @field_validator("nowcoder_handle", "hydro_handle", mode="before")
     @classmethod
     def clean_uid(cls, value: Any) -> str | None:
         if value is None:
@@ -165,7 +176,7 @@ class ExternalHandleLists(BaseModel):
                 raise ValueError("牛客账号需填写纯数字 UID")
         return self
 
-    @field_validator("cf_handles", "atcoder_handles", "nowcoder_handles", mode="before")
+    @field_validator("cf_handles", "atcoder_handles", "nowcoder_handles", "hydro_handles", mode="before")
     @classmethod
     def normalize_handle_list(cls, v: Any) -> list[str] | None:
         if v is None:
@@ -531,6 +542,8 @@ class PracticeSummary(BaseModel):
     daily_cap: float
     this_week_points: float
     weekly_cap: float
+    problems_scored_count: int = 0
+    problem_daily_cap: float | None = None
     contests_scored_count: int
     contributions: list[dict]
     daily_ledger: list[dict]
@@ -614,6 +627,7 @@ class AdminUpdateUserRequest(ExternalHandleLists):
     atcoder_handle: str | None = None
     clear_cf_handle: bool = False
     clear_atcoder_handle: bool = False
+    clear_hydro_handle: bool = False
     clear_nowcoder_handle: bool = False
 
 
@@ -807,7 +821,7 @@ class AdminSeasonBackfillResponse(BaseModel):
 
 
 # --- Online contests and upcoming events ---
-HalfPoint = Annotated[float, Field(gt=0, multiple_of=0.5, allow_inf_nan=False, strict=True)]
+DeciPoint = Annotated[float, Field(ge=0, multiple_of=0.1, allow_inf_nan=False, strict=True)]
 
 
 class ExactMatch(BaseModel):
@@ -822,7 +836,7 @@ class FromTopMatch(BaseModel):
 
 class PracticeTierStep(BaseModel):
     match: ExactMatch | FromTopMatch = Field(discriminator="kind")
-    points: HalfPoint
+    points: DeciPoint
 
 
 class PracticeTierConfig(BaseModel):
@@ -894,11 +908,28 @@ class PracticeSyncSchedule(BaseModel):
         return self
 
 
+class DifficultyRangeStep(BaseModel):
+    min_value: int
+    max_value: int | None = None
+    points: DeciPoint
+
+
+def difficulty_steps(bounds):
+    return [DifficultyRangeStep(min_value=a, max_value=b, points=p)
+            for a, b, p in zip(bounds, [*bounds[1:], None], [0.1, 0.3, 0.4, 0.5], strict=True)]
+
+
 class PracticeRatingConfig(BaseModel):
+    problem_practice_enabled: bool = True
+    problem_daily_cap: DeciPoint | None = None
+    rating_difficulty_steps: list[DifficultyRangeStep] = Field(
+        default_factory=lambda: difficulty_steps([1600, 1800, 2000, 2400]))
+    atcoder_score_steps: list[DifficultyRangeStep] = Field(
+        default_factory=lambda: difficulty_steps([450, 550, 625, 750]))
     enabled: bool = True
-    daily_cap: HalfPoint = 6.0
-    weekly_cap: HalfPoint = 18.0
-    season_cap: HalfPoint = 200.0
+    daily_cap: DeciPoint = 6.0
+    weekly_cap: DeciPoint = 18.0
+    season_cap: DeciPoint = 200.0
     season_start_at: datetime | None = Field(None, validation_alias=AliasChoices("season_start_at", "start_at"))
     merge_subproblems: bool = True
     sync_schedule: PracticeSyncSchedule = Field(default_factory=PracticeSyncSchedule)
@@ -1115,7 +1146,7 @@ class OfflineContestOut(OfflineContestCreate):
 
 
 class PracticeSyncTriggerRequest(BaseModel):
-    platforms: list[Literal["codeforces", "atcoder", "nowcoder"]] | None = None
+    platforms: list[Literal["codeforces", "atcoder", "nowcoder", "hydro"]] | None = None
 
 
 class AdminSeasonPracticeBackfillRequest(BaseModel):

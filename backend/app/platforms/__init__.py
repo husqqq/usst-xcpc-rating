@@ -9,14 +9,17 @@ from app.platforms.base import (
     register_platform_adapter,
 )
 from app.platforms.codeforces import CodeforcesAdapter
+from app.platforms.hydro import HydroAdapter
 from app.platforms.nowcoder import NowCoderAdapter
 
+register_platform_adapter("hydro", HydroAdapter)
 register_platform_adapter("codeforces", CodeforcesAdapter)
 register_platform_adapter("atcoder", AtCoderAdapter)
 
 __all__ = [
     "AtCoderAdapter",
     "CodeforcesAdapter",
+    "HydroAdapter",
     "NowCoderAdapter",
     "ExternalPlatformAdapter",
     "PlatformRatingResult",

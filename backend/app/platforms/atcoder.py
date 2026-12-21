@@ -6,6 +6,7 @@ cursor strategy inspired by lihaoze123/xcpc-workstation/crates/xcpc-plugin/plugi
 
 from __future__ import annotations
 
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import re
 import time
@@ -174,6 +175,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
             daily_max_diff: dict[str, int] = {}
             solved_first_ac: dict[str, int] = {}
 
+            items = {}
             for row in collected:
                 total_submissions += 1
                 epoch = int(row.get("epoch_second") or 0)
@@ -198,6 +200,12 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                     prev = solved_first_ac.get(pid)
                     if prev is None or (epoch > 0 and epoch < prev):
                         solved_first_ac[pid] = epoch
+                        cid = str(row.get("contest_id") or pid.split("_")[0]).lower()
+                        score = row.get("point")
+                        items[pid] = dict(problem_key=pid.lower(), first_ac_at=epoch,
+                                          contest_external_id=cid,
+                                          official_score=round(score) if isinstance(score, (float, int)) else None,
+                                          url=f"https://atcoder.jp/contests/{cid}/tasks/{pid.lower()}")
 
             solved_7d = 0
             solved_30d = 0
@@ -229,6 +237,7 @@ class AtCoderAdapter(ExternalPlatformAdapter):
                 "daily_max_diff": daily_max_diff,
                 "tags": {},
                 "difficulties": diff_count,
+                "solved_items": list(items.values()),
                 "solved_problems": solved_problems_compact,
             }
         except Exception:
@@ -329,3 +338,18 @@ class AtCoderAdapter(ExternalPlatformAdapter):
             return PlatformRatingResult(
                 platform="atcoder", handle=handle, status="error", error=str(exc)
             )
+
+
+
+@lru_cache(maxsize=1)
+def _problem_catalog(day):
+    data = httpx.get("https://kenkoooo.com/atcoder/resources/merged-problems.json",
+                     proxy=get_settings().outbound_proxy or None, timeout=10).raise_for_status().json()
+    return {p["id"].lower(): dict(title=p.get("title") or p.get("name") or "",
+                                    official_score=round(p["point"]) if isinstance(p.get("point"), (float, int)) else None,
+                                    contest_external_id=p.get("contest_id"))
+            for p in data}
+
+
+def lookup_atcoder_problem(key: str):
+    return _problem_catalog(int(time.time() // 86400)).get(key)

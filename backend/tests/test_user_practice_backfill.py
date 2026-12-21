@@ -114,7 +114,7 @@ def test_cf_bulk_rerank_and_unbind(client, members, monkeypatch):
         assert not results(db, uid)
         other = results(db, peer)[c.id]
         assert other.team_rank == 1 and other.problems_json["A"]["first_blood"]
-        assert db.get(SeasonPracticeRating, (current_season(db).id, uid)).practice_half_points == 0
+        assert db.get(SeasonPracticeRating, (current_season(db).id, uid)).practice_deci_points == 0
 
 
 def test_multi_account_merge_and_cached_upsolve(members):

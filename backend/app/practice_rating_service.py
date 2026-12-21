@@ -9,7 +9,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import ExternalContest, ExternalContestResult, Season, SeasonPracticeRating, SystemSetting, utcnow
+from app.models import Problem, UserProblemSolve, ExternalContest, ExternalContestResult, Season, SeasonPracticeRating, SystemSetting, utcnow
 from app.schemas import PracticeRatingConfig, PracticeTierStep
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -103,9 +103,9 @@ def _milestone(steps, total, solved):
         for step in steps:
             match = step.match
             required = match.count if match.kind == "exact" else max(1, total - match.offset)
-            half = round(step.points * 2)
-            if solved >= required and half > best:
-                best = half
+            deci = round(step.points * 10)
+            if solved >= required and deci > best:
+                best = deci
                 name = (f"{required} 题" if match.kind == "exact" else
                         f"N-{match.offset}" if match.offset else "AK")
                 label = f"{name} → +{step.points:g}"
@@ -153,22 +153,52 @@ def contest_progress(contest, result, config, meta, season, events=None):
             matched = label
             if events is not None:
                 events.append(dict(
-                    id=f"{contest.id}-{k}", contest_id=contest.id, platform=contest.platform,
+                    source="contest", id=f"{contest.id}-{k}", contest_id=contest.id, platform=contest.platform,
                     external_id=contest.external_id, title=contest.title, tier_key=meta["practice_tier"],
                     contest_date=contest.start_time.astimezone(BEIJING).date().isoformat(),
                     participation_type=result.participation_type, total_slots=total, solved_slots=k,
                     slot_labels=[slot for slot, _ in slots[:k]], ac_time=stamp, ac_date=ac.date().isoformat(),
-                    week_key=_week(ac), raw_points=delta / 2, matched_label=label,
+                    week_key=_week(ac), raw_points=delta / 10, matched_label=label,
                 ))
     return dict(solved_count=count, total_count=len(contest.problems_json), merged_slots=len(slots),
                 total_slots=total, has_merged_subproblems=total < len(contest.problems_json),
                 participation_type=result.participation_type if result else "none",
-                earned_points=points / 2, matched_label=matched)
+                earned_points=points / 10, matched_label=matched)
 
 
 def result_fields(*args):
     progress = contest_progress(*args)
     return dict(practice_points=progress["earned_points"], merged_solved_slots=progress["merged_slots"])
+
+
+def normalize_problem_key(platform, key):
+    key = str(key).strip()
+    return key.upper() if platform == "codeforces" else key.lower() if platform == "atcoder" else key
+
+
+def contest_problem_key(contest, problem):
+    key = problem.get("problem_id")
+    if not key and contest.platform == "codeforces" and problem.get("index"):
+        key = contest.external_id + problem["index"]
+    return normalize_problem_key(contest.platform, key or "")
+
+
+def problem_points(problem, config):
+    atcoder = problem.platform == "atcoder"
+    if atcoder and any(s.lower().startswith("ahc") for s in (problem.problem_key, problem.contest_external_id or "")):
+        return 0, None
+    steps = config.rating_difficulty_steps
+    value = problem.manual_difficulty
+    if value is None:
+        if atcoder:
+            value, steps = problem.official_score, config.atcoder_score_steps
+        else:
+            value = problem.official_difficulty
+    if value is not None:
+        for step in steps:
+            if step.min_value <= value and (step.max_value is None or value < step.max_value):
+                return round(step.points * 10), f"{value} → +{step.points:g}"
+    return 0, None
 
 
 def _ledger(events, config, now):
@@ -178,31 +208,35 @@ def _ledger(events, config, now):
         days[event["ac_date"]].append(event)
     daily, weekly = [], []
     today = now.astimezone(BEIJING).date()
-    raw_total = season_sum = today_half = week_half = 0
+    raw_total = season_sum = today_deci = week_deci = 0
     for day, group in days.items():
         week = group[0]["week_key"]
-        raw = sum(round(e["raw_points"] * 2) for e in group)
-        earned = min(raw, round(config.daily_cap * 2))
+        raw = sum(round(e["raw_points"] * 10) for e in group)
+        if config.problem_daily_cap is not None:
+            problems = sum(round(e["raw_points"] * 10) for e in group if e.get("source") == "problem")
+            raw -= max(0, problems - round(config.problem_daily_cap * 10))
+        earned = min(raw, round(config.daily_cap * 10))
         raw_total += raw
         weeks[week].append(earned)
         if day == today.isoformat():
-            today_half = earned
-        daily.append(dict(date=day, week_key=week, raw_points=raw / 2, after_daily_cap=earned / 2,
+            today_deci = earned
+        daily.append(dict(date=day, week_key=week, raw_points=raw / 10, after_daily_cap=earned / 10,
                           daily_capped=raw > earned, contests=list(dict.fromkeys(e["title"] for e in group))))
     for week, amounts in weeks.items():
         monday = datetime.strptime(week + "-1", "%G-W%V-%u")
         label = f"{monday:%m/%d} ~ {monday + timedelta(days=6):%m/%d}"
         subtotal = sum(amounts)
-        earned = min(subtotal, round(config.weekly_cap * 2))
+        earned = min(subtotal, round(config.weekly_cap * 10))
         season_sum += earned
         if week == _week(today):
-            week_half = earned
-        weekly.append(dict(week_key=week, week_label=label, sum_daily_points=subtotal / 2,
-                           after_weekly_cap=earned / 2, weekly_capped=subtotal > earned, days_count=len(amounts)))
-    caps = {name: getattr(config, name) for name in ("daily_cap", "weekly_cap", "season_cap")}
-    return dict(practice_half_points=min(season_sum, round(config.season_cap * 2)), raw_half_points=raw_total,
-                today_half_points=today_half, week_half_points=week_half, updated_at=now,
-                contests_scored_count=len({e["contest_id"] for e in events}),
+            week_deci = earned
+        weekly.append(dict(week_key=week, week_label=label, sum_daily_points=subtotal / 10,
+                           after_weekly_cap=earned / 10, weekly_capped=subtotal > earned, days_count=len(amounts)))
+    caps = {name: getattr(config, name) for name in ("daily_cap", "weekly_cap", "season_cap", "problem_daily_cap")}
+    return dict(practice_deci_points=min(season_sum, round(config.season_cap * 10)), raw_deci_points=raw_total,
+                today_deci_points=today_deci, week_deci_points=week_deci, updated_at=now,
+                contests_scored_count=len({e["contest_id"] for e in events if "contest_id" in e}),
+                problems_scored_count=sum(e.get("source") == "problem" for e in events),
                 details_json=dict(contributions=events, daily_ledger=daily, weekly_ledger=weekly, **caps))
 
 
@@ -243,6 +277,31 @@ def recalculate_season_practice_ratings(db: Session) -> int:
             entries = [max(entries, key=lambda entry: entry[0])]
         for _, _, events in entries:
             by_user[uid].extend(events)
+    if config.enabled and config.problem_practice_enabled:
+        excluded = {(c.platform, contest_problem_key(c, p))
+                    for c, _ in eligible.values() for p in c.problems_json}
+        query = select(UserProblemSolve, Problem).join(Problem, (
+            (Problem.platform == UserProblemSolve.platform) &
+            (Problem.problem_key == UserProblemSolve.problem_key)
+        )).where(UserProblemSolve.first_ac_at >= season.start_at)
+        if season.end_at:
+            query = query.where(UserProblemSolve.first_ac_at <= season.end_at)
+        for solve, problem in db.execute(query):
+            if (solve.platform, normalize_problem_key(solve.platform, solve.problem_key)) in excluded:
+                continue
+            deci, label = problem_points(problem, config)
+            if not deci:
+                continue
+            ac = solve.first_ac_at.astimezone(BEIJING)
+            manual = problem.manual_difficulty is not None
+            by_user[solve.user_id].append(dict(
+                source="problem", id=f"prob-{solve.platform}-{solve.problem_key}",
+                platform=solve.platform, problem_key=solve.problem_key, title=problem.title or solve.problem_key,
+                url=problem.url, is_manual_difficulty=manual, official_score=problem.official_score,
+                effective_difficulty=problem.manual_difficulty if manual else problem.official_difficulty,
+                ac_time=int(ac.timestamp()), ac_date=ac.date().isoformat(), week_key=_week(ac),
+                raw_points=deci / 10, matched_label=label,
+            ))
     now = utcnow()
     for uid in existing.keys() | by_user.keys():
         row = existing.get(uid) or SeasonPracticeRating(season_id=season.id, user_id=uid)
@@ -271,8 +330,8 @@ def period_points(row, now):
         wk_pts = next((float(w.get("after_weekly_cap", 0)) for w in weekly_ledger if w.get("week_key") == week_key), 0.0)
         return day_pts, wk_pts
     updated = row.updated_at.astimezone(BEIJING).date()
-    return (row.today_half_points / 2 if updated == today else 0,
-            row.week_half_points / 2 if _week(updated) == week_key else 0)
+    return (row.today_deci_points / 10 if updated == today else 0,
+            row.week_deci_points / 10 if _week(updated) == week_key else 0)
 
 
 def month_points(row, now) -> float:
@@ -284,19 +343,19 @@ def month_points(row, now) -> float:
         return 0.0
     month_prefix = now.astimezone(BEIJING).strftime("%Y-%m-")
     weekly_caps = {
-        str(w["week_key"]): round(float(w.get("after_weekly_cap", 0)) * 2)
+        str(w["week_key"]): round(float(w.get("after_weekly_cap", 0)) * 10)
         for w in (details.get("weekly_ledger") or [])
         if "week_key" in w
     }
     by_week: dict[str, int] = defaultdict(int)
     for d in daily_ledger:
         if str(d.get("date") or "").startswith(month_prefix):
-            by_week[str(d.get("week_key") or "")] += round(float(d.get("after_daily_cap", 0)) * 2)
-    total_half = sum(min(half_sum, weekly_caps.get(wk, half_sum)) for wk, half_sum in by_week.items())
+            by_week[str(d.get("week_key") or "")] += round(float(d.get("after_daily_cap", 0)) * 10)
+    total_deci = sum(min(deci_sum, weekly_caps.get(wk, deci_sum)) for wk, deci_sum in by_week.items())
     season_cap = details.get("season_cap")
     if isinstance(season_cap, (int, float)):
-        total_half = min(total_half, round(float(season_cap) * 2))
-    return total_half / 2
+        total_deci = min(total_deci, round(float(season_cap) * 10))
+    return total_deci / 10
 
 
 def practice_summary(db, season, user_id):
@@ -304,9 +363,10 @@ def practice_summary(db, season, user_id):
     details = row.details_json if row else {}
     config = get_practice_config(db, season)
     today, week = period_points(row, utcnow()) if season.is_current else (0, 0)
-    return dict(total_points=row.practice_half_points / 2 if row else 0,
-                raw_points_total=row.raw_half_points / 2 if row else 0,
+    return dict(total_points=row.practice_deci_points / 10 if row else 0,
+                raw_points_total=row.raw_deci_points / 10 if row else 0,
                 today_points=today, this_week_points=week,
+                problems_scored_count=row.problems_scored_count if row else 0,
                 contests_scored_count=row.contests_scored_count if row else 0,
-                **{key: details.get(key, getattr(config, key)) for key in ("daily_cap", "weekly_cap", "season_cap")},
+                **{key: details.get(key, getattr(config, key)) for key in ("daily_cap", "weekly_cap", "season_cap", "problem_daily_cap")},
                 **{key: details.get(key, []) for key in ("contributions", "daily_ledger", "weekly_ledger")})

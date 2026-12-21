@@ -13,12 +13,13 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models import ExternalRating, User
 from app.platforms.user_practice_backfill import handle_snapshot, handles_committed, practice_backfill_manager
-from app.practice_rating_service import current_season
+from app.practice_rating_service import current_season, recalculate_season_practice_ratings
 from app.schemas import PracticeSyncJobOut, PracticeSyncTriggerRequest
 from app.platforms.sync_service import (
     HandleConflict,
     check_manual_sync_cooldown,
     handle_taken,
+    enrich_nowcoder,
     refresh_accounts,
     resolve_handles,
     sort_external_ratings,
@@ -26,7 +27,7 @@ from app.platforms.sync_service import (
 )
 from app.schemas import BindHandlesRequest, ExternalRatingOut, UserSummary
 
-PLATFORM_LABELS = {"codeforces": "Codeforces", "atcoder": "AtCoder", "nowcoder": "牛客"}
+PLATFORM_LABELS = {"hydro": "USSTOJ", "codeforces": "Codeforces", "atcoder": "AtCoder", "nowcoder": "牛客"}
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
@@ -58,6 +59,7 @@ def bind_external_handles(
     requested = {
         "codeforces": payload.resolved_cf_handles(),
         "atcoder": payload.resolved_atcoder_handles(),
+        "hydro": payload.resolved_hydro_handles(),
         "nowcoder": payload.resolved_nowcoder_handles(),
     }
     for platform, handles in requested.items():
@@ -78,6 +80,9 @@ def bind_external_handles(
                 label = PLATFORM_LABELS[platform]
                 raise HTTPException(status_code=400, detail=f"{label} 账号 '{missing}' 不存在，请检查拼写")
 
+            if platform == "nowcoder":
+                for result in results:
+                    enrich_nowcoder(db, result)
             resolved[platform] = dict(zip(new_handles, results, strict=True))
 
     rows = []
@@ -96,6 +101,7 @@ def bind_external_handles(
             )
             rows.extend(synced)
         after = handle_snapshot(db, user.id)
+        recalculate_season_practice_ratings(db)
         db.commit()
     except (IntegrityError, HandleConflict) as exc:
         db.rollback()

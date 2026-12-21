@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     default_initial_rating: int = 1400
 
     # External platform sync settings
+    hydro_enabled: bool = False
+    hydro_base_url: str = "http://10.16.2.20:8080"
+    hydro_mongo_uri: str | None = None
+    hydro_default_domain: str = "system"
+
     sync_enabled: bool = True
     sync_interval_hours: int = 6
     manual_sync_cooldown_seconds: int = 600

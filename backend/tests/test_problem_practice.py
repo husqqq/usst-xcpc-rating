@@ -1,0 +1,186 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
+
+from bson import ObjectId
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app import practice_rating_service as practice, sheets_service
+from app.database import SessionLocal
+from app.models import (ExternalContest, ExternalContestResult, Problem,
+                        SeasonPracticeRating, User, UserProblemSolve)
+from app.platforms.base import PlatformRatingResult
+from app.platforms.hydro import HydroAdapter
+from app.platforms.nowcoder import NowCoderAdapter
+from app.platforms import sync_service
+from app.schemas import PracticeRatingConfig
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def login(client, username="admin", password="test-admin-secret"):
+    token = client.post("/api/auth/login", json=dict(username=username, password=password)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def admin(client):
+    headers = login(client)
+    member = dict(student_id="2026010001", display_name="Alice", grade="2026级", password="test123")
+    assert client.post("/api/admin/users/batch", headers=headers, json={"users": [member]}).is_success
+    assert client.patch("/api/admin/seasons/1", headers=headers, json={"start_at": START.isoformat()}).is_success
+    return headers
+
+
+@pytest.mark.parametrize("difficulty,score,expected", [
+    (1599, 449, 0), (1600, 450, 1), (1799, 549, 1), (1800, 550, 3),
+    (1999, 624, 3), (2000, 625, 4), (2399, 749, 4), (2400, 750, 5),
+])
+def test_thresholds(difficulty, score, expected):
+    config = PracticeRatingConfig()
+    p = Problem(platform="codeforces", problem_key="1A", official_difficulty=difficulty)
+    assert practice.problem_points(p, config)[0] == expected
+    p.platform, p.official_score = "atcoder", score
+    p.official_difficulty = 3000
+    assert practice.problem_points(p, config)[0] == expected
+    p.manual_difficulty = 1800
+    assert practice.problem_points(p, config)[0] == 3
+    p.contest_external_id = "AHC123"
+    assert practice.problem_points(p, config)[0] == 0
+    p.problem_key, p.contest_external_id = "ahc001_a", None
+    assert practice.problem_points(p, config)[0] == 0
+
+
+@pytest.mark.parametrize("platform,cid,title,key,pid", [
+    ("codeforces", "1900", "Div. 2", "1900C", None),
+    ("atcoder", "abc350", "ABC", "abc350_d", "ABC350_D"),
+    ("nowcoder", "10", "牛客周赛", "274123", " 274123 "),
+])
+def test_global_exclusion_even_without_participation(admin, platform, cid, title, key, pid):
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.role == "member"))
+        c = ExternalContest(platform=platform, external_id=cid, title=title, phase="FINISHED",
+                            start_time=START, duration_seconds=3600, url="", problems_json=[
+                                dict(index="c", problem_id=pid)])
+        db.add_all([c, Problem(platform=platform, problem_key=key, manual_difficulty=2000),
+                    UserProblemSolve(user_id=uid, platform=platform, problem_key=key, first_ac_at=START)])
+        def points():
+            practice.recalculate_season_practice_ratings(db)
+            return practice.practice_summary(db, practice.current_season(db), uid)["total_points"]
+        assert points() == 0
+        c.practice_enabled = False
+        assert points() == 0.4
+        c.practice_enabled = True
+        c.start_time = START - timedelta(seconds=1)
+        assert points() == 0.4
+        c.start_time = START
+        assert points() == 0
+        db.add(ExternalContestResult(user_id=uid, contest_id=c.id, handle="u",
+                                     problems_json={"c": dict(status="upsolved", ac_time=int(START.timestamp()))}))
+        c.practice_steps_override = [dict(match=dict(kind="exact", count=1), points=0.3)]
+        sync_service.sync_user_problem_solves(db, uid, platform)
+        assert points() == 0.3
+        row = db.scalar(select(SeasonPracticeRating))
+        assert (row.problems_scored_count, row.contests_scored_count) == (0, 1)
+        assert row.details_json["contributions"][0]["source"] == "contest"
+
+
+def test_problem_cap_before_shared_cap():
+    config = PracticeRatingConfig(problem_daily_cap=0.3, daily_cap=0.6, weekly_cap=0.5, season_cap=0.4)
+    event = dict(ac_time=1, ac_date="2026-01-01", week_key="2026-W01", title="Test")
+    events = [dict(event, source="problem", raw_points=0.5, id="p"),
+              dict(event, source="contest", contest_id=1, raw_points=0.4, id="c")]
+    row = practice._ledger(events, config, START)
+    assert [row[k + "_deci_points"] for k in ("raw", "today", "week", "practice")] == [7, 6, 5, 4]
+
+
+def test_hydro():
+    db = {key: MagicMock() for key in ("record", "user", "document")}
+    db["user"].find_one.side_effect = [None, {"_id": 2, "uname": "Alice"}]
+    oid = ObjectId.from_datetime(START)
+    db["record"].aggregate.return_value = [{"_id": 7, "first_oid": oid}]
+    db["record"].find.return_value = [dict(_id=oid, pid=7, status=s) for s in [1, 2]]
+    db["document"].find.return_value = [dict(docId=7, pid="P1001", title="Sum", difficulty=1800, tag=["dp"])]
+    result = HydroAdapter(db=db).fetch_one("alice")
+    assert result.canonical_handle == "Alice"
+    assert db["record"].aggregate.call_args.args[0][0]["$match"] == dict(uid=2, domainId="system", status=1)
+    assert result.stats["daily_sub"] == {"2026-01-01": 2}
+    assert result.stats["daily_ac"] == {"2026-01-01": 1}
+    item, = result.stats["solved_items"]
+    assert item["problem_key"] == "system:P1001" and item["first_ac_at"] == START.timestamp()
+    assert item["url"].endswith("/p/P1001") and item["official_difficulty"] == 1800
+
+
+def test_nowcoder_incremental():
+    def page(request):
+        n = int(request.url.params.get("page", 1))
+        return httpx.Response(200, text=f'<tr><a href="/acm/problem/123">Sum</a>AC 2026-01-0{3-n} 08:00:00</tr>?page={n+1}')
+    with httpx.Client(transport=httpx.MockTransport(page)) as http:
+        stats = NowCoderAdapter(http)._practice("1", START.timestamp() + 1)
+    assert stats["solved_items"][0]["first_ac_at"] == START.timestamp()
+    assert len(stats["daily_sub"]) == 2
+
+
+def test_sync_unbind_sheet_and_override(client, admin, monkeypatch):
+    member = login(client, "2026010001", "test123")
+    def fetch(self, handle, include_history=True):
+        stamp = int(START.timestamp()) + (-1 if handle == "old" else 1)
+        items = [dict(problem_key="system:P1001", first_ac_at=stamp, official_difficulty=1800,
+                      title="Sum", url="http://example.org/p/P1001")]
+        if handle == "old":
+            items.append(dict(problem_key="system:P2", first_ac_at=stamp))
+        return PlatformRatingResult("hydro", handle, "ok", stats=dict(solved_items=items))
+    monkeypatch.setattr(HydroAdapter, "fetch_one", fetch)
+    bind = "/api/profile/handles"
+    assert client.put(bind, headers=member, json=dict(hydro_handles=["old", "new"])).is_success
+    with SessionLocal() as db:
+        assert not db.scalar(select(SeasonPracticeRating))
+        assert db.scalar(select(UserProblemSolve).filter_by(problem_key="system:P1001")).source_handle == "old"
+    assert client.put(bind, headers=member, json=dict(hydro_handle="new")).is_success
+    with SessionLocal() as db:
+        assert db.scalars(select(UserProblemSolve)).one().source_handle == "new"
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 3
+    for platform in ("atcoder", "codeforces", "hydro"):
+        monkeypatch.setattr(sheets_service, "lookup_" + platform + "_problem", lambda key: None)
+    monkeypatch.setattr(sheets_service, "fetch_nowcoder_problem_meta", lambda key: None)
+    path = "/api/admin/sheets"
+    assert client.post(path, headers=member, json=dict(title="A", slug="a")).status_code == 403
+    sheet = client.post(path, headers=admin, json=dict(title="A", slug="a", is_published=False)).json()
+    url = path + "/" + str(sheet["id"])
+    assert client.get("/api/sheets/a").status_code == 404
+    assert not client.get("/api/sheets?include_unpublished=true").json()
+    assert len(client.get("/api/sheets?include_unpublished=true", headers=admin).json()) == 1
+    assert client.patch(url, headers=admin, json=dict(is_published=True)).is_success
+    text = """## Intro
+P1001 | 2400 | note
+CF1900C
+abc350_d | note
+NC274123
+# Second
+http://localhost/d/system/p/P1001
+https://codeforces.com/contest/1900/problem/C
+https://atcoder.jp/contests/abc350/tasks/abc350_d
+https://ac.nowcoder.com/acm/problem/274123
+bad"""
+    rows = client.post(path + "/parse-import", headers=admin, json=dict(text=text)).json()["items"]
+    assert [r["problem_key"] for r in rows[:-1]] == ["system:P1001", "1900C", "abc350_d", "274123"] * 2
+    assert not rows[-1]["valid"] and rows[4]["section_name"] == "Second"
+    assert rows[0]["suggested_points"] == 0.5 and rows[2]["note"] == "note"
+    assert client.put(url + "/items", headers=admin, json=dict(items=rows[:4])).json()["total_count"] == 4
+    assert client.post(url + "/items/append", headers=admin, json=dict(items=rows[4:8])).json()["total_count"] == 4
+    assert client.get("/api/sheets", headers=member).json()[0]["solved_count"] == 1
+    item = client.get("/api/sheets/a", headers=member).json()["items"][0]
+    assert item["team_solved_count"] == 1 and item["solved"] and item["first_ac_at"]
+    assert client.post("/api/admin/sync-external", headers=admin).json()["practice_recalculated_users"] == 1
+    with SessionLocal() as db:
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 5
+    p = client.get("/api/admin/problems?q=Sum&platform=hydro", headers=admin).json()["items"][0]
+    assert p["manual_difficulty"] == 2400
+    changed = client.patch(f"/api/admin/problems/{p['id']}/difficulty", headers=admin,
+                           json=dict(manual_difficulty=None, recalculate=True)).json()
+    assert changed["effective_points"] == 0.3 and changed["recalculated_users"] == 1
+    with SessionLocal() as db:
+        assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 3
+    assert client.delete(url, headers=admin).is_success
+    assert not client.get("/api/sheets").json()

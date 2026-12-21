@@ -70,7 +70,7 @@ def test_atcoder_adapter_rated_unrated_not_found_and_cloudflare() -> None:
             return httpx.Response(
                 200,
                 json=[
-                    {"id": 1, "epoch_second": int(datetime.now(timezone.utc).timestamp()) - 3600, "problem_id": "abc350_c", "result": "AC"},
+                    {"id": 1, "epoch_second": int(datetime.now(timezone.utc).timestamp()) - 3600, "problem_id": "abc350_c", "result": "AC", "point": 549.8},
                     {"id": 2, "epoch_second": int(datetime.now(timezone.utc).timestamp()) - 7200, "problem_id": "abc350_c", "result": "WA"},
                 ],
             )
@@ -93,6 +93,7 @@ def test_atcoder_adapter_rated_unrated_not_found_and_cloudflare() -> None:
 
     r1 = adapter.fetch_one("chokudai", include_history=True)
     assert r1.status == "ok"
+    assert r1.stats["solved_items"][0]["official_score"] == 550
     assert r1.current_rating == 2850
     assert r1.max_rating == 2850
     assert r1.rank_title == "Red"
@@ -365,7 +366,7 @@ def test_nowcoder_uid_history_and_paginated_practice():
                 <div>123</div><span>题已通过</span><div>321</div><span>次提交</span>
                 <tr><td>答案正确</td><td>2026-10-0{page} 12:34:56</td></tr>
                 <tr><td>答案错误</td><td>2026-10-0{page} 12:33:26</td></tr>
-                <a data-page="{page + 1}">下一页</a>
+                {f'<a data-page="{page + 1}">下一页</a>' if page < 3 else ""}
             """)
         if path.endswith("/profile/999"):
             return httpx.Response(404)

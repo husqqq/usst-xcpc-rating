@@ -104,7 +104,7 @@ def _live_items(db: Session, season: Season, sort_by="total", practice_period="a
                 "avatar_url": u.avatar_url,
                 "user_id": u.id,
                 **_rating_fields(season, ratings_by_uid.get(u.id)),
-                "practice_rating": score.practice_half_points / 2 if score else 0,
+                "practice_rating": score.practice_deci_points / 10 if score else 0,
                 "practice_contests_count": score.contests_scored_count if score else 0,
                 "practice_today": today,
                 "practice_week": week,
@@ -185,7 +185,7 @@ def refresh_frozen_season_ratings(db: Session, season_id: int, *, closing_reacti
         )}
         for item in items:
             row = practice_rows.get(item["user_id"])
-            item["practice_rating"] = row.practice_half_points / 2 if row else 0
+            item["practice_rating"] = row.practice_deci_points / 10 if row else 0
             item["practice_contests_count"] = row.contests_scored_count if row else 0
     _rank(items)
     for item in items:

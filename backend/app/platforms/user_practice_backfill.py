@@ -19,6 +19,8 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.logging_config import format_actor
 from app.models import ExternalContest, ExternalContestResult, ExternalRating, SeasonPracticeRating, User, utcnow
+from app.problem_service import sync_user_problem_solves
+from app.platforms.sync_service import refresh_accounts
 from app.platforms import online_standings as standings
 from app.platforms.atcoder_session import load_atcoder_session
 from app.platforms.online_contests_service import SOURCE_ERRORS, _client, phase_expression
@@ -254,7 +256,7 @@ def _apply(db, user_id, contests, changes, bound_handles):
 
 def _rating(db, sid, uid):
     row = db.get(SeasonPracticeRating, (sid, uid), populate_existing=True)
-    return row.practice_half_points / 2 if row else 0.0
+    return row.practice_deci_points / 10 if row else 0.0
 
 
 def _member_actor(db: Session, user_id: int) -> str:
@@ -283,6 +285,10 @@ def sync_user_season_contests(
         contests[contest.platform].append(contest)
         summary["total_contests"] += 1
     summary["practice_rating_before"] = _rating(db, season.id, user_id)
+    if accounts.get("hydro") and (platforms is None or "hydro" in platforms):
+        rows = [(a.id, user_id, "hydro", a.handle) for a in accounts["hydro"]]
+        db.commit()
+        refresh_accounts(db, rows, True, batch=False)
     snapshot = {p: {(a.id, a.handle) for a in accounts[p]} for p in targets}
     atcoder_session = load_atcoder_session(db) if "atcoder" in targets and accounts["atcoder"] else None
     if any(snapshot.values()):
@@ -366,6 +372,8 @@ def sync_user_season_contests(
     for account in latest:
         bound_handles[account.platform].add(account.handle.lower())
     _apply(db, user_id, locked, changes, bound_handles)
+    for platform in targets:
+        sync_user_problem_solves(db, user_id, platform, bound_only=True)
     recalculate_season_practice_ratings(db)
     summary["practice_rating_after"] = _rating(db, active.id, user_id)
     db.commit()
@@ -500,7 +508,7 @@ practice_backfill_manager = PracticeBackfillManager()
 
 
 def handle_snapshot(db, user_id):
-    handles = {p: set() for p in DELAYS}
+    handles = {p: set() for p in (*DELAYS, "hydro")}
     for platform, handle in db.execute(select(ExternalRating.platform, ExternalRating.handle)
                                        .where(ExternalRating.user_id == user_id)):
         if platform in handles:
@@ -509,8 +517,8 @@ def handle_snapshot(db, user_id):
 
 
 def handles_committed(db, user, before, after, trigger):
-    removed = [p for p in before if before[p] and not after[p]]
-    changed = [p for p in before if after[p] and before[p] != after[p]]
+    removed = [p for p in before if p in DELAYS and before[p] and not after[p]]
+    changed = [p for p in before if p in DELAYS and after[p] and before[p] != after[p]]
     if not removed and not changed:
         return
     season = current_season(db)
