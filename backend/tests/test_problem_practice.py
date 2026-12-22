@@ -427,3 +427,62 @@ def test_published_sheet_floor_points(client, admin):
     with SessionLocal() as db:
         assert db.scalar(select(SeasonPracticeRating)).practice_deci_points == 4
     assert client.get("/api/sheets", headers=member).json() == []
+
+
+def test_quick_sync_today_and_sheets(client, admin, monkeypatch):
+    from app.models import ExternalRating, utcnow
+    member = login(client, "2026010001", "test123")
+    with SessionLocal() as db:
+        uid = db.scalar(select(User.id).where(User.student_id == "2026010001"))
+        db.add(ExternalRating(
+            user_id=uid,
+            platform="codeforces",
+            handle="cf_alice",
+            is_primary=True,
+            stats_json={"solved_items": [dict(problem_key="1500A", first_ac_at=int(START.timestamp()) - 3600, official_difficulty=1500)]},
+            sync_status="ok",
+        ))
+        db.commit()
+
+    calls = []
+
+    class FakeCfAdapter:
+        def fetch_recent_ac_items(self, handle, *, count=100, since_epoch=None):
+            calls.append((handle, count, since_epoch is not None))
+            return [
+                dict(
+                    problem_key="1900D",
+                    first_ac_at=int(utcnow().timestamp()) - 60,
+                    title="Small GCD",
+                    contest_external_id="1900",
+                    official_difficulty=2000,
+                    tags=["math"],
+                    url="https://codeforces.com/problemset/problem/1900/D",
+                )
+            ]
+
+    monkeypatch.setattr(sync_service, "get_platform_adapter", lambda p: FakeCfAdapter())
+
+    # 1. Quick sync today: fetches recent CF submissions (count=100, since_epoch set), preserves old 1500A, scores 1900D (+0.4).
+    r_today = client.post("/api/profile/sync-today", headers=member)
+    assert r_today.status_code == 200, r_today.text
+    body = r_today.json()
+    assert body["mode"] == "today"
+    assert body["synced_platforms"] == ["codeforces"]
+    assert body["new_solves_count"] >= 1
+    assert body["practice_rating_after"] == 0.4
+    assert body["today_points"] == 0.4
+    assert calls[-1] == ("cf_alice", 100, True)
+
+    # 2. Quick sync sheets scoped to a CF sheet: fetches count=500 with since_epoch=None.
+    s = client.post("/api/admin/sheets", headers=admin, json=dict(title="CF", slug="cf-quick", is_published=True)).json()
+    assert client.put(
+        f"/api/admin/sheets/{s['id']}/items",
+        headers=admin,
+        json=dict(items=[dict(platform="codeforces", problem_key="1900D")], recalculate=False),
+    ).is_success
+    r_sheet = client.post("/api/profile/sync-sheets", headers=member, json={"sheet_slug": "cf-quick"})
+    assert r_sheet.status_code == 200, r_sheet.text
+    assert r_sheet.json()["mode"] == "sheets"
+    assert r_sheet.json()["sheet_slug"] == "cf-quick"
+    assert calls[-1] == ("cf_alice", 500, False)

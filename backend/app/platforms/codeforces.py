@@ -310,7 +310,9 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
                 "solved_items": [
                     dict(problem_key=key.upper(), first_ac_at=m["first_ac"], title=m["title"],
                          contest_external_id=m["cid"], official_difficulty=m["rating"], tags=m["tags"],
-                         url=f"https://codeforces.com/problemset/problem/{m['cid']}/{m['idx']}")
+                         url=(f"https://codeforces.com/gym/{m['cid']}/problem/{m['idx']}"
+                              if int(m["cid"]) >= 100000
+                              else f"https://codeforces.com/problemset/problem/{m['cid']}/{m['idx']}"))
                     for key, m in solved_problems.items() if m["cid"].isdigit() and m["idx"]
                 ],
                 "solved_problems": {
@@ -320,6 +322,57 @@ class CodeforcesAdapter(ExternalPlatformAdapter):
             }
         except Exception:
             return None
+
+    def fetch_recent_ac_items(
+        self, handle: str, *, count: int = 100, since_epoch: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Fetch only the most recent CF/Gym submissions in a single API call and return AC items."""
+        data = self._get_json(
+            "user.status",
+            {"handle": handle, "from": "1", "count": str(max(1, min(1000, count)))},
+        )
+        if not data or data.get("status") != "OK" or not isinstance(data.get("result"), list):
+            raise RuntimeError("Codeforces user.status returned invalid response")
+        solved: dict[str, dict[str, Any]] = {}
+        for row in data["result"]:
+            if not isinstance(row, dict):
+                continue
+            created = int(row.get("creationTimeSeconds") or 0)
+            if since_epoch is not None and created > 0 and created < since_epoch:
+                break
+            if row.get("verdict") != "OK":
+                continue
+            prob = row.get("problem") or {}
+            cid = prob.get("contestId")
+            idx = prob.get("index")
+            if cid is None or not idx or not str(cid).isdigit():
+                continue
+            cid_s = str(cid)
+            idx_s = str(idx).upper()
+            pkey = f"{cid_s}{idx_s}"
+            rating = int(prob["rating"]) if isinstance(prob.get("rating"), (int, float)) else None
+            tags = [
+                str(t).strip()
+                for t in (prob.get("tags") or [])
+                if isinstance(t, str) and t.strip() and not t.strip().startswith("*")
+            ]
+            url = (
+                f"https://codeforces.com/gym/{cid_s}/problem/{idx_s}"
+                if int(cid_s) >= 100000
+                else f"https://codeforces.com/problemset/problem/{cid_s}/{idx_s}"
+            )
+            prev = solved.get(pkey)
+            if prev is None or (created > 0 and created < prev["first_ac_at"]):
+                solved[pkey] = dict(
+                    problem_key=pkey,
+                    first_ac_at=created,
+                    title=prob.get("name") or "",
+                    contest_external_id=cid_s,
+                    official_difficulty=rating,
+                    tags=tags,
+                    url=url,
+                )
+        return list(solved.values())
 
     def fetch_many(
         self, handles: list[str], include_history: bool = False

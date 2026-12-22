@@ -325,7 +325,6 @@ export function ProfilePage() {
         <ExternalRatingCard platform="codeforces" handles={cfHandles} accounts={cfAccounts} />
         <ExternalRatingCard platform="atcoder" handles={acHandles} accounts={acAccounts} />
         <ExternalRatingCard platform="nowcoder" handles={ncHandles} accounts={ncAccounts} />
-        <div className="md:col-span-2"><ExternalRatingCard platform="hydro" handles={hydroHandles} accounts={hydroAccounts} solved={profile.training_summary.hydro_solved}/></div>
       </div>
 
       {/* Season Online Practice Rating Breakdown */}

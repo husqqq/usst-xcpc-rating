@@ -14,10 +14,18 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.problem_service import sync_user_problem_solves
-from app.practice_rating_service import recalculate_season_practice_ratings
+from app.practice_rating_service import current_season, practice_summary, recalculate_season_practice_ratings
 from app.platforms.nowcoder import NowCoderAdapter, fetch_nowcoder_problem_meta
 from app.config import get_settings
-from app.models import ExternalRating, Problem, ProblemSheetItem, User
+from app.models import (
+    ExternalContest,
+    ExternalRating,
+    Problem,
+    ProblemSheet,
+    ProblemSheetItem,
+    User,
+    UserProblemSolve,
+)
 from app.platforms.atcoder_session import load_atcoder_session
 from app.platforms.online_contests_service import SOURCE_ERRORS, _client
 from app.platforms.online_standings import _atcoder_direct_submissions
@@ -822,3 +830,238 @@ def sync_all_bound_users(
     accounts = [tuple(row) for row in rows]
     db.commit()
     return refresh_accounts(db, accounts, include_history, batch=True)
+
+
+def merge_cf_solved_items(previous: dict[str, Any] | None, new_items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Non-destructively merge recent CF/Gym AC items into cached stats_json."""
+    stats: dict[str, Any] = dict(previous or {})
+    merged: dict[str, dict[str, Any]] = {}
+    for item in stats.get("solved_items") or []:
+        key = str(item.get("problem_key") or "").strip().upper()
+        if key:
+            merged[key] = dict(item, problem_key=key)
+    for key, val in (stats.get("solved_problems") or {}).items():
+        ukey = str(key).strip().upper()
+        if ukey in merged:
+            continue
+        if isinstance(val, list) and val:
+            merged[ukey] = dict(
+                problem_key=ukey,
+                first_ac_at=val[0],
+                official_difficulty=val[1] if len(val) > 1 else None,
+                tags=val[2] if len(val) > 2 else [],
+            )
+    for item in new_items:
+        key = str(item.get("problem_key") or "").strip().upper()
+        if not key:
+            continue
+        ts = int(item.get("first_ac_at") or 0)
+        cur = merged.get(key)
+        if cur is None:
+            merged[key] = dict(item, problem_key=key)
+        else:
+            prev_ts = int(cur.get("first_ac_at") or 0)
+            if ts > 0 and (prev_ts <= 0 or ts < prev_ts):
+                cur["first_ac_at"] = ts
+            for f in ("title", "url", "contest_external_id", "official_difficulty", "tags"):
+                if item.get(f) not in (None, "", []):
+                    cur[f] = item[f]
+
+    daily_ac_probs: dict[str, set[str]] = {
+        d: set(ps) for d, ps in (stats.get("daily_ac_problems") or {}).items()
+    }
+    daily_max_diff: dict[str, int] = dict(stats.get("daily_max_diff") or {})
+    now_cn = datetime.now(CN_TZ)
+    cutoff_375 = int((now_cn - timedelta(days=375)).timestamp())
+    for item in new_items:
+        ts = int(item.get("first_ac_at") or 0)
+        key = str(item.get("problem_key") or "").strip().upper()
+        if ts >= cutoff_375 and key:
+            day = datetime.fromtimestamp(ts, tz=CN_TZ).strftime("%Y-%m-%d")
+            daily_ac_probs.setdefault(day, set()).add(key)
+            diff = item.get("official_difficulty")
+            if isinstance(diff, int) and diff > daily_max_diff.get(day, 0):
+                daily_max_diff[day] = diff
+
+    solved_problems = dict(stats.get("solved_problems") or {})
+    for key, item in merged.items():
+        solved_problems[key] = [
+            item.get("first_ac_at") or 0,
+            item.get("official_difficulty"),
+            item.get("tags") or [],
+        ]
+    stats["solved_items"] = list(merged.values())
+    stats["solved_problems"] = solved_problems
+    stats["total_solved"] = len(solved_problems)
+    stats["daily_ac_problems"] = {d: sorted(ps) for d, ps in daily_ac_probs.items()}
+    stats["daily_ac"] = {d: len(ps) for d, ps in daily_ac_probs.items()}
+    stats["daily_max_diff"] = daily_max_diff
+    return stats
+
+
+def sync_user_quick_solves(
+    db: Session,
+    user_id: int,
+    *,
+    mode: str,
+    sheet_slug: str | None = None,
+) -> dict[str, Any]:
+    """Fast targeted solve sync for a single user ('today' or 'sheets')."""
+    accounts = list(
+        db.scalars(
+            select(ExternalRating)
+            .where(ExternalRating.user_id == user_id)
+            .order_by(ExternalRating.platform, ExternalRating.is_primary.desc(), ExternalRating.id)
+        )
+    )
+    by_platform: dict[str, list[tuple[int, str, dict[str, Any] | None]]] = {}
+    for acc in accounts:
+        by_platform.setdefault(acc.platform, []).append((acc.id, acc.handle, acc.stats_json))
+
+    before_solves = set(
+        db.execute(
+            select(UserProblemSolve.platform, UserProblemSolve.problem_key)
+            .where(UserProblemSolve.user_id == user_id)
+        ).all()
+    )
+
+    now_cn = datetime.now(CN_TZ)
+    today_start = now_cn.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_cutoff = int((today_start - timedelta(hours=6)).timestamp())
+
+    target_platforms: set[str]
+    target_atc_cids: list[str] = []
+
+    if mode == "sheets":
+        sheet_stmt = (
+            select(Problem.platform, Problem.contest_external_id)
+            .join(ProblemSheetItem, ProblemSheetItem.problem_id == Problem.id)
+            .join(ProblemSheet, ProblemSheet.id == ProblemSheetItem.sheet_id)
+        )
+        if sheet_slug:
+            sheet_stmt = sheet_stmt.where(ProblemSheet.slug == sheet_slug)
+        else:
+            sheet_stmt = sheet_stmt.where(ProblemSheet.is_published.is_(True))
+        rows = db.execute(sheet_stmt).all()
+        target_platforms = {p for p, _ in rows}
+        target_atc_cids = list(
+            dict.fromkeys(
+                cid.lower() for p, cid in rows if p == "atcoder" and cid and not cid.lower().startswith("ahc")
+            )
+        )
+    else:
+        target_platforms = set(by_platform.keys())
+        if "atcoder" in by_platform:
+            recent_since = datetime.now(timezone.utc) - timedelta(days=7)
+            cids = db.scalars(
+                select(ExternalContest.external_id)
+                .where(
+                    ExternalContest.platform == "atcoder",
+                    ExternalContest.phase == "FINISHED",
+                    ExternalContest.is_hidden.is_(False),
+                    ExternalContest.start_time >= recent_since,
+                )
+                .order_by(ExternalContest.start_time.desc())
+                .limit(6)
+            ).all()
+            target_atc_cids = list(dict.fromkeys(c.lower() for c in cids if c and not c.lower().startswith("ahc")))
+
+    db.commit()
+
+    synced_platforms: list[str] = []
+    warnings: list[str] = []
+
+    # 1. USSTOJ (Hydro) — local MongoDB read (~20ms)
+    if "hydro" in target_platforms and by_platform.get("hydro"):
+        hydro_rows = [(rid, user_id, "hydro", handle) for rid, handle, _ in by_platform["hydro"]]
+        res = refresh_accounts(db, hydro_rows, include_history=True, batch=False)
+        if res.get("hydro", {}).get("ok", 0) > 0:
+            synced_platforms.append("hydro")
+        else:
+            warnings.append("USSTOJ 同步暂不可用")
+
+    # 2. Codeforces — single user.status request (100 for today, 500 for sheets)
+    if "codeforces" in target_platforms and by_platform.get("codeforces"):
+        cf_ok = False
+        cf_count = 100 if mode == "today" else 500
+        cf_since = today_cutoff if mode == "today" else None
+        with _adapter("codeforces") as cf_adapter:
+            for rid, handle, _ in by_platform["codeforces"]:
+                try:
+                    items = cf_adapter.fetch_recent_ac_items(handle, count=cf_count, since_epoch=cf_since)
+                    rec = db.get(ExternalRating, rid)
+                    if rec is not None:
+                        rec.stats_json = merge_cf_solved_items(rec.stats_json, items)
+                        rec.sync_status = "ok"
+                        rec.last_error = None
+                        rec.synced_at = datetime.now(timezone.utc)
+                        sync_user_problem_solves(db, user_id, "codeforces")
+                        db.commit()
+                        cf_ok = True
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning("Quick CF sync failed handle=%s err=%s", handle, exc)
+        if cf_ok:
+            synced_platforms.append("codeforces")
+        else:
+            warnings.append("Codeforces 拉取失败，请稍后重试")
+
+    # 3. NowCoder — incremental from today_cutoff or last cursor
+    if "nowcoder" in target_platforms and by_platform.get("nowcoder"):
+        nc_ok = False
+        with _adapter("nowcoder") as nc_adapter:
+            for rid, handle, prev_stats in by_platform["nowcoder"]:
+                try:
+                    cursor = (
+                        today_cutoff
+                        if mode == "today"
+                        else (prev_stats or {}).get("latest_submission") or today_cutoff
+                    )
+                    result = nc_adapter.fetch_one(handle, include_history=True, stop_before_epoch=cursor)
+                    if result.status == "ok":
+                        enrich_nowcoder(db, result)
+                        _update_existing_external_rating(db, rid, user_id, result)
+                        db.commit()
+                        nc_ok = True
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning("Quick NowCoder sync failed handle=%s err=%s", handle, exc)
+        if nc_ok:
+            synced_platforms.append("nowcoder")
+        else:
+            warnings.append("牛客拉取失败，请稍后重试")
+
+    # 4. AtCoder — direct official REVEL_SESSION AC fetch for target contests
+    if "atcoder" in target_platforms and by_platform.get("atcoder"):
+        if target_atc_cids:
+            atc_handles = [handle for _, handle, _ in by_platform["atcoder"]]
+            try:
+                sync_atcoder_direct_contests(db, user_id, atc_handles, target_atc_cids, strict=False)
+                db.commit()
+                synced_platforms.append("atcoder")
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Quick AtCoder sync failed user=%s err=%s", user_id, exc)
+                warnings.append("AtCoder 直连失败，请稍后重试")
+        else:
+            synced_platforms.append("atcoder")
+
+    recalculate_season_practice_ratings(db)
+    season = current_season(db)
+    summary = practice_summary(db, season, user_id) if season else {}
+    after_solves = set(
+        db.execute(
+            select(UserProblemSolve.platform, UserProblemSolve.problem_key)
+            .where(UserProblemSolve.user_id == user_id)
+        ).all()
+    )
+    db.commit()
+    return dict(
+        mode=mode,
+        sheet_slug=sheet_slug,
+        synced_platforms=synced_platforms,
+        new_solves_count=len(after_solves - before_solves),
+        practice_rating_after=summary.get("total_points", 0.0),
+        today_points=summary.get("today_points", 0.0),
+        warnings=warnings,
+    )

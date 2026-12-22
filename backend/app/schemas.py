@@ -1167,6 +1167,20 @@ class AtCoderVerifyResponse(BaseModel):
     practice_rating_after: float
 
 
+class QuickSyncRequest(BaseModel):
+    sheet_slug: str | None = Field(default=None, max_length=128)
+
+
+class QuickSyncResponse(BaseModel):
+    mode: Literal["today", "sheets"]
+    sheet_slug: str | None = None
+    synced_platforms: list[str] = Field(default_factory=list)
+    new_solves_count: int = 0
+    practice_rating_after: float = 0.0
+    today_points: float = 0.0
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PracticeSyncTriggerRequest(BaseModel):
     platforms: list[Literal["codeforces", "atcoder", "nowcoder", "hydro"]] | None = None
 

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { CircleCheck, Circle, ArrowLeft, ChevronDown, BookOpen, Users } from 'lucide-react'
-import { PracticeSyncStatusBanner, usePracticeSyncJob } from '../components/PracticeSyncStatusBanner'
+import { CircleCheck, Circle, ArrowLeft, ChevronDown, BookOpen, Users, RefreshCw } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import type { Detail, Item, ExternalPlatform } from '../types'
@@ -30,7 +29,7 @@ export function SheetDetailPage() {
     [toast, notify] = useState(''),
     [version, reload] = useState(0)
   const member = user?.role === 'member'
-  const sync = usePracticeSyncJob({ enabled: member, onCompleted: () => reload((v) => v + 1) })
+  const [syncing, setSyncing] = useState(false)
   const [ranking, setRanking] = useState(false)
   const [selected, open] = useState<Item>()
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
@@ -118,11 +117,25 @@ export function SheetDetailPage() {
           {member && (
             <button
               type="button"
-              className="rounded-full bg-[#F5F5F7] px-3 py-1.5 text-[#0071E3] transition-colors hover:bg-blue-50 disabled:opacity-50"
-              disabled={sync.active || sync.triggering}
-              onClick={() => void sync.triggerSync()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] px-3 py-1.5 text-[#0071E3] transition-colors hover:bg-blue-50 disabled:opacity-50"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true)
+                try {
+                  const res = await api.syncSheetSolves(sheet.slug)
+                  notify(
+                    `本题单已同步：新增 ${res.new_solves_count} 题，本赛季训练分 +${formatDeciNumber(res.practice_rating_after)}`
+                  )
+                  reload((v) => v + 1)
+                } catch (e) {
+                  notify(e instanceof Error ? e.message : '同步失败')
+                } finally {
+                  setSyncing(false)
+                }
+              }}
             >
-              {sync.active || sync.triggering ? '同步中…' : '同步我的过题'}
+              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
+              {syncing ? '同步中…' : '同步本题单过题'}
             </button>
           )}
         </div>
@@ -130,14 +143,6 @@ export function SheetDetailPage() {
           <div className="text-sm leading-7 whitespace-pre-wrap break-words">{sheet.description_md}</div>
         )}
         {user && <Progress sheet={sheet} />}
-        {member && (
-          <PracticeSyncStatusBanner
-            job={sync.job}
-            triggerError={sync.triggerError}
-            onRetry={() => void sync.triggerSync()}
-            retrying={sync.triggering}
-          />
-        )}
       </header>
       <div
         role="group"

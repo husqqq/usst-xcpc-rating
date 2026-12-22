@@ -947,3 +947,13 @@ export interface AtCoderVerifyResponse {
   matched_count: number
   practice_rating_after: number
 }
+
+export interface QuickSyncResponse {
+  mode: 'today' | 'sheets'
+  sheet_slug: string | null
+  synced_platforms: ExternalPlatform[]
+  new_solves_count: number
+  practice_rating_after: number
+  today_points: number
+  warnings: string[]
+}

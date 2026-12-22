@@ -73,6 +73,9 @@ export function PracticeRatingCard({
   onPracticeSynced,
 }: PracticeRatingCardProps) {
   const [verifyOpen, setVerifyOpen] = useState(false)
+  const [quickBusy, setQuickBusy] = useState<'today' | 'sheets' | null>(null)
+  const [quickMsg, setQuickMsg] = useState<string | null>(null)
+  const [quickErr, setQuickErr] = useState<string | null>(null)
   const [source, filter] = useState('all')
   const contributions = summary.contributions.filter((c) => source === 'all' || (c.source ?? 'contest') === source)
   const [innerTab, setInnerTab] = useState<'contests' | 'ledger'>('contests')
@@ -113,6 +116,25 @@ export function PracticeRatingCard({
 
   const startDateDisplay = config.seasonStartAt ? config.seasonStartAt.replace('T', ' ') : '未设置'
 
+  const runQuickSync = async (mode: 'today' | 'sheets') => {
+    setQuickBusy(mode)
+    setQuickErr(null)
+    setQuickMsg(null)
+    try {
+      const res = mode === 'today' ? await api.syncTodaySolves() : await api.syncSheetSolves()
+      const label = mode === 'today' ? '今日过题' : '题单过题'
+      const warnSuffix = res.warnings.length ? `（提示：${res.warnings.join('；')}）` : ''
+      setQuickMsg(
+        `${label}同步完成：新增 ${res.new_solves_count} 题，今日已获 +${formatDeciNumber(res.today_points)}，本赛季累计 +${formatDeciNumber(res.practice_rating_after)}${warnSuffix}`
+      )
+      onPracticeSynced?.()
+    } catch (e) {
+      setQuickErr(e instanceof Error ? e.message : '同步失败')
+    } finally {
+      setQuickBusy(null)
+    }
+  }
+
   return (
     <section className="apple-card space-y-6 p-6 sm:p-7">
       {/* Header */}
@@ -135,24 +157,46 @@ export function PracticeRatingCard({
 
         <div className="flex flex-wrap items-center gap-2">
           {!archived && isOwnProfile && hasExternalHandles && (
-            <button
-              type="button"
-              title="同步 Codeforces、AtCoder、牛客和 USSTOJ 的单题过题记录、本赛季线上赛与题单进度"
-              onClick={() => void practiceSync.triggerSync()}
-              disabled={practiceSync.triggering || practiceSync.active}
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${practiceSync.active || practiceSync.triggering ? 'animate-spin' : ''}`}
-              />
-              {practiceSync.active ? '同步本赛季中...' : '同步本赛季过题与训练分'}
-            </button>
+            <>
+              <button
+                type="button"
+                title="快速拉取今日各平台最新 AC（约 1~3 秒），不回溯历史比赛"
+                onClick={() => void runQuickSync('today')}
+                disabled={quickBusy !== null}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-4 text-sm font-medium text-emerald-700 transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${quickBusy === 'today' ? 'animate-spin' : ''}`} />
+                {quickBusy === 'today' ? '同步今日中...' : '同步今日过题'}
+              </button>
+              <button
+                type="button"
+                title="快速同步所有已发布题单涉及平台的最新过题记录"
+                onClick={() => void runQuickSync('sheets')}
+                disabled={quickBusy !== null}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-4 text-sm font-medium text-[#0071E3] transition-colors hover:bg-blue-100/80 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${quickBusy === 'sheets' ? 'animate-spin' : ''}`} />
+                {quickBusy === 'sheets' ? '同步题单中...' : '同步题单过题'}
+              </button>
+              <button
+                type="button"
+                title="全量同步四平台历史过题记录与本赛季全部线上赛（耗时较长）"
+                onClick={() => void practiceSync.triggerSync()}
+                disabled={practiceSync.triggering || practiceSync.active}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#F5F5F7] px-4 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-[#6E6E73] ${practiceSync.active || practiceSync.triggering ? 'animate-spin' : ''}`}
+                />
+                {practiceSync.active ? '全量同步中...' : '全量同步本赛季'}
+              </button>
+            </>
           )}
           {!archived && isOwnProfile && hasAtCoderHandle && (
             <button
               type="button"
               aria-expanded={verifyOpen}
-              className="h-10 rounded-full bg-blue-50 px-4 text-sm font-medium text-[#0071E3] hover:bg-blue-100/80"
+              className="h-10 rounded-full bg-[#F5F5F7] px-4 text-sm font-medium text-[#0071E3] hover:bg-blue-50"
               onClick={() => setVerifyOpen((v) => !v)}
             >
               登记 AtCoder 补题
@@ -167,6 +211,17 @@ export function PracticeRatingCard({
           </Link>
         </div>
       </div>
+
+      {!archived && isOwnProfile && quickMsg && (
+        <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {quickMsg}
+        </div>
+      )}
+      {!archived && isOwnProfile && quickErr && (
+        <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          {quickErr}
+        </div>
+      )}
 
       {!archived && isOwnProfile && (
         <PracticeSyncStatusBanner

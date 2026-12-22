@@ -1,4 +1,5 @@
 import type {
+  QuickSyncResponse,
   Sheet,
   SheetTagInfo,
   Detail,
@@ -261,6 +262,15 @@ export const api = {
     request<AtCoderVerifyResponse>('/api/profile/atcoder-verify', {
       method: 'POST',
       body: JSON.stringify({ text }),
+    }),
+  syncTodaySolves: () =>
+    request<QuickSyncResponse>('/api/profile/sync-today', {
+      method: 'POST',
+    }),
+  syncSheetSolves: (sheetSlug?: string) =>
+    request<QuickSyncResponse>('/api/profile/sync-sheets', {
+      method: 'POST',
+      body: JSON.stringify(sheetSlug ? { sheet_slug: sheetSlug } : {}),
     }),
   getPracticeSyncStatus: () => request<PracticeSyncJobOut>('/api/profile/practice-sync'),
   triggerPracticeSync: (platforms?: string[]) =>

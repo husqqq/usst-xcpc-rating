@@ -19,13 +19,14 @@ from app.config import get_settings
 from app.models import ExternalRating, Problem, User, UserProblemSolve
 from app.platforms.online_contests_service import SOURCE_ERRORS
 from app.practice_rating_service import practice_summary
-from app.schemas import AtCoderVerifyRequest, AtCoderVerifyResponse
+from app.schemas import AtCoderVerifyRequest, AtCoderVerifyResponse, QuickSyncRequest, QuickSyncResponse
 from app.platforms.user_practice_backfill import handle_snapshot, handles_committed, practice_backfill_manager
 from app.practice_rating_service import current_season, recalculate_season_practice_ratings
 from app.schemas import PracticeSyncJobOut, PracticeSyncTriggerRequest
 from app.platforms.sync_service import (
     AtCoderSessionUnavailable,
     sync_atcoder_direct_contests,
+    sync_user_quick_solves,
     HandleConflict,
     check_manual_sync_cooldown,
     handle_taken,
@@ -261,3 +262,47 @@ def verify_atcoder(payload: AtCoderVerifyRequest, current_user: User = Depends(g
     db.commit()
     return dict(checked_contests=cids, verified_problems=problems, matched_count=len(problems),
                 practice_rating_after=summary.get("total_points", 0))
+
+
+_quick_lock = Lock()
+_quick_times: dict[tuple[int, str], float] = {}
+
+
+def _run_quick_sync(
+    current_user: User, db: Session, mode: str, sheet_slug: str | None = None
+) -> dict:
+    if current_user.role != "member":
+        raise HTTPException(status_code=403, detail="仅队员可同步过题")
+    season = current_season(db)
+    if not season or season.is_frozen:
+        raise HTTPException(status_code=400, detail="当前无可同步的赛季或赛季已冻结")
+    handles = handle_snapshot(db, current_user.id)
+    if not any(handles.values()):
+        raise HTTPException(status_code=400, detail="请先绑定至少一个外部竞赛账号")
+    cooldown = min(10, get_settings().manual_sync_cooldown_seconds)
+    if cooldown > 0:
+        key = (current_user.id, mode)
+        with _quick_lock:
+            now = monotonic()
+            if now < _quick_times.get(key, 0):
+                raise HTTPException(status_code=429, detail="同步过于频繁，请稍后再试")
+            _quick_times[key] = now + cooldown
+    logger.info("Quick solve sync requested mode={} sheet_slug={}", mode, sheet_slug)
+    return sync_user_quick_solves(db, current_user.id, mode=mode, sheet_slug=sheet_slug)
+
+
+@router.post("/sync-today", response_model=QuickSyncResponse)
+def sync_my_today_solves(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _run_quick_sync(current_user, db, "today")
+
+
+@router.post("/sync-sheets", response_model=QuickSyncResponse)
+def sync_my_sheet_solves(
+    payload: QuickSyncRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return _run_quick_sync(current_user, db, "sheets", sheet_slug=payload.sheet_slug if payload else None)
