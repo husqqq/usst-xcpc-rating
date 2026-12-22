@@ -1087,3 +1087,101 @@ def test_atcoder_session_expiry_marks_expired_and_falls_back_to_kenkoooo(client,
         assert stored["last_error"]
     status = client.get("/api/admin/online-contests/atcoder-session", headers=admin).json()
     assert status["status"] == "expired" and status["account_handle"] == "bot_helper"
+
+
+def test_schedule_sync_prunes_removed_ghost_contests(client, monkeypatch):
+    admin = _login(client)
+    now = utcnow()
+    now_epoch = int(now.timestamp())
+    stage = 1
+
+    with SessionLocal() as db:
+        synced_cf = _contest("codeforces", "2290", now - timedelta(days=2))
+        synced_cf.standings_synced_at = now - timedelta(hours=3)
+        ended_ghost = _contest("codeforces", "2291", now - timedelta(days=1))
+        hidden_live = _contest("codeforces", "2299", now - timedelta(minutes=10))
+        hidden_live.is_hidden = True
+        db.add_all([synced_cf, ended_ghost, hidden_live])
+        db.commit()
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("contest.list"):
+            if stage == 3:
+                return httpx.Response(503)
+            rows = [
+                dict(id=2299, name="Kotlin Heroes", startTimeSeconds=now_epoch - 600, durationSeconds=7200),
+                dict(id=2297, name="Round 1141", startTimeSeconds=now_epoch - 12000, durationSeconds=7200),
+            ]
+            if stage == 1:
+                rows.append(dict(id=2298, name="Round 1142 (Div. 3)", startTimeSeconds=now_epoch - 600, durationSeconds=8100))
+            else:
+                rows.append(dict(id=2304, name="Round 1142 (Div. 3)", startTimeSeconds=now_epoch - 600, durationSeconds=10800))
+            return httpx.Response(200, json={"result": rows})
+        if path.endswith("contests.json"):
+            return httpx.Response(200, json=[
+                dict(id="abc300", title="ABC 300", start_epoch_second=now_epoch - 20000, duration_second=6000),
+            ])
+        if path.endswith("/contests/"):
+            stamp = (now + timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S%z")
+            cid = "abc401" if stage == 1 else "abc402"
+            return httpx.Response(200, text=f"""
+                <div id="contest-table-upcoming"><table>
+                <tr><td><time>{stamp}</time></td><td><a href="/contests/{cid}">{cid.upper()}</a></td><td>01:40</td></tr>
+                </table></div>""")
+        return httpx.Response(200, text="")
+
+    _mock(monkeypatch, handler)
+    assert client.post("/api/admin/online-contests/sync", headers=admin).status_code == 200
+    with SessionLocal() as db:
+        cf_ids = {c.external_id for c in db.query(ExternalContest).filter_by(platform="codeforces")}
+        ac_ids = {c.external_id for c in db.query(ExternalContest).filter_by(platform="atcoder")}
+    # Unsynced ghost 2291 absent from contest.list is pruned; synced 2290 and hidden 2299 stay.
+    assert cf_ids == {"2290", "2297", "2298", "2299"}
+    assert ac_ids == {"abc300", "abc401"}
+
+    stage = 2
+    assert client.post("/api/admin/online-contests/sync", headers=admin).status_code == 200
+    with SessionLocal() as db:
+        cf_rows = {c.external_id: c for c in db.query(ExternalContest).filter_by(platform="codeforces")}
+        ac_ids = {c.external_id for c in db.query(ExternalContest).filter_by(platform="atcoder")}
+    assert set(cf_rows) == {"2290", "2297", "2299", "2304"}
+    assert cf_rows["2299"].is_hidden is True
+    assert ac_ids == {"abc300", "abc402"}
+
+    # Upstream failure must not prune existing contests.
+    stage = 3
+    assert client.post("/api/admin/online-contests/sync", headers=admin).status_code == 200
+    with SessionLocal() as db:
+        cf_ids = {c.external_id for c in db.query(ExternalContest).filter_by(platform="codeforces")}
+    assert cf_ids == {"2290", "2297", "2299", "2304"}
+
+
+def test_cf_standings_not_found_logs_root_cause(client, members, monkeypatch):
+    from loguru import logger
+
+    admin, _ = members
+    with SessionLocal() as db:
+        db.add(_contest("codeforces", "2298", utcnow() - timedelta(minutes=30)))
+        db.commit()
+
+    def handler(request):
+        return httpx.Response(400, json={"status": "FAILED", "comment": "contestId: Contest with id 2298 not found"})
+
+    _mock(monkeypatch, handler)
+    captured = []
+    sink_id = logger.add(captured.append, level="WARNING")
+    try:
+        resp = client.post("/api/online-contests/codeforces/2298/refresh", headers=admin)
+    finally:
+        logger.remove(sink_id)
+
+    assert resp.status_code == 502
+    assert any(
+        "Online standings fetch failed" in msg
+        and "external_id=2298" in msg
+        and "ValueError" in msg
+        and "contest with id 2298 not found" in msg
+        and "https://" not in msg
+        for msg in captured
+    )

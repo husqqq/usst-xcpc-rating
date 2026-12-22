@@ -53,8 +53,8 @@ def _client(client):
     if client is not None:
         return nullcontext(client)
     proxy = get_settings().outbound_proxy or None
-    return httpx.Client(timeout=20, follow_redirects=True, proxy=proxy, trust_env=bool(proxy),
-                        event_hooks={"request": [_pace_request]})
+    return httpx.Client(timeout=httpx.Timeout(20.0, read=45.0), follow_redirects=True, proxy=proxy,
+                        trust_env=bool(proxy), event_hooks={"request": [_pace_request]})
 
 
 def phase_at(start: datetime, duration: int, now: datetime) -> str:
@@ -139,17 +139,37 @@ def _nowcoder(client, cutoff):
             break
 
 
+def _prune_stale_contests(db: Session, platform: str, active_ids: set[str], *, active_only: bool) -> int:
+    has_results = select(ExternalContestResult.id).where(
+        ExternalContestResult.contest_id == ExternalContest.id
+    ).exists()
+    stmt = select(ExternalContest.id, ExternalContest.external_id).where(
+        ExternalContest.platform == platform,
+        ExternalContest.standings_synced_at.is_(None),
+        ~has_results,
+    )
+    if active_only:
+        stmt = stmt.where(ExternalContest.phase != "FINISHED")
+    stale_ids = [row_id for row_id, ext_id in db.execute(stmt) if ext_id not in active_ids]
+    if not stale_ids:
+        return 0
+    db.execute(delete(ExternalContest).where(ExternalContest.id.in_(stale_ids)))
+    return len(stale_ids)
+
+
 def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None) -> dict[str, int]:
     now = utcnow()
     season = current_season(db)
     cutoff = season.start_at if season and not season.is_frozen else now
     schedules = {key: {} for key in URLS}
+    succeeded_sources: set[str] = set()
     sources = [("codeforces", _codeforces), ("atcoder", _atcoder_upcoming),
                ("atcoder", _atcoder_archive), ("nowcoder", _nowcoder)]
     with _client(client) as http:
         for platform, source in sources:
             try:
                 rows = source(http, cutoff) if source is _nowcoder else source(http)
+                fetched = 0
                 for cid, title, epoch, duration in rows:
                     start = datetime.fromtimestamp(int(epoch), tz=timezone.utc)
                     duration = int(duration)
@@ -162,12 +182,28 @@ def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None)
                         platform=platform, external_id=cid, title=title[:256], phase=phase,
                         start_time=start, duration_seconds=duration, url=f"{URLS[platform]}/{cid}",
                     )
+                    fetched += 1
+                if fetched:
+                    succeeded_sources.add(source.__name__)
             except SOURCE_ERRORS as exc:
                 logger.warning("Schedule source {} unavailable: {}", source.__name__, type(exc).__name__)
 
     phase = phase_expression(now)
     db.execute(update(ExternalContest).where(ExternalContest.phase != phase).values(phase=phase)
                .execution_options(synchronize_session="fetch"))
+    pruned: dict[str, int] = {}
+    if "_codeforces" in succeeded_sources and schedules["codeforces"]:
+        removed = _prune_stale_contests(db, "codeforces", set(schedules["codeforces"]), active_only=False)
+        if removed:
+            pruned["codeforces"] = removed
+    if "_atcoder_upcoming" in succeeded_sources and schedules["atcoder"]:
+        removed = _prune_stale_contests(db, "atcoder", set(schedules["atcoder"]), active_only=True)
+        if removed:
+            pruned["atcoder"] = removed
+    if "_nowcoder" in succeeded_sources and any(r["phase"] != "FINISHED" for r in schedules["nowcoder"].values()):
+        removed = _prune_stale_contests(db, "nowcoder", set(schedules["nowcoder"]), active_only=True)
+        if removed:
+            pruned["nowcoder"] = removed
     counts = {}
     for platform, schedule in schedules.items():
         rows = list(schedule.values())
@@ -184,6 +220,8 @@ def sync_online_contest_list(db: Session, *, client: httpx.Client | None = None)
             ))
     db.commit()
     db.expire_all()
+    if pruned:
+        logger.info("Pruned stale online contests counts={pruned}", pruned=pruned)
     logger.info("Online schedule synced counts={counts}", counts=counts)
     return counts
 
@@ -223,6 +261,12 @@ def sync_online_contest_standings(
                         retain_official_fields(row, old, keep_rank=contest.platform != "codeforces")
             results = rank_results(rows, platform=contest.platform)
     except SOURCE_ERRORS as exc:
+        detail = f"status={exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else str(exc)[:200]
+        logger.warning(
+            "Online standings fetch failed platform={platform} external_id={external_id} error={error} detail={detail}",
+            platform=contest.platform, external_id=contest.external_id,
+            error=type(exc).__name__, detail=detail,
+        )
         raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc
 
     affected = set(db.scalars(select(ExternalContestResult.user_id).where(

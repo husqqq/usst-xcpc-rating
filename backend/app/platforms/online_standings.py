@@ -231,9 +231,9 @@ def _cf_api(client, method, **params):
                     "unavailable" in comment or "not available" in comment or "not rated" in comment
                 ):
                     return []
-                response.raise_for_status()
                 if data.get("status", "OK") != "OK":
                     raise ValueError(f"Codeforces {method} failed: {comment}")
+                response.raise_for_status()
                 return data["result"]
         retry = response.headers.get("Retry-After", "")
         delay = int(retry) if retry.isdigit() else 2 ** (attempt + 1)
