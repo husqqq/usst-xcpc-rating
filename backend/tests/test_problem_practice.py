@@ -266,8 +266,8 @@ def test_inactive_bound_member_practice_private_visibility(client, admin, monkey
     assert admin_item["solvers"] == []
     assert [s["student_id"] for s in admin_item["inactive_solvers"]] == [sid_inactive]
 
-    # Sheet tag management: list, create, rename across sheets, delete across sheets.
-    assert [t["name"] for t in client.get("/api/admin/sheet-tags", headers=admin).json()] == ["基础", "DP"]
+    # Sheet tag management: list (lexicographical), create, rename across sheets, delete across sheets.
+    assert [t["name"] for t in client.get("/api/admin/sheet-tags", headers=admin).json()] == ["DP", "基础"]
     assert any(t["name"] == "图论" for t in client.post("/api/admin/sheet-tags", headers=admin, json={"name": "图论"}).json())
     renamed = client.patch("/api/admin/sheet-tags/DP", headers=admin, json={"new_name": "动态规划"}).json()
     assert renamed["updated_sheets"] == 1
@@ -486,3 +486,51 @@ def test_quick_sync_today_and_sheets(client, admin, monkeypatch):
     assert r_sheet.json()["mode"] == "sheets"
     assert r_sheet.json()["sheet_slug"] == "cf-quick"
     assert calls[-1] == ("cf_alice", 500, False)
+
+
+def test_sheet_ordering_by_tag_points_and_count(client, admin):
+    with SessionLocal() as db:
+        db.add_all([
+            Problem(platform="codeforces", problem_key="100A", title="Easy1", official_difficulty=1200),  # floor 0.1
+            Problem(platform="codeforces", problem_key="100B", title="Easy2", official_difficulty=1300),  # floor 0.1
+            Problem(platform="codeforces", problem_key="100C", title="Easy3", official_difficulty=1400),  # floor 0.1
+            Problem(platform="codeforces", problem_key="100D", title="Mid1", official_difficulty=1800),   # 0.3
+            Problem(platform="codeforces", problem_key="100E", title="Hard1", official_difficulty=2400),  # 0.5
+        ])
+        db.commit()
+
+    def make(slug, tags, keys):
+        s = client.post("/api/admin/sheets", headers=admin,
+                        json=dict(title=slug, slug=slug, tags=tags, is_published=True)).json()
+        if keys:
+            assert client.put(
+                f"/api/admin/sheets/{s['id']}/items",
+                headers=admin,
+                json=dict(items=[dict(platform="codeforces", problem_key=k) for k in keys], recalculate=False),
+            ).is_success
+        return s
+
+    # Same tag "Beta":
+    # - beta-high: 0.5 pts, 1 prob
+    # - beta-3prob: 0.3 pts (3 x 0.1), 3 probs
+    # - beta-1prob: 0.3 pts (1 x 0.3), 1 prob
+    # Expected order within Beta: beta-1prob (0.3, 1) -> beta-3prob (0.3, 3) -> beta-high (0.5, 1)
+    make("untagged", [], ["100A"])
+    make("beta-high", ["Beta"], ["100E"])
+    make("beta-3prob", ["Beta"], ["100A", "100B", "100C"])
+    make("beta-1prob", ["Beta"], ["100D"])
+    make("alpha-two", ["Gamma", "Alpha"], ["100E"])  # normalized tags -> ["Alpha", "Gamma"]
+    make("alpha-one", ["Alpha"], ["100E"])
+
+    sheets = client.get("/api/sheets").json()
+    assert [s["slug"] for s in sheets] == [
+        "alpha-one",
+        "alpha-two",
+        "beta-1prob",
+        "beta-3prob",
+        "beta-high",
+        "untagged",
+    ]
+    assert sheets[1]["tags"] == ["Alpha", "Gamma"]
+    tags = [t["name"] for t in client.get("/api/admin/sheet-tags", headers=admin).json()]
+    assert tags == ["Alpha", "Beta", "Gamma"]

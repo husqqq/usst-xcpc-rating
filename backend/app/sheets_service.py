@@ -101,17 +101,33 @@ def override(problem, value, actor):
     problem.manual_difficulty_at = utcnow()
 
 
+def _tag_sort_key(tag: str) -> tuple[str, str]:
+    return (tag.casefold(), tag)
+
+
 def sheet_summary(sheet, total, solved, total_points=0.0, earned_points=0.0):
-    return dict(id=sheet.id, slug=sheet.slug, title=sheet.title, summary=sheet.summary, tags=sheet.tags_json,
-                sort_order=sheet.sort_order, is_published=sheet.is_published, total_count=total,
+    return dict(id=sheet.id, slug=sheet.slug, title=sheet.title, summary=sheet.summary,
+                tags=normalize_tags(sheet.tags_json or []),
+                is_published=sheet.is_published, total_count=total,
                 solved_count=solved, total_points=total_points, earned_points=earned_points,
                 created_at=sheet.created_at, updated_at=sheet.updated_at)
+
+
+def _sheet_sort_key(sheet: ProblemSheet, acc: list[int]) -> tuple:
+    tags = normalize_tags(sheet.tags_json or [])
+    return (
+        len(tags) == 0,
+        tuple(_tag_sort_key(t) for t in tags),
+        acc[2],
+        acc[0],
+        sheet.id,
+    )
 
 
 def list_sheet_summaries(db, user, include_unpublished=False):
     config = get_practice_config(db)
     s, i, u = ProblemSheet, ProblemSheetItem, UserProblemSolve
-    stmt = select(s).order_by(s.sort_order, s.id)
+    stmt = select(s)
     if not (include_unpublished and user and user.role == "admin"):
         stmt = stmt.where(s.is_published)
     sheets = list(db.scalars(stmt))
@@ -134,6 +150,7 @@ def list_sheet_summaries(db, user, include_unpublished=False):
         if solved_uid is not None:
             acc[1] += 1
             acc[3] += deci
+    sheets.sort(key=lambda sheet: _sheet_sort_key(sheet, stats[sheet.id]))
     return [
         sheet_summary(sheet, acc[0], acc[1], acc[2] / 10, acc[3] / 10)
         for sheet in sheets
@@ -154,6 +171,7 @@ def normalize_tags(tags: list[str]) -> list[str]:
             continue
         seen.add(name)
         out.append(name[:64])
+    out.sort(key=_tag_sort_key)
     return out
 
 
@@ -180,7 +198,7 @@ def list_sheet_tags(db) -> list[dict]:
             if tag not in seen:
                 seen.add(tag)
                 order.append(tag)
-    return [{"name": name, "count": counts.get(name, 0)} for name in order]
+    return [{"name": name, "count": counts.get(name, 0)} for name in sorted(order, key=_tag_sort_key)]
 
 
 def ensure_sheet_tags(db, tags: list[str]) -> list[str]:

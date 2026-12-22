@@ -62,7 +62,14 @@ export function SheetsPage() {
       </div>
       <div className={bar}>
         <SheetSearch placeholder="搜索题单或标签" value={q} change={search} />
-        {['', ...new Set(data.flatMap((s) => s.tags))].map((t) => (
+        {[
+          '',
+          ...[...new Set(data.flatMap((s) => s.tags))].sort((a, b) => {
+            const al = a.toLowerCase(),
+              bl = b.toLowerCase()
+            return al < bl ? -1 : al > bl ? 1 : a < b ? -1 : a > b ? 1 : 0
+          }),
+        ].map((t) => (
           <button
             key={t}
             aria-pressed={t === tag}

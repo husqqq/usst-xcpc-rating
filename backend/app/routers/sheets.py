@@ -42,7 +42,6 @@ class SheetPatch(BaseModel):
     summary: str | None = Field(None, max_length=512)
     description_md: str | None = None
     tags: list[str] | None = None
-    sort_order: int | None = None
     is_published: bool | None = None
 
 

@@ -844,7 +844,6 @@ export type SheetEdit = {
   summary?: string
   tags?: string[]
   description_md?: string
-  sort_order?: number
   is_published?: boolean
 }
 export type Sheet = Required<Omit<SheetEdit, 'description_md'>> & {

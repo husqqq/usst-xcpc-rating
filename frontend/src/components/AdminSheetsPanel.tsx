@@ -522,7 +522,6 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
                 summary: val('summary'),
                 tags: mergedTags,
                 description_md: val('description_md'),
-                sort_order: Number(val('sort_order')),
                 is_published: d.has('published'),
               })
             )
@@ -530,27 +529,32 @@ export function AdminSheetsPanel({ onOpenDocs }: { onOpenDocs: (s: AdminDocSecti
         >
           {(
             [
-              ['title', '标题'],
-              ['slug', '路径标识（字母、数字、下划线或短横线）'],
-              ['summary', '简介'],
-              ['sort_order', '排序值'],
+              ['title', '标题', false],
+              ['slug', '路径标识（字母、数字、下划线或短横线）', false],
+              ['summary', '简介', true],
             ] as const
-          ).map(([k, label]) => (
-            <label key={k}>
+          ).map(([k, label, fullWidth]) => (
+            <label key={k} className={fullWidth ? 'sm:col-span-2' : undefined}>
               {label}
               <input
                 className={field + ' mt-1 block w-full'}
                 name={k}
                 required={k === 'slug' || k === 'title'}
-                type={k === 'sort_order' ? 'number' : 'text'}
-                defaultValue={sheet?.[k] ?? (k === 'sort_order' ? 0 : '')}
+                type="text"
+                defaultValue={sheet?.[k] ?? ''}
               />
             </label>
           ))}
           <div className="space-y-2 sm:col-span-2">
             <div className="font-medium text-[#1D1D1F]">题单标签（点击选择或新增）</div>
             <div className="flex flex-wrap items-center gap-2">
-              {[...new Set([...managedTags.map((t) => t.name), ...selectedTags])].map((tagName) => {
+              {[...new Set([...managedTags.map((t) => t.name), ...selectedTags])]
+                .sort((a, b) => {
+                  const al = a.toLowerCase(),
+                    bl = b.toLowerCase()
+                  return al < bl ? -1 : al > bl ? 1 : a < b ? -1 : a > b ? 1 : 0
+                })
+                .map((tagName) => {
                 const active = selectedTags.includes(tagName)
                 return (
                   <button
