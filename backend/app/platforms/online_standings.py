@@ -458,6 +458,7 @@ def _codeforces(client, contest, accounts):
             official_subs = [
                 sub for sub in submissions
                 if (sub.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
+                and sub.get("verdict") != "SKIPPED"
                 and sub["problem"]["index"] in by_index
             ]
             if official_subs or rating or cached:

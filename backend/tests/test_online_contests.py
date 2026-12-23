@@ -1185,3 +1185,85 @@ def test_cf_standings_not_found_logs_root_cause(client, members, monkeypatch):
         and "https://" not in msg
         for msg in captured
     )
+
+
+def test_cf_refresh_allows_skipped_disqualification_and_fst_to_zero(members):
+    start = utcnow() - timedelta(hours=4)
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("contest.standings"):
+            return httpx.Response(200, json={"result": {
+                "contest": {"type": "ICPC"},
+                "problems": [dict(index="A", name="A"), dict(index="B", name="B")],
+                "rows": [
+                    dict(party={"members": [{"handle": "finisher"}]}, rank=100, penalty=20, points=1500.0,
+                         problemResults=[
+                             dict(points=500.0, rejectedAttemptCount=0, bestSubmissionTimeSeconds=300),
+                             dict(points=1000.0, rejectedAttemptCount=1, bestSubmissionTimeSeconds=900),
+                         ]),
+                    dict(party={"members": [{"handle": "fsted"}]}, rank=9999, penalty=0, points=0.0,
+                         problemResults=[
+                             dict(points=0.0, rejectedAttemptCount=1, bestSubmissionTimeSeconds=None),
+                             dict(points=0.0, rejectedAttemptCount=0, bestSubmissionTimeSeconds=None),
+                         ]),
+                ],
+            }})
+        if path.endswith("contest.ratingChanges"):
+            return httpx.Response(200, json={"result": [
+                dict(handle="finisher", rank=100, oldRating=1500, newRating=1560),
+                dict(handle="fsted", rank=9999, oldRating=1400, newRating=1320),
+            ]})
+        assert path.endswith("contest.status")
+        handle = request.url.params["handle"]
+        if handle == "skipped_user":
+            subs = [
+                dict(author={"participantType": "OUT_OF_COMPETITION"}, problem={"index": "A"},
+                     relativeTimeSeconds=300, creationTimeSeconds=int(start.timestamp()) + 300, verdict="SKIPPED"),
+                dict(author={"participantType": "OUT_OF_COMPETITION"}, problem={"index": "B"},
+                     relativeTimeSeconds=600, creationTimeSeconds=int(start.timestamp()) + 600, verdict="SKIPPED"),
+            ]
+        elif handle == "fsted":
+            subs = [
+                dict(author={"participantType": "CONTESTANT"}, problem={"index": "A"},
+                     relativeTimeSeconds=400, creationTimeSeconds=int(start.timestamp()) + 400, verdict="WRONG_ANSWER"),
+            ]
+        else:
+            subs = []
+        return httpx.Response(200, json={"result": subs})
+
+    with SessionLocal() as db, httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        u1, u2, u3 = [
+            db.query(User).filter_by(student_id=f"202601000{i}").one()
+            for i in (1, 2, 3)
+        ]
+        contest = _contest("codeforces", "2304", start)
+        contest.standings_synced_at = utcnow() - timedelta(hours=2)
+        db.add(contest)
+        db.flush()
+        db.add_all([
+            ExternalRating(user_id=u1.id, platform="codeforces", handle="skipped_user"),
+            ExternalRating(user_id=u2.id, platform="codeforces", handle="finisher"),
+            ExternalRating(user_id=u3.id, platform="codeforces", handle="fsted"),
+            ExternalContestResult(contest_id=contest.id, user_id=u1.id, handle="skipped_user",
+                                  participation_type="official", global_rank=200, solved_count=2),
+            ExternalContestResult(contest_id=contest.id, user_id=u2.id, handle="finisher",
+                                  participation_type="official", global_rank=300, solved_count=1),
+            ExternalContestResult(contest_id=contest.id, user_id=u3.id, handle="fsted",
+                                  participation_type="official", global_rank=400, solved_count=1),
+        ])
+        db.commit()
+
+        count = service.sync_online_contest_standings(db, contest, client=http)
+        db.commit()
+        assert count == 2
+        rows = {
+            r.handle: r
+            for r in db.query(ExternalContestResult).filter_by(contest_id=contest.id).all()
+        }
+        assert set(rows) == {"finisher", "fsted"}
+        assert rows["finisher"].solved_count == 2
+        assert rows["finisher"].new_rating == 1560
+        assert rows["fsted"].solved_count == 0
+        assert rows["fsted"].problems_json["A"]["status"] == "wa"
+        assert rows["fsted"].new_rating == 1320

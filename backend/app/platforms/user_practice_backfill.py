@@ -72,8 +72,12 @@ def _cf_result(contest, account, problems, subs, wrong_penalty):
     end = start + contest.duration_seconds
     history = standings._history(account, contest.external_id)
     by_index = {p["index"]: p for p in problems}
-    official = [s for s in subs if (s.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
-                and s["problem"]["index"] in by_index]
+    official = [
+        s for s in subs
+        if (s.get("author") or {}).get("participantType") in ("CONTESTANT", "OUT_OF_COMPETITION")
+        and s.get("verdict") != "SKIPPED"
+        and s["problem"]["index"] in by_index
+    ]
     if not official and not history:
         return standings._cf_post_contest(contest, account, problems, end, subs, wrong_penalty=wrong_penalty)
     (negative_count, penalty, _), cells = standings._cf_session(start, official, by_index, wrong_penalty)

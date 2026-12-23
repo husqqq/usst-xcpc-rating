@@ -255,7 +255,7 @@ def sync_online_contest_standings(
                     old, row = previous.get(key), incoming.get(key)
                     if old is None:
                         continue
-                    if missing_official_score(old, row):
+                    if contest.platform != "codeforces" and missing_official_score(old, row):
                         raise ValueError("Incomplete official contest results")
                     if row is not None:
                         retain_official_fields(row, old, keep_rank=contest.platform != "codeforces")
