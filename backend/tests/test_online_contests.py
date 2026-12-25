@@ -706,11 +706,11 @@ def test_cf_newcomer_and_out_of_competition_missing_from_standings(monkeypatch):
     assert nc.problems_json["C"]["status"] == "upsolved"
 
     cn = by_handle["cached_newcomer"]
-    assert (cn.participation_type, cn.global_rank, cn.team_rank, cn.solved_count) == ("official", 2100, 2, 1)
+    assert (cn.participation_type, cn.global_rank, cn.team_rank, cn.solved_count) == ("official", 2100, 3, 1)
     assert cn.problems_json["A"]["status"] == "ac" and cn.problems_json["C"]["status"] == "upsolved"
 
     ooc = by_handle["ooc_player"]
-    assert (ooc.participation_type, ooc.global_rank, ooc.team_rank, ooc.solved_count) == ("official", None, 3, 1)
+    assert (ooc.participation_type, ooc.global_rank, ooc.team_rank, ooc.solved_count) == ("official", None, 2, 1)
     assert ooc.problems_json["A"]["first_blood"] is True
 
 
@@ -1267,3 +1267,86 @@ def test_cf_refresh_allows_skipped_disqualification_and_fst_to_zero(members):
         assert rows["fsted"].solved_count == 0
         assert rows["fsted"].problems_json["A"]["status"] == "wa"
         assert rows["fsted"].new_rating == 1320
+
+
+def test_cf_div3_unrated_probationary_ranked_by_score_and_penalty():
+    start = utcnow() - timedelta(hours=12)
+    epoch = int(start.timestamp())
+    contest = _contest("codeforces", "2305", start)
+    contest.title = "Codeforces Round 1143 (Div. 3)"
+    accounts = [
+        ExternalRating(user_id=1, platform="codeforces", handle="vet_5"),
+        ExternalRating(user_id=2, platform="codeforces", handle="vet_3"),
+        ExternalRating(user_id=3, platform="codeforces", handle="new_fast_5"),
+        ExternalRating(user_id=4, platform="codeforces", handle="new_slow_5"),
+    ]
+
+    def _icpc_subs(minutes_list):
+        return [
+            dict(
+                id=i,
+                problem={"index": idx},
+                relativeTimeSeconds=m * 60,
+                creationTimeSeconds=epoch + m * 60,
+                verdict="OK",
+                author={"participantType": "CONTESTANT"},
+            )
+            for i, (idx, m) in enumerate(zip("ABCDE", minutes_list), 1)
+        ]
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("contest.standings"):
+            return httpx.Response(200, json={"result": {
+                "contest": {"type": "ICPC"},
+                "problems": [dict(index=idx, name=idx) for idx in "ABCDE"],
+                "rows": [
+                    dict(
+                        party={"members": [{"handle": "vet_5"}]},
+                        rank=1509, points=5.0, penalty=294,
+                        problemResults=[dict(points=1.0, bestSubmissionTimeSeconds=60 * t, rejectedAttemptCount=0)
+                                        for t in (10, 30, 60, 90, 104)],
+                    ),
+                    dict(
+                        party={"members": [{"handle": "vet_3"}]},
+                        rank=3854, points=3.0, penalty=87,
+                        problemResults=[dict(points=1.0, bestSubmissionTimeSeconds=60 * t, rejectedAttemptCount=0)
+                                        for t in (10, 27, 50)] + [{}, {}],
+                    ),
+                ],
+            }})
+        if path.endswith("contest.ratingChanges"):
+            return httpx.Response(200, json={"status": "OK", "result": []})
+        assert path.endswith("contest.status")
+        h = request.url.params["handle"]
+        if h == "new_fast_5":
+            # Total penalty = 280 min (faster than vet_5's 294 min)
+            return httpx.Response(200, json={"result": _icpc_subs([10, 20, 50, 90, 110])})
+        if h == "new_slow_5":
+            # Total penalty = 320 min (slower than vet_5, but 5 solved > vet_3's 3 solved)
+            return httpx.Response(200, json={"result": _icpc_subs([10, 30, 60, 100, 120])})
+        return httpx.Response(200, json={"result": []})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        _, rows = FETCH_STANDINGS["codeforces"](http, contest, accounts)
+    ranked = rank_results(rows, platform="codeforces")
+    assert [(r.handle, r.team_rank, r.global_rank, r.solved_count, r.points) for r in ranked] == [
+        ("new_fast_5", 1, None, 5, None),
+        ("vet_5", 2, 1509, 5, None),
+        ("new_slow_5", 3, None, 5, None),
+        ("vet_3", 4, 3854, 3, None),
+    ]
+
+
+def test_mixed_global_rank_atcoder_orders_by_points_first():
+    rows = [
+        ExternalContestResult(user_id=1, handle="ranked_low", global_rank=3000, solved_count=3, points=600, penalty_seconds=1000),
+        ExternalContestResult(user_id=2, handle="unranked_high", global_rank=None, solved_count=2, points=1000, penalty_seconds=2000),
+        ExternalContestResult(user_id=3, handle="ranked_top", global_rank=500, solved_count=4, points=1500, penalty_seconds=1200),
+    ]
+    ranked = rank_results(rows, platform="atcoder")
+    assert [(r.handle, r.team_rank) for r in ranked] == [
+        ("ranked_top", 1),
+        ("unranked_high", 2),
+        ("ranked_low", 3),
+    ]

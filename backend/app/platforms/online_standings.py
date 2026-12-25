@@ -97,10 +97,16 @@ def apply_team_first_blood(rows):
                 cell.first_blood = True
 
 
-def _rank_key(row):
-    if row.global_rank is not None:
+def _score_key(row, *, platform: str | None = None):
+    if platform == "atcoder":
+        return (-(row.points or 0), -(row.solved_count or 0), row.penalty_seconds or 0)
+    return (-(row.solved_count or 0), -(row.points or 0), row.penalty_seconds or 0)
+
+
+def _rank_key(row, *, platform: str | None = None, use_global_rank: bool = True):
+    if use_global_rank and row.global_rank is not None:
         return (0, row.global_rank)
-    return (1, -row.solved_count, -(row.points or 0), row.penalty_seconds)
+    return (1, *_score_key(row, platform=platform))
 
 
 def _upsolved_count(row) -> int:
@@ -163,13 +169,20 @@ def order_contest_results(rows: list, *, platform: str | None = None) -> list:
     return merged
 
 
-def _result_key(row):
+def _result_key(row, *, platform: str | None = None, use_global_rank: bool = True):
+    handle = row.handle or ""
     if row.participation_type == "upsolve":
-        return (2, -_upsolved_count(row), row.handle)
-    score = (-row.solved_count, -(row.points or 0), row.penalty_seconds)
+        return (2, -_upsolved_count(row), handle)
+    score = _score_key(row, platform=platform)
     if row.participation_type == "virtual":
-        return (1, score, row.handle)
-    return (0, _rank_key(row), score)
+        return (1, score, handle)
+    return (
+        0,
+        _rank_key(row, platform=platform, use_global_rank=use_global_rank),
+        (0, row.global_rank) if row.global_rank is not None else (1, 0),
+        score,
+        handle,
+    )
 
 
 def rank_results(rows: list[ExternalContestResult], *, platform: str | None = None) -> list[ExternalContestResult]:
@@ -179,7 +192,11 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
         row.participation_type = row.participation_type or "official"
         if row.participation_type != "official":
             row.team_rank = row.global_rank = None
-    for row in sorted(rows, key=_result_key):
+    # Only rank official rows by global_rank when every official contestant has one;
+    # otherwise (e.g., CF Div.3 before ratingChanges omits probationary contestants)
+    # compare everyone by score and penalty so unranked newcomers aren't pushed behind lower scores.
+    use_global_rank = all(r.global_rank is not None for r in rows if r.participation_type == "official")
+    for row in sorted(rows, key=lambda r: _result_key(r, platform=platform, use_global_rank=use_global_rank)):
         best.setdefault(row.user_id, row)
     for row in rows:
         chosen = best[row.user_id]
@@ -200,12 +217,14 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
                 merged.update(status="upsolved", time_seconds=None)
             chosen.problems_json[index] = merged
     deduped = list(best.values())
+    use_global_rank = all(r.global_rank is not None for r in deduped if r.participation_type == "official")
+    deduped.sort(key=lambda r: _result_key(r, platform=platform, use_global_rank=use_global_rank))
     previous = None
     rank = 0
     for position, row in enumerate(deduped, 1):
         if row.participation_type != "official":
             break
-        key = _rank_key(row)
+        key = _rank_key(row, platform=platform, use_global_rank=use_global_rank)
         if key != previous:
             rank = position
         row.team_rank = rank
@@ -409,6 +428,7 @@ def _codeforces(client, contest, accounts):
         _history(a, cid).get("rank") is not None for a in accounts
     )
     handles = {a.handle.lower(): a for a in accounts}
+    has_points = any(p["points"] is not None for p in problems)
     start = int(contest.start_time.timestamp())
     end = start + contest.duration_seconds
     results = []
@@ -427,7 +447,8 @@ def _codeforces(client, contest, accounts):
                 contest_id=contest.id, user_id=account.user_id, handle=account.handle,
                 participation_type="official",
                 global_rank=rating.get("rank", cached.get("rank")) if rated_ranks else row.get("rank"),
-                points=row.get("points"), penalty_seconds=(row.get("penalty") or 0) * 60,
+                points=row.get("points") if has_points else None,
+                penalty_seconds=(row.get("penalty") or 0) * 60,
                 solved_count=sum(c["status"] == "ac" for c in cells.values()), problems_json=cells,
                 **_rating_fields(rating.get("oldRating", cached.get("old_rating")),
                                  rating.get("newRating", cached.get("new_rating"))),
@@ -444,7 +465,6 @@ def _codeforces(client, contest, accounts):
         ordered_accounts = [a for a in accounts if a.handle.lower() in missing_official] + [
             a for a in accounts if a.handle.lower() not in missing_official
         ]
-        has_points = any(p["points"] is not None for p in problems)
         for account in ordered_accounts:
             submissions = _cf_api(client, "contest.status", contestId=cid, handle=account.handle)
             if not isinstance(submissions, list):
