@@ -580,7 +580,9 @@ def _atcoder_problems_from_tasks_html(client, cid, models=None):
     return problems
 
 
-def _atcoder_problems(client, cid, *, task_info=None):
+def _atcoder_problems(client, cid, *, task_info=None, fetch_kenkoooo: bool = True):
+    if not fetch_kenkoooo:
+        return _atcoder_problems_from_task_info(cid, task_info, {}) if task_info is not None else []
     models = _optional(client, f"{KENKOOOO}/resources/problem-models.json") or {}
     if task_info is not None:
         rows = _optional(client, f"{KENKOOOO}/resources/contest-problem.json")
@@ -758,7 +760,9 @@ def _atcoder_attempt(sub, problem, cells, elapsed):
                         sub.get("point", problem["points"]), sub["epoch_second"])
 
 
-def _atcoder_standing_official_result(contest, account, problems, standing_row, rating, cached, post_submissions):
+def _atcoder_standing_official_result(
+    contest, account, problems, standing_row, rating, cached, post_submissions, *, standings_fixed: bool = True,
+):
     """Build an official AtCoder result directly from standings/json and overlay post-contest upsolves."""
     start = int(contest.start_time.timestamp())
     end = start + contest.duration_seconds
@@ -819,7 +823,7 @@ def _atcoder_standing_official_result(contest, account, problems, standing_row, 
 
     old_rating = rating.get("OldRating", cached.get("old_rating"))
     new_rating = rating.get("NewRating", cached.get("new_rating"))
-    if old_rating is None and new_rating is None and standing_row.get("IsRated"):
+    if standings_fixed and old_rating is None and new_rating is None and standing_row.get("IsRated"):
         old_rating = standing_row.get("OldRating")
         new_rating = standing_row.get("Rating")
 
@@ -831,7 +835,9 @@ def _atcoder_standing_official_result(contest, account, problems, standing_row, 
     )
 
 
-def _atcoder_results(contest, accounts, problems, ratings, submissions_for, *, standings_by_handle=None):
+def _atcoder_results(
+    contest, accounts, problems, ratings, submissions_for, *, standings_by_handle=None, standings_fixed: bool = True,
+):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
     by_pid = {p["problem_id"]: p for p in problems}
@@ -853,6 +859,7 @@ def _atcoder_results(contest, accounts, problems, ratings, submissions_for, *, s
         ):
             results.append(_atcoder_standing_official_result(
                 contest, account, problems, standing_row, rating, cached, submissions,
+                standings_fixed=standings_fixed,
             ))
             continue
         # Even an account synced after the contest may have started a VP since that sync.
@@ -896,15 +903,17 @@ def _atcoder_results(contest, accounts, problems, ratings, submissions_for, *, s
 def _atcoder(client, contest, accounts, *, session: AtCoderSessionHandle | None = None):
     cid = contest.external_id
     start = int(contest.start_time.timestamp())
+    end = start + contest.duration_seconds
+    is_finished = end <= utcnow().timestamp()
     if session is None:
         session = load_atcoder_session(None)
     standings_data = _atcoder_standings(client, cid, session) if session.active else None
     task_info = standings_data.get("TaskInfo") if standings_data else None
-    problems = _atcoder_problems(client, cid, task_info=task_info)
+    problems = _atcoder_problems(client, cid, task_info=task_info, fetch_kenkoooo=is_finished)
     previous_ids = {p["problem_id"] for p in contest.problems_json or []}
     if not problems or not previous_ids.issubset(p["problem_id"] for p in problems):
         raise ValueError("Incomplete AtCoder contest problems")
-    data = _optional(client, f"{ATCODER_BASE}/contests/{cid}/results/json")
+    data = _optional(client, f"{ATCODER_BASE}/contests/{cid}/results/json") if is_finished else []
     if not isinstance(data, list):
         data = []
     ratings = {r["UserScreenName"].lower(): r for r in data if r.get("UserScreenName")}
@@ -917,17 +926,37 @@ def _atcoder(client, contest, accounts, *, session: AtCoderSessionHandle | None 
         if standings_data
         else {}
     )
+    standings_fixed = (
+        bool(standings_data.get("Fixed"))
+        if standings_data and "Fixed" in standings_data
+        else is_finished
+    )
+    submissions_unavailable = False
 
     def fetch_submissions(account):
-        if session.active:
-            direct = _atcoder_direct_submissions(client, account.handle, cid, session)
+        nonlocal submissions_unavailable
+        # AtCoder disables /contests/{cid}/submissions during live contests (HTTP 404);
+        # standings/json already contains live per-task progress, and no upsolves/VPs exist yet.
+        if not is_finished:
+            return []
+        if session.active and not submissions_unavailable:
+            try:
+                direct = _atcoder_direct_submissions(client, account.handle, cid, session)
+            except httpx.HTTPStatusError as exc:
+                if exc.response is not None and exc.response.status_code in (403, 404) and standings_data is not None:
+                    submissions_unavailable = True
+                    return []
+                raise
             if direct is not None:
                 return [s for s in direct if s["epoch_second"] >= start]
+        if standings_data is not None and submissions_unavailable:
+            return []
         return _submissions(client, account.handle, cid, start)
 
     return _atcoder_results(
         contest, accounts, problems, ratings, fetch_submissions,
         standings_by_handle=standings_by_handle,
+        standings_fixed=standings_fixed,
     )
 
 

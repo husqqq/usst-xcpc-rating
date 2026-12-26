@@ -1350,3 +1350,171 @@ def test_mixed_global_rank_atcoder_orders_by_points_first():
         ("unranked_high", 2),
         ("ranked_low", 3),
     ]
+
+
+def test_atcoder_live_coding_refresh_uses_standings_only_without_submissions(client, members, monkeypatch):
+    from app.models import SystemSetting
+    from app.platforms.atcoder_session import ATCODER_SESSION_KEY
+
+    admin, _ = members
+    cookie = _fake_revel_session("bot_helper", "livekey", "1800000010")
+    start = utcnow() - timedelta(minutes=30)
+
+    with SessionLocal() as db:
+        db.add(ExternalContest(
+            platform="atcoder", external_id="abc490", title="AtCoder Beginner Contest 490",
+            phase="CODING", start_time=start, duration_seconds=6000,
+            url="https://atcoder.jp/contests/abc490",
+        ))
+        for idx, handle in enumerate(["alice_live", "bob_live", "absent_user"], 1):
+            u = db.query(User).filter_by(student_id=f"202601000{idx}").one()
+            db.add(ExternalRating(user_id=u.id, platform="atcoder", handle=handle, is_primary=True))
+        db.add(SystemSetting(key=ATCODER_SESSION_KEY, value_json={
+            "revel_session": cookie, "status": "active", "last_error": None,
+        }))
+        db.commit()
+
+    called_paths = []
+
+    def handler(request):
+        called_paths.append(f"{request.url.host}{request.url.path}")
+        if request.url.path.endswith("/standings/json"):
+            return httpx.Response(200, json={
+                "Fixed": False,
+                "TaskInfo": [
+                    {"Assignment": "A", "TaskName": "Task A", "TaskScreenName": "abc490_a"},
+                    {"Assignment": "B", "TaskName": "Task B", "TaskScreenName": "abc490_b"},
+                ],
+                "StandingsData": [
+                    {
+                        "Rank": 120,
+                        "UserScreenName": "alice_live",
+                        "IsRated": True,
+                        "OldRating": 0,
+                        "Rating": 1450,
+                        "TotalResult": {"Count": 2, "Accepted": 2, "Penalty": 1, "Score": 30000, "Elapsed": 900_000_000_000},
+                        "TaskResults": {
+                            "abc490_a": {"Count": 1, "Failure": 0, "Penalty": 0, "Score": 10000, "Elapsed": 100_000_000_000, "Status": 1},
+                            "abc490_b": {"Count": 2, "Failure": 1, "Penalty": 1, "Score": 20000, "Elapsed": 600_000_000_000, "Status": 1},
+                        },
+                    },
+                    {
+                        "Rank": 2500,
+                        "UserScreenName": "bob_live",
+                        "IsRated": True,
+                        "OldRating": 0,
+                        "Rating": 900,
+                        "TotalResult": {"Count": 1, "Accepted": 0, "Penalty": 0, "Score": 0, "Elapsed": 0},
+                        "TaskResults": {
+                            "abc490_a": {"Count": 1, "Failure": 1, "Penalty": 0, "Score": 0, "Elapsed": 0, "Status": 2},
+                        },
+                    },
+                ],
+            })
+        # Live refresh must never hit /submissions, /results/json, or kenkoooo.com
+        raise AssertionError(f"Unexpected live request: {request.url}")
+
+    _mock(monkeypatch, handler)
+    resp = client.post("/api/online-contests/atcoder/abc490/refresh", headers=admin)
+    assert resp.status_code == 200, resp.text
+    detail = resp.json()
+
+    assert called_paths == ["atcoder.jp/contests/abc490/standings/json"]
+    assert [p["index"] for p in detail["contest"]["problems"]] == ["A", "B"]
+    by_handle = {r["handle"]: r for r in detail["results"]}
+    assert set(by_handle) == {"alice_live", "bob_live"}
+
+    alice = by_handle["alice_live"]
+    assert (alice["team_rank"], alice["global_rank"], alice["solved_count"], alice["points"], alice["penalty_seconds"]) == (
+        1, 120, 2, 300, 900,
+    )
+    # Unfixed live standings must not emit fake rating changes from pre-contest Rating/OldRating=0
+    assert (alice["old_rating"], alice["new_rating"], alice["rating_delta"]) == (None, None, None)
+    assert alice["problems"]["A"]["status"] == "ac" and alice["problems"]["A"]["first_blood"] is True
+    assert alice["problems"]["B"]["wrong_count"] == 1
+
+    bob = by_handle["bob_live"]
+    assert (bob["team_rank"], bob["global_rank"], bob["solved_count"], bob["points"]) == (2, 2500, 0, 0)
+    assert bob["problems"]["A"]["status"] == "wa" and bob["problems"]["A"]["wrong_count"] == 1
+
+
+def test_atcoder_live_refresh_without_session_returns_clear_error(client, members, monkeypatch):
+    admin, _ = members
+    with SessionLocal() as db:
+        db.add(ExternalContest(
+            platform="atcoder", external_id="abc491", title="AtCoder Beginner Contest 491",
+            phase="CODING", start_time=utcnow() - timedelta(minutes=15), duration_seconds=6000,
+            url="https://atcoder.jp/contests/abc491",
+        ))
+        db.commit()
+
+    _mock(monkeypatch, lambda request: (_ for _ in ()).throw(AssertionError(f"Unexpected request: {request.url}")))
+    resp = client.post("/api/online-contests/atcoder/abc491/refresh", headers=admin)
+    assert resp.status_code == 502
+    assert "REVEL_SESSION" in resp.json()["detail"]
+
+
+def test_atcoder_just_finished_tolerates_locked_submissions_404(client, members, monkeypatch):
+    from app.models import SystemSetting
+    from app.platforms.atcoder_session import ATCODER_SESSION_KEY
+
+    admin, _ = members
+    cookie = _fake_revel_session("bot_helper", "endkey", "1800000011")
+    start = utcnow() - timedelta(seconds=6005)
+
+    with SessionLocal() as db:
+        db.add(ExternalContest(
+            platform="atcoder", external_id="abc492", title="AtCoder Beginner Contest 492",
+            phase="FINISHED", start_time=start, duration_seconds=6000,
+            url="https://atcoder.jp/contests/abc492",
+        ))
+        for idx, handle in enumerate(["u_one", "u_two"], 1):
+            u = db.query(User).filter_by(student_id=f"202601000{idx}").one()
+            db.add(ExternalRating(user_id=u.id, platform="atcoder", handle=handle, is_primary=True))
+        db.add(SystemSetting(key=ATCODER_SESSION_KEY, value_json={
+            "revel_session": cookie, "status": "active", "last_error": None,
+        }))
+        db.commit()
+
+    sub_requests = []
+
+    def handler(request):
+        path = request.url.path
+        if request.url.host == "kenkoooo.com":
+            return httpx.Response(200, json={} if path.endswith("problem-models.json") else [])
+        if path.endswith("/standings/json"):
+            return httpx.Response(200, json={
+                "Fixed": False,
+                "TaskInfo": [{"Assignment": "A", "TaskName": "Task A", "TaskScreenName": "abc492_a"}],
+                "StandingsData": [
+                    {
+                        "Rank": 50,
+                        "UserScreenName": "u_one",
+                        "IsRated": True,
+                        "OldRating": 0,
+                        "Rating": 1600,
+                        "TotalResult": {"Count": 1, "Accepted": 1, "Penalty": 0, "Score": 10000, "Elapsed": 120_000_000_000},
+                        "TaskResults": {
+                            "abc492_a": {"Count": 1, "Failure": 0, "Penalty": 0, "Score": 10000, "Elapsed": 120_000_000_000, "Status": 1},
+                        },
+                    },
+                ],
+            })
+        if path.endswith("/results/json"):
+            return httpx.Response(200, json=[])
+        if path.endswith("/submissions"):
+            sub_requests.append(request.url.params.get("f.User"))
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    _mock(monkeypatch, handler)
+    resp = client.post("/api/online-contests/atcoder/abc492/refresh", headers=admin)
+    assert resp.status_code == 200, resp.text
+    detail = resp.json()
+    # Stops querying /submissions after the first 404 instead of retrying for every member
+    assert len(sub_requests) == 1
+    assert len(detail["results"]) == 1
+    row = detail["results"][0]
+    assert (row["handle"], row["solved_count"], row["points"], row["old_rating"], row["new_rating"]) == (
+        "u_one", 1, 100, None, None,
+    )

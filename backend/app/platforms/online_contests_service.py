@@ -267,6 +267,15 @@ def sync_online_contest_standings(
             platform=contest.platform, external_id=contest.external_id,
             error=type(exc).__name__, detail=detail,
         )
+        if (
+            contest.platform == "atcoder"
+            and phase_at(contest.start_time, contest.duration_seconds, utcnow()) == "CODING"
+            and atcoder_session is not None
+            and not atcoder_session.active
+        ):
+            raise StandingsUnavailable(
+                "AtCoder 赛中实时榜单需要有效的登录态（REVEL_SESSION），请联系管理员更新 Cookie 后重试"
+            ) from exc
         raise StandingsUnavailable("暂时无法获取比赛榜单，请稍后重试") from exc
 
     affected = set(db.scalars(select(ExternalContestResult.user_id).where(
