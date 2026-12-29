@@ -200,6 +200,17 @@ export function HomeSider({
     author ? author.avatar_url : user?.avatar_url
   )
 
+  const visible = spaceBase
+    ? profile?.theme_config?.visible_modules ?? {
+        moments: false,
+        music: false,
+        bangumi: false,
+        about: false,
+        archives: false,
+        social: false,
+        stats: false,
+      }
+    : undefined
   const links: BlogSocialLinks | undefined =
     profile?.social_links || (!spaceBase ? myProfile?.social_links : undefined)
 
@@ -241,29 +252,26 @@ export function HomeSider({
           {displayBio}
         </p>
 
-        <SocialIconsRow links={links} />
+        {visible?.social !== false && <SocialIconsRow links={links} />}
 
         {/* 3-Column Hairline Stats */}
-        <div className="home-stats w-full">
-          <Link to={archivesPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
-              {stats.articles}
-            </span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">文章</span>
-          </Link>
-          <Link to={categoriesPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
-              {stats.categories}
-            </span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">分类</span>
-          </Link>
-          <Link to={tagsPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
-              {stats.tags}
-            </span>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">标签</span>
-          </Link>
-        </div>
+        {visible?.stats !== false && (
+          <div className="home-stats w-full">
+            {([
+              [archivesPath, stats.articles, '文章'],
+              [categoriesPath, stats.categories, '分类'],
+              [tagsPath, stats.tags, '标签'],
+            ] as const).map(([path, count, label]) => {
+              const content = <>
+                <span className="text-xl font-bold tabular-nums group-hover:text-[hsl(var(--primary))]">{count}</span>
+                <span className="text-xs text-[hsl(var(--muted-foreground))]">{label}</span>
+              </>
+              return visible?.archives === false
+                ? <div key={path} className="home-stat">{content}</div>
+                : <Link key={path} to={path} onClick={onNavigate} className="home-stat group">{content}</Link>
+            })}
+          </div>
+        )}
       </div>
 
       {/* Vertical Navigation Menu matching user's screenshot (NO 友链!) */}
@@ -278,84 +286,92 @@ export function HomeSider({
           <span>首页</span>
         </Link>
 
-        <Link
-          to={momentsPath}
-          onClick={onNavigate}
-          aria-current={isExact(momentsPath) ? 'page' : undefined}
-          className="home-nav-row"
-        >
-          <MessageSquareHeart className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>杂谈</span>
-        </Link>
-
-        {/* Collapsible 文章 Group with Silk Thread & Active Bead */}
-        <div>
-          <button
-            type="button"
-            onClick={() => setArticlesExpanded((v) => !v)}
-            aria-expanded={articlesExpanded}
+        {visible?.moments !== false && (
+          <Link
+            to={momentsPath}
+            onClick={onNavigate}
+            aria-current={isExact(momentsPath) ? 'page' : undefined}
             className="home-nav-row"
           >
-            <FolderOpen className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>文章</span>
-            <ChevronDown
-              className={`ml-auto h-4 w-4 opacity-50 transition-transform duration-300 ${
-                articlesExpanded ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-          <div className="home-nav-collapse" data-open={articlesExpanded}>
-            <div className="home-nav-children">
-              <Link
-                to={archivesPath}
-                onClick={onNavigate}
-                aria-current={isExact(archivesPath) ? 'page' : undefined}
-                className="home-nav-child"
-              >
-                <Archive className="h-4 w-4 shrink-0 opacity-70" />
-                <span>归档</span>
-              </Link>
-              <Link
-                to={categoriesPath}
-                onClick={onNavigate}
-                aria-current={isExact(categoriesPath) ? 'page' : undefined}
-                className="home-nav-child"
-              >
-                <FolderOpen className="h-4 w-4 shrink-0 opacity-70" />
-                <span>分类</span>
-              </Link>
-              <Link
-                to={tagsPath}
-                onClick={onNavigate}
-                aria-current={isExact(tagsPath) ? 'page' : undefined}
-                className="home-nav-child"
-              >
-                <Tag className="h-4 w-4 shrink-0 opacity-70" />
-                <span>标签</span>
-              </Link>
+            <MessageSquareHeart className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>杂谈</span>
+          </Link>
+        )}
+
+        {/* Collapsible 文章 Group with Silk Thread & Active Bead */}
+        {visible?.archives !== false && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setArticlesExpanded((v) => !v)}
+              aria-expanded={articlesExpanded}
+              className="home-nav-row"
+            >
+              <FolderOpen className="h-[18px] w-[18px] shrink-0 opacity-75" />
+              <span>文章</span>
+              <ChevronDown
+                className={`ml-auto h-4 w-4 opacity-50 transition-transform duration-300 ${
+                  articlesExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            <div className="home-nav-collapse" data-open={articlesExpanded}>
+              <div className="home-nav-children">
+                <Link
+                  to={archivesPath}
+                  onClick={onNavigate}
+                  aria-current={isExact(archivesPath) ? 'page' : undefined}
+                  className="home-nav-child"
+                >
+                  <Archive className="h-4 w-4 shrink-0 opacity-70" />
+                  <span>归档</span>
+                </Link>
+                <Link
+                  to={categoriesPath}
+                  onClick={onNavigate}
+                  aria-current={isExact(categoriesPath) ? 'page' : undefined}
+                  className="home-nav-child"
+                >
+                  <FolderOpen className="h-4 w-4 shrink-0 opacity-70" />
+                  <span>分类</span>
+                </Link>
+                <Link
+                  to={tagsPath}
+                  onClick={onNavigate}
+                  aria-current={isExact(tagsPath) ? 'page' : undefined}
+                  className="home-nav-child"
+                >
+                  <Tag className="h-4 w-4 shrink-0 opacity-70" />
+                  <span>标签</span>
+                </Link>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        <Link
-          to={aboutPath}
-          onClick={onNavigate}
-          aria-current={isExact(aboutPath) ? 'page' : undefined}
-          className="home-nav-row"
-        >
-          <Info className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>关于</span>
-        </Link>
+        {visible?.about !== false && (
+          <Link
+            to={aboutPath}
+            onClick={onNavigate}
+            aria-current={isExact(aboutPath) ? 'page' : undefined}
+            className="home-nav-row"
+          >
+            <Info className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>关于</span>
+          </Link>
+        )}
 
-        <Link
-          to={musicPath}
-          onClick={onNavigate}
-          aria-current={isExact(musicPath) ? 'page' : undefined}
-          className="home-nav-row"
-        >
-          <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>歌单</span>
-        </Link>
+        {visible?.music !== false && (
+          <Link
+            to={musicPath}
+            onClick={onNavigate}
+            aria-current={isExact(musicPath) ? 'page' : undefined}
+            className="home-nav-row"
+          >
+            <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>歌单</span>
+          </Link>
+        )}
 
         <Link
           to="/studio"
@@ -367,15 +383,17 @@ export function HomeSider({
           <span>写作室</span>
         </Link>
 
-        <Link
-          to={bangumiPath}
-          onClick={onNavigate}
-          aria-current={isExact(bangumiPath) ? 'page' : undefined}
-          className="home-nav-row"
-        >
-          <Tv className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>追番</span>
-        </Link>
+        {visible?.bangumi !== false && (
+          <Link
+            to={bangumiPath}
+            onClick={onNavigate}
+            aria-current={isExact(bangumiPath) ? 'page' : undefined}
+            className="home-nav-row"
+          >
+            <Tv className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>追番</span>
+          </Link>
+        )}
 
         {user && (
           <Link

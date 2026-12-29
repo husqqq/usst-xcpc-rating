@@ -1,10 +1,11 @@
 """Blog Garden HTTP endpoints."""
+from datetime import datetime, time, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
-from sqlalchemy import Text, cast, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Date, Text, case, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, array, insert
 from sqlalchemy.orm import Session, defer
 
 from app import blog_schemas as schema, blog_service as service
@@ -43,9 +44,29 @@ def update_profile(payload: schema.ProfilePatch, db: DB, user: Member):
         key = name + "_json" if name in ("social_links", "theme_config", "playlist", "bangumi") else name
         values[key] = data[name]
     values["updated_at"] = utcnow()
-    db.execute(insert(BlogProfile).values(user_id=user.id, **values).on_conflict_do_update(
-        index_elements=[BlogProfile.user_id], set_=values
-    ))
+    if "theme_config" in payload.model_fields_set:
+        values["theme_config_json"] = payload.theme_config.model_dump(exclude_unset=True)
+    stmt = insert(BlogProfile).values(user_id=user.id, **values)
+    updates = values.copy()
+    if "theme_config_json" in values:
+        # Merge both levels atomically so concurrent partial edits survive the upsert.
+        current = BlogProfile.theme_config_json
+        merged = current.concat(stmt.excluded.theme_config_json)
+        theme = values["theme_config_json"]
+        if "petals_enabled" in theme and "ambient_effect" not in theme:
+            if theme["petals_enabled"]:
+                merged = case(
+                    (current["ambient_effect"].astext == "off", merged.concat({"ambient_effect": "sakura"})),
+                    else_=merged,
+                )
+            else:
+                merged = merged.concat({"ambient_effect": "off"})
+        if "visible_modules" in theme:
+            modules = func.coalesce(current["visible_modules"], cast({}, JSONB))
+            modules = modules.concat(stmt.excluded.theme_config_json["visible_modules"])
+            merged = func.jsonb_set(merged, array(["visible_modules"]), modules)
+        updates["theme_config_json"] = merged
+    db.execute(stmt.on_conflict_do_update(index_elements=[BlogProfile.user_id], set_=updates))
     db.commit()
     return service.profile(db, user)
 
@@ -181,6 +202,34 @@ def list_posts(db: DB, viewer: Viewer, q: str | None = None, category: str | Non
 def create_post(payload: schema.PostCreate, db: DB, user: Member):
     post = BlogPost(author_id=user.id, visibility=payload.visibility)
     return service.save_post(db, post, payload, user)
+
+
+@router.get("/random")
+def random_posts(db: DB, viewer: Viewer, exclude_slug: str | None = None,
+                 limit: int = Query(3, ge=1, le=10)):
+    stmt = select(BlogPost).options(defer(BlogPost.content_md)).where(service.visible(BlogPost, viewer))
+    if exclude_slug is not None:
+        stmt = stmt.where(BlogPost.slug != exclude_slug)
+    posts = db.scalars(stmt.order_by(func.random()).limit(limit)).all()
+    people = service.authors(db, {post.author_id for post in posts})
+    return {"items": [service.summary(post, people) for post in posts]}
+
+
+@router.get("/activity")
+def activity(db: DB, viewer: Viewer, author: str | None = None):
+    zone = timezone(timedelta(hours=8))
+    today = utcnow().astimezone(zone).date()
+    end = datetime.combine(today + timedelta(days=1), time.min, zone)
+    timestamp = func.coalesce(BlogPost.published_at, BlogPost.created_at)
+    day = cast(func.timezone("Asia/Shanghai", timestamp), Date)
+    stmt = select(day, func.count()).where(
+        service.visible(BlogPost, viewer), timestamp >= end - timedelta(days=365), timestamp < end,
+    )
+    if author is not None:
+        stmt = stmt.where(BlogPost.author_id == service.author_by_key(db, author).id)
+    days = [{"date": date.isoformat(), "count": count}
+            for date, count in db.execute(stmt.group_by(day).order_by(day))]
+    return {"days": days, "total": sum(item["count"] for item in days)}
 
 
 @router.get("/{slug_or_id}")

@@ -111,7 +111,7 @@ html {
 
 body {
   margin: 0;
-  font-family: "M PLUS Rounded 1c", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-family: var(--koharu-font-sans, "M PLUS Rounded 1c", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif);
   font-size: 1.0625rem;
   line-height: 1.65;
   letter-spacing: 0.02em;
@@ -122,7 +122,7 @@ body {
 }
 
 .font-koharu-round {
-  font-family: "M PLUS Rounded 1c", "Noto Sans SC", -apple-system, sans-serif;
+  font-family: var(--koharu-font-sans, "M PLUS Rounded 1c", "Noto Sans SC", -apple-system, sans-serif);
 }
 
 /* ── Floating Transparent -> Frosted Glass Capsule Header (exact header.css) ── */
@@ -317,24 +317,6 @@ html.motion-off .wave-wrap .parallax > use {
 @keyframes koharu-move-forever {
   0% { transform: translate(-90px, 0%); }
   100% { transform: translate(85px, 0%); }
-}
-
-/* Drifting Sakura Petals */
-.koharu-petal {
-  position: absolute;
-  top: -12%;
-  border-radius: 80% 0 80% 0;
-  background: linear-gradient(135deg, rgba(255, 236, 243, 0.94), rgba(244, 143, 177, 0.78));
-  pointer-events: none;
-  animation: koharu-petal-drift linear infinite;
-  filter: drop-shadow(0 2px 4px rgba(233, 84, 107, 0.28));
-}
-
-@keyframes koharu-petal-drift {
-  0% { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 0; }
-  12% { opacity: 0.88; }
-  85% { opacity: 0.72; }
-  100% { transform: translate3d(110px, 125vh, 0) rotate(340deg); opacity: 0; }
 }
 
 /* ── Borderless Authentic HomeSider (matching user's screenshot!) ── */
@@ -864,3 +846,18 @@ html.motion-off .wave-wrap .parallax > use {
 .dark .koharu-code-block .hljs-number, .dark .koharu-code-block .hljs-built_in, .dark .koharu-code-block .hljs-type { color: #7dd3fc; }
 .dark .koharu-code-block .hljs-title, .dark .koharu-code-block .hljs-function { color: #d8b4fe; }
 .dark .koharu-code-block .hljs-comment { color: #7f7396; }
+
+body:has(dialog[open]) { overflow: hidden; }
+
+@media print {
+  body:has(main > article .print-title) {
+    background: white;
+    color: black;
+    & :is(header, footer, aside, canvas, button, .koharu-code-toolbar),
+    & main > :not(article), & article > :not(.koharu-prose, .print-title),
+    & #root > div > :not(:has(main)) { display: none !important; }
+    & article { box-shadow: none; background: white; padding: 0; }
+    & pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    & .koharu-code-block { overflow: visible; }
+  }
+}

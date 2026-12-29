@@ -1,3 +1,4 @@
+import { ArticleTools, Discovery } from '../components/ArticleTools'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
@@ -28,7 +29,7 @@ import { extractTocHeadings, MarkdownRenderer } from '../components/MarkdownRend
 import { formatDateTime, visibilityLabel } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
-import type { BlogComment, BlogPostDetail } from '../types'
+import type { BlogAuthorSpaceResponse, BlogComment, BlogPostDetail } from '../types'
 
 export function PostDetailPage() {
   const { slug } = useParams<{ slug: string }>()
@@ -36,6 +37,19 @@ export function PostDetailPage() {
   const navigate = useNavigate()
 
   const [post, setPost] = useState<BlogPostDetail | null>(null)
+  const authorKey = post?.author.student_id || post?.author.username || ''
+  const [space, setSpace] = useState<BlogAuthorSpaceResponse>()
+  const authorSpace = space?.author.id === post?.author.id ? space : undefined
+  useEffect(() => {
+    if (!authorKey) return
+    let alive = true
+    setSpace(undefined)
+    api.getAuthorSpace(authorKey).then(data => {
+      if (alive) setSpace(data)
+    }).catch(() => { /* Author information is optional. */ })
+    return () => { alive = false }
+  }, [authorKey])
+
   const [comments, setComments] = useState<BlogComment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -44,6 +58,7 @@ export function PostDetailPage() {
 
   useEffect(() => {
     if (!slug) return
+    window.scrollTo({ top: 0, behavior: 'instant' })
     let alive = true
     setLoading(true)
     setError(null)
@@ -165,7 +180,7 @@ export function PostDetailPage() {
     )
   }
 
-  const authorKey = post.author.student_id || post.author.username
+
   const authorAvatar = resolveAssetUrl(post.author.avatar_url)
   const vis = visibilityLabel(post.visibility)
 
@@ -238,6 +253,12 @@ export function PostDetailPage() {
   const sider = (
     <HomeSider
       mode="post"
+      profile={authorSpace?.profile}
+      stats={{
+        articles: authorSpace?.post_count ?? 0,
+        categories: authorSpace?.categories.length ?? 0,
+        tags: authorSpace?.tags.length ?? 0,
+      }}
       author={post.author}
       spaceBase={`/u/${encodeURIComponent(authorKey)}`}
       headings={headings}
@@ -250,6 +271,8 @@ export function PostDetailPage() {
   return (
     <TwoColumnLayout cover={cover} sider={sider} showCommentsJump>
       <article className="koharu-surface rounded-2xl p-6 sm:p-10">
+        <h1 className="print-title hidden text-3xl font-bold print:block">{post.title}</h1>
+        <ArticleTools key={post.slug} post={post} />
         {post.related_problem_url && (
           <div className="mb-6 flex items-center justify-between gap-2 rounded-xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.07)] px-4 py-2.5 text-xs">
             <span className="font-semibold text-[hsl(var(--primary))]">关联题目 / 比赛链接</span>
@@ -395,6 +418,7 @@ export function PostDetailPage() {
           </div>
         )}
       </article>
+      <Discovery key={post.slug} post={post} />
 
       <CommentsSection
         postId={post.id}

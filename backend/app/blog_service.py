@@ -93,7 +93,14 @@ def feed(db, model, viewer, author, tag, visibility, mine, include_private):
     if mine:
         stmt = stmt.where(model.author_id == viewer.id)
     if author:
-        stmt = stmt.where(model.author_id == author_by_key(db, author).id)
+        user = author_by_key(db, author)
+        stmt = stmt.where(model.author_id == user.id)
+        if model is BlogMoment and (not viewer or viewer.id != user.id):
+            hidden = select(BlogProfile.user_id).where(
+                BlogProfile.user_id == user.id,
+                BlogProfile.theme_config_json["visible_modules"]["moments"].as_boolean().is_(False),
+            ).exists()
+            stmt = stmt.where(~hidden)
     if tag:
         stmt = stmt.where(model.tags_json.contains([tag]))
     if visibility:
@@ -243,14 +250,28 @@ def overview(db, viewer, user=None):
         total_views=sum(views.values()),
     )
     if user:
+        author_profile = profile(db, user)
+        show_moments = True
         own = None
         if viewer and viewer.id == user.id:
             own = dict(public=0, team=0, private=0, draft=0)
             own.update(db.execute(select(p.visibility, func.count()).where(
                 p.author_id == user.id).group_by(p.visibility)).all())
             own["total"] = sum(own.values())
+        else:
+            modules = author_profile["theme_config"]["visible_modules"]
+            if not modules["music"]:
+                author_profile["playlist"] = []
+            if not modules["bangumi"]:
+                author_profile["bangumi"] = []
+            if not modules["about"]:
+                author_profile["about_md"] = ""
+            if not modules["social"]:
+                author_profile["social_links"] = {}
+            show_moments = modules["moments"]
         return dict(result, author=people[user.id], author_key=user.student_id or user.username,
-                    profile=profile(db, user), post_count=counts[user.id], moment_count=db.scalar(moment_count),
+                    profile=author_profile, post_count=counts[user.id],
+                    moment_count=db.scalar(moment_count) if show_moments else 0,
                     total_likes=likes[user.id], total_comments=comments, own_counts=own)
     return dict(result, total_posts=sum(counts.values()), total_authors=len(counts),
                 total_categories=len(categories), total_tags=len(tags), total_moments=db.scalar(moment_count),

@@ -6,7 +6,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, Stri
 
 Visibility = Literal["public", "team", "private", "draft"]
 MomentVisibility = Literal["public", "team", "private"]
-Reserved = set("overview new mine u images authors comments moments profile archives categories tags about music bangumi settings studio login".split())
+Reserved = set("overview random activity new mine u images authors comments moments profile archives categories tags about music bangumi settings studio login".split())
 Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 
@@ -32,6 +32,16 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class VisibleModules(Input):
+    moments: bool = True
+    music: bool = True
+    bangumi: bool = True
+    about: bool = True
+    archives: bool = True
+    social: bool = True
+    stats: bool = True
+
+
 class Theme(Input):
     bg_mode: Literal["default", "wallpaper", "dots", "sakura-mesh"] = "default"
     bg_image_url: Cover | None = None
@@ -39,9 +49,25 @@ class Theme(Input):
     bg_opacity: float = Field(1, ge=0, le=1)
     accent_color: str = Field("#ff91af", pattern=r"^#(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{6})$")
     default_mode: Literal["light", "dark"] = "light"
-    click_effect: Literal["sakura", "sparkle", "ripple", "off"] = "sakura"
+    click_effect: Literal["sakura", "sparkle", "ripple", "hearts", "off"] = "sakura"
     petals_enabled: bool = True
     wave_enabled: bool = True
+    ambient_effect: Literal["sakura", "snow", "firefly", "off"] = Field(
+        default_factory=lambda data: "sakura" if data["petals_enabled"] else "off"
+    )
+    font_family: Literal["rounded", "sans", "serif", "kaiti", "mono", "custom"] = "rounded"
+    custom_font: str | None = Field(None, max_length=80)
+    font_scale: Literal["compact", "standard", "large", "xlarge"] = "standard"
+    announcement: str | None = Field(None, max_length=240)
+    visible_modules: VisibleModules = Field(default_factory=VisibleModules)
+
+    @field_validator("custom_font", mode="before")
+    @classmethod
+    def clean_font(cls, value):
+        if value is None or not isinstance(value, str):
+            return value
+        cleaned = re.sub(r"[^\w -]", "", re.sub(r"\s+", " ", value)).strip()[:80].strip()
+        return cleaned or None
 
 
 class Media(Input):
@@ -50,17 +76,20 @@ class Media(Input):
     cover_url: Cover | None = None
 
 
+MediaText = Annotated[str | None, AfterValidator(lambda value: (value or "").strip())]
+
+
 class Track(Media):
-    artist: str = ""
+    artist: MediaText = ""
     audio_url: Url | None = None
-    note: str = ""
+    note: MediaText = Field(default="", max_length=200)
 
 
 class Bangumi(Media):
     status: Literal["watching", "watched", "wish"] = "watching"
     score: int = Field(0, ge=0, le=10)
-    progress: str = ""
-    comment: str = ""
+    progress: MediaText = ""
+    comment: MediaText = ""
     tags: list[Tag] = []
 
 
@@ -74,7 +103,7 @@ class ProfilePatch(Input):
     bio: str = Field("", max_length=300)
     about_md: str = ""
     hero_cover_url: Cover | None = None
-    social_links: dict[SocialKey, str] = {}
+    social_links: dict[SocialKey, str | None] = {}
     theme_config: Theme = Field(default_factory=Theme)
     playlist: list[Track] = Field(default_factory=list, max_length=50)
     bangumi: list[Bangumi] = Field(default_factory=list, max_length=100)
@@ -82,6 +111,7 @@ class ProfilePatch(Input):
     @field_validator("social_links")
     @classmethod
     def validate_links(cls, links):
+        links = {key: value.strip() for key, value in links.items() if value and value.strip()}
         for key, value in links.items():
             if key == "email":
                 if not re.fullmatch(r"(?:mailto:)?[\w.+%-]+@[\w.-]+\.[a-zA-Z]+", value):

@@ -1,3 +1,6 @@
+import { sanitizeCustomFont } from '../customFont'
+import { useAuth } from './AuthContext'
+import type { FontFamily, FontScale, AmbientEffect } from '../types'
 import {
   createContext,
   useCallback,
@@ -13,8 +16,12 @@ export type MotionLevel = 'lively' | 'subtle' | 'reduced'
 interface KoharuContextValue {
   dark: boolean
   toggleDark: (origin?: { x: number; y: number }) => void
-  petals: boolean
-  setPetals: (v: boolean) => void
+  fontFamily: FontFamily
+  fontScale: FontScale
+  customFont: string
+  ambientEffect: AmbientEffect
+  syncFromProfile: (theme: BlogThemeConfig, updatedAt: string | null) => void
+  updateReader: (patch: ReaderPreferences) => void
   wave: boolean
   setWave: (v: boolean) => void
   clickEffect: ClickEffectMode
@@ -57,8 +64,9 @@ const DEFAULT_PLAYLIST: PlaylistItem[] = [
 const KoharuContext = createContext<KoharuContextValue>({
   dark: false,
   toggleDark: () => {},
-  petals: true,
-  setPetals: () => {},
+  fontFamily: 'rounded', fontScale: 'standard', customFont: '', ambientEffect: 'sakura',
+  syncFromProfile: () => {},
+  updateReader: () => {},
   wave: true,
   setWave: () => {},
   clickEffect: 'sakura',
@@ -116,13 +124,70 @@ function hexToHslTriplet(hex: string): string | null {
   return `${Math.round(h)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%`
 }
 
+type ReaderPreferences = Pick<BlogThemeConfig, 'font_family' | 'font_scale' | 'custom_font' | 'ambient_effect' | 'click_effect' | 'wave_enabled'>
+
+type StoredReader = ReaderPreferences & { koharu_prefs_updated_at?: number }
+
+function readReader(key: string): StoredReader {
+  try {
+    return JSON.parse(readStorage(key, '{}')) || {}
+  } catch {
+    return {}
+  }
+}
+
 export function KoharuProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState<boolean>(() => readStorage<string>('koharu_dark', '0') === '1')
-  const [petals, setPetalsState] = useState<boolean>(() => readStorage<string>('koharu_petals', '1') === '1')
-  const [wave, setWaveState] = useState<boolean>(() => readStorage<string>('koharu_wave', '1') === '1')
-  const [clickEffect, setClickEffectState] = useState<ClickEffectMode>(() =>
-    readStorage<ClickEffectMode>('koharu_click', 'sakura')
-  )
+  const { user, myProfile } = useAuth()
+  const key = 'koharu_reader_' + (user?.id ?? 'guest')
+  const [local, setLocal] = useState(() => ({ key, prefs: readReader(key) }))
+  const prefs = local.key === key ? local.prefs : readReader(key)
+  const persistReader = useCallback((next: StoredReader) => {
+    setLocal({ key, prefs: next })
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
+  }, [key])
+  const updateReader = (patch: ReaderPreferences) => {
+    const next = { ...prefs, ...patch, koharu_prefs_updated_at: Date.now() }
+    if (next.custom_font != null) next.custom_font = sanitizeCustomFont(next.custom_font)
+    persistReader(next)
+  }
+  const syncFromProfile = useCallback((theme: BlogThemeConfig, updatedAt: string | null) => {
+    const { font_family, font_scale, custom_font, ambient_effect, click_effect, wave_enabled } = theme
+    persistReader({
+      font_family, font_scale, custom_font: sanitizeCustomFont(custom_font),
+      ambient_effect, click_effect, wave_enabled,
+      koharu_prefs_updated_at: Date.parse(updatedAt ?? '') || Date.now(),
+    })
+  }, [persistReader])
+  const profile = myProfile?.user_id === user?.id ? myProfile : null
+  const saved = profile?.theme_config
+  const localTime = prefs.koharu_prefs_updated_at ?? 0
+  useEffect(() => {
+    if (profile && (Date.parse(profile.updated_at ?? '') || 0) > localTime) {
+      syncFromProfile(profile.theme_config, profile.updated_at)
+    }
+  }, [profile, localTime, syncFromProfile])
+  const fontFamily = prefs.font_family ?? saved?.font_family ?? 'rounded'
+  const customFont = sanitizeCustomFont(prefs.custom_font ?? saved?.custom_font)
+  const fontScale = prefs.font_scale ?? saved?.font_scale ?? 'standard'
+  const clickEffect = prefs.click_effect ?? saved?.click_effect ?? readStorage<ClickEffectMode>('koharu_click', 'sakura')
+  const ambientEffect = prefs.ambient_effect ?? saved?.ambient_effect ??
+    ((saved?.petals_enabled ?? (readStorage<string>('koharu_petals', '1') === '1')) ? 'sakura' : 'off')
+  const wave = prefs.wave_enabled ?? saved?.wave_enabled ?? (readStorage<string>('koharu_wave', '1') === '1')
+  useEffect(() => {
+    const sans = '"Noto Sans SC", "PingFang SC", sans-serif'
+    const fonts = {
+      rounded: '"M PLUS Rounded 1c", ' + sans,
+      sans,
+      serif: '"Noto Serif SC", "Songti SC", serif',
+      kaiti: '"LXGW WenKai", "霞鹜文楷", "Kaiti SC", STKaiti, KaiTi, serif',
+      mono: '"JetBrains Mono", "SF Mono", Menlo, monospace',
+      custom: customFont.trim() ? JSON.stringify(customFont.trim()) + ', ' + sans : sans,
+    }
+    const style = document.documentElement.style
+    style.setProperty('--koharu-font-sans', fonts[fontFamily] || sans)
+    style.fontSize = ({ compact: 15, standard: 16, large: 17.5, xlarge: 19 }[fontScale] || 16) + 'px'
+  }, [fontFamily, customFont, fontScale])
   const [motionLevel, setMotionLevelState] = useState<MotionLevel>(() =>
     readStorage<MotionLevel>('koharu_motion', 'lively')
   )
@@ -155,11 +220,6 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle('wave-off', !wave)
-    try {
-      localStorage.setItem('koharu_wave', wave ? '1' : '0')
-    } catch {
-      // ignore
-    }
   }, [wave])
 
   // Apply per-user custom accent hue smoothly when viewing a blogger's custom homepage
@@ -229,25 +289,8 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
     [dark, motionLevel]
   )
 
-  const setPetals = (v: boolean) => {
-    setPetalsState(v)
-    try {
-      localStorage.setItem('koharu_petals', v ? '1' : '0')
-    } catch {
-      // ignore
-    }
-  }
-
-  const setWave = (v: boolean) => setWaveState(v)
-
-  const setClickEffect = (v: ClickEffectMode) => {
-    setClickEffectState(v)
-    try {
-      localStorage.setItem('koharu_click', v)
-    } catch {
-      // ignore
-    }
-  }
+  const setWave = (wave_enabled: boolean) => updateReader({ wave_enabled })
+  const setClickEffect = (click_effect: ClickEffectMode) => updateReader({ click_effect })
 
   const setMotionLevel = (v: MotionLevel) => setMotionLevelState(v)
 
@@ -256,8 +299,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
       value={{
         dark,
         toggleDark,
-        petals,
-        setPetals,
+        fontFamily, customFont, fontScale, ambientEffect, updateReader, syncFromProfile,
         wave,
         setWave,
         clickEffect,

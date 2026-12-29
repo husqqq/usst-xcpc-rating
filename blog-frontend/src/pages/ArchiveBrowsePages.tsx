@@ -1,3 +1,4 @@
+import { WritingHeatmap } from '../components/WritingHeatmap'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Eye, FolderOpen, Heart, Tag, Users } from 'lucide-react'
@@ -61,6 +62,7 @@ export function ArchivesPage() {
         />
       }
     >
+      <WritingHeatmap />
       <div className="koharu-surface space-y-8 rounded-2xl p-6 sm:p-9">
         {loading ? (
           <p className="py-12 text-center text-sm text-[hsl(var(--muted-foreground))]">加载归档中...</p>

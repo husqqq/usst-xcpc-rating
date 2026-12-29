@@ -2,17 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { resolveAssetUrl, resolvePresetCoverUrl } from '../api'
 import { useKoharu } from '../context/KoharuContext'
 
-const PETALS = [
-  { left: '6%', delay: '0s', duration: '11s', size: 13 },
-  { left: '16%', delay: '-3.2s', duration: '13s', size: 15 },
-  { left: '29%', delay: '-6.5s', duration: '10.5s', size: 11 },
-  { left: '44%', delay: '-1.8s', duration: '14s', size: 14 },
-  { left: '59%', delay: '-7.2s', duration: '12s', size: 12 },
-  { left: '73%', delay: '-4.4s', duration: '11.5s', size: 15 },
-  { left: '86%', delay: '-8.6s', duration: '13.5s', size: 11 },
-  { left: '94%', delay: '-2.5s', duration: '12.5s', size: 13 },
-]
-
 export function WaveSvg() {
   return (
     <div className="wave-wrap" aria-hidden="true">
@@ -46,7 +35,7 @@ interface HeroCoverProps {
 }
 
 export function HeroCover({ coverUrl, presetKey, compact = false, children }: HeroCoverProps) {
-  const { dark, petals, motionLevel } = useKoharu()
+  const { dark, motionLevel } = useKoharu()
   const [scrollY, setScrollY] = useState(0)
 
   useEffect(() => {
@@ -82,25 +71,6 @@ export function HeroCover({ coverUrl, presetKey, compact = false, children }: He
 
       {/* Sakura atmospheric scrim */}
       <div className="cover-scrim absolute inset-0 z-0" />
-
-      {/* Drifting sakura petals */}
-      {petals && motionLevel !== 'reduced' && (
-        <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden" aria-hidden="true">
-          {PETALS.map((p, idx) => (
-            <span
-              key={idx}
-              className="koharu-petal"
-              style={{
-                left: p.left,
-                animationDelay: p.delay,
-                animationDuration: p.duration,
-                width: `${p.size}px`,
-                height: `${Math.round(p.size * 0.72)}px`,
-              }}
-            />
-          ))}
-        </div>
-      )}
 
       {/* Centered Hero Copy */}
       <div

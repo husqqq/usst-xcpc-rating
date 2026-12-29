@@ -1,3 +1,10 @@
+import { ReaderSettings } from '../components/ReaderSettings'
+import type { ModuleKey } from '../types'
+
+const modules: Record<ModuleKey, string> = {
+  moments: '杂谈', music: '歌单', bangumi: '追番', about: '关于',
+  archives: '文章归档 / 分类 / 标签', social: '社交图标', stats: '数据统计栏',
+}
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -17,6 +24,7 @@ import {
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
 import { HeroCover } from '../components/HeroCover'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
+import { sanitizeCustomFont } from '../customFont'
 import { useAuth } from '../context/AuthContext'
 import { useKoharu } from '../context/KoharuContext'
 import type {
@@ -40,8 +48,8 @@ const ACCENT_SWATCHES = [
 type TabId = 'theme' | 'profile' | 'music' | 'bangumi' | 'account'
 
 export function PersonalSettingsPage() {
-  const { user, myProfile, refreshMe, setMyProfile } = useAuth()
-  const { setActiveSpaceTheme, setClickEffect, setPetals, setWave } = useKoharu()
+  const { user, myProfile, profileLoading, refreshMyProfile, refreshMe, setMyProfile } = useAuth()
+  const { syncFromProfile, setActiveSpaceTheme, setClickEffect, clickEffect, wave, fontFamily, fontScale, customFont, ambientEffect } = useKoharu()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = (searchParams.get('tab') as TabId) || 'theme'
 
@@ -88,7 +96,10 @@ export function PersonalSettingsPage() {
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [loadedProfile, setLoadedProfile] = useState<typeof myProfile>(null)
+  const ready = !profileLoading && !!myProfile && myProfile.user_id === user?.id && loadedProfile === myProfile
   useEffect(() => {
+    setLoadedProfile(myProfile)
     if (!myProfile) return
     setNickname(myProfile.nickname || '')
     setSiteTitle(myProfile.site_title || '')
@@ -119,6 +130,7 @@ export function PersonalSettingsPage() {
   }, [themeCfg, setActiveSpaceTheme])
 
   const saveAll = async (override?: { playlist?: PlaylistItem[]; bangumi?: BangumiItem[] }) => {
+    if (!ready || saving) return
     setSaving(true)
     setError(null)
     setMsg(null)
@@ -130,15 +142,17 @@ export function PersonalSettingsPage() {
         bio: bio.trim(),
         about_md: aboutMd,
         hero_cover_url: heroCover.trim() || null,
-        social_links: social,
-        theme_config: themeCfg,
-        playlist: override?.playlist ?? playlist,
+        social_links: Object.fromEntries(Object.entries(social).filter(([, v]) => v && v.trim())),
+        theme_config: {
+          ...themeCfg, font_family: fontFamily, font_scale: fontScale, custom_font: sanitizeCustomFont(customFont) || null,
+          ambient_effect: ambientEffect, petals_enabled: ambientEffect === 'sakura',
+          click_effect: clickEffect, wave_enabled: wave,
+        },
+        playlist: (override?.playlist ?? playlist).map(item => ({ ...item, note: item.note ?? '' })),
         bangumi: override?.bangumi ?? bangumi,
       })
       setMyProfile(updated)
-      if (themeCfg.click_effect) setClickEffect(themeCfg.click_effect)
-      if (typeof themeCfg.petals_enabled === 'boolean') setPetals(themeCfg.petals_enabled)
-      if (typeof themeCfg.wave_enabled === 'boolean') setWave(themeCfg.wave_enabled)
+      syncFromProfile(updated.theme_config, updated.updated_at)
       setMsg('个人主页与样式配置已保存，访问你的个人主页立即生效 ✨')
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
@@ -192,6 +206,14 @@ export function PersonalSettingsPage() {
     </HeroCover>
   )
 
+  if (profileLoading || (user && myProfile?.user_id === user.id && !ready)) {
+    return (
+      <TwoColumnLayout cover={cover}>
+        <div role="status" className="koharu-surface mx-auto h-64 max-w-4xl animate-pulse rounded-2xl p-8">正在加载个人设置…</div>
+      </TwoColumnLayout>
+    )
+  }
+
   if (!user) {
     return (
       <TwoColumnLayout cover={cover}>
@@ -206,11 +228,21 @@ export function PersonalSettingsPage() {
     )
   }
 
+  if (!ready) {
+    return (
+      <TwoColumnLayout cover={cover}>
+        <div role="alert" className="koharu-surface rounded-2xl p-8 text-center">
+          个人设置加载失败 <button className="btn-shoka" onClick={() => void refreshMyProfile()}>重新加载</button>
+        </div>
+      </TwoColumnLayout>
+    )
+  }
+
   const myKey = user.student_id || user.username
   const avatarSrc = resolveAssetUrl(user.avatar_url)
 
   const navTabs: { id: TabId; label: string; icon: typeof Palette }[] = [
-    { id: 'theme', label: '头图与背景样式', icon: Palette },
+    { id: 'theme', label: '主题与主页模块', icon: Palette },
     { id: 'profile', label: '个人资料与关于', icon: UserIcon },
     { id: 'music', label: '我的歌单', icon: Music },
     { id: 'bangumi', label: '我的追番', icon: Tv },
@@ -423,6 +455,7 @@ export function PersonalSettingsPage() {
                     [
                       { id: 'sakura', label: '樱花绽放' },
                       { id: 'sparkle', label: '星光烟花' },
+                      { id: 'hearts', label: '樱色爱心' },
                       { id: 'ripple', label: '水波涟漪' },
                       { id: 'off', label: '关闭' },
                     ] as { id: ClickEffectMode; label: string }[]
@@ -435,7 +468,7 @@ export function PersonalSettingsPage() {
                         setClickEffect(c.id)
                       }}
                       className={`rounded-xl py-2 text-xs font-semibold ${
-                        themeCfg.click_effect === c.id ? 'btn-shoka' : 'bg-[hsl(var(--muted))]'
+                        clickEffect === c.id ? 'btn-shoka' : 'bg-[hsl(var(--muted))]'
                       }`}
                     >
                       {c.label}
@@ -443,6 +476,28 @@ export function PersonalSettingsPage() {
                   ))}
                 </div>
               </div>
+            </div>
+            <div className="space-y-4">
+              <h2 className="font-bold">5. 我的阅读偏好</h2>
+              <p className="text-sm">仅影响你自己的阅读体验。本机即时生效，保存后同步到账户。</p>
+              <ReaderSettings />
+              <label className="block font-bold">6. 主页公告
+                <textarea className="mt-2 block w-full rounded-xl bg-[hsl(var(--muted))] p-3 font-normal"
+                  maxLength={240} placeholder="留空则不显示公告" value={themeCfg.announcement ?? ''}
+                  onChange={e => setThemeCfg({ ...themeCfg, announcement: e.target.value || null })} />
+                <span className="block text-right text-xs font-normal">{themeCfg.announcement?.length ?? 0}/240</span>
+              </label>
+              <fieldset className="space-y-3">
+                <legend className="font-bold">7. 主页模块显示开关</legend>
+                {(Object.keys(modules) as ModuleKey[]).map(key => (
+                  <label key={key} className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                    {modules[key]}
+                    <input type="checkbox" role="switch" checked={themeCfg.visible_modules?.[key] !== false}
+                      className="h-6 w-11 shrink-0 appearance-none rounded-full bg-slate-400 p-1 transition before:block before:size-4 before:rounded-full before:bg-white before:transition checked:bg-[hsl(var(--primary))] checked:before:translate-x-5"
+                      onChange={e => setThemeCfg({ ...themeCfg, visible_modules: { ...themeCfg.visible_modules, [key]: e.target.checked } })} />
+                  </label>
+                ))}
+              </fieldset>
             </div>
           </div>
         )}
@@ -533,7 +588,7 @@ export function PersonalSettingsPage() {
                     key={k}
                     type="text"
                     value={social[k] || ''}
-                    onChange={(e) => setSocial((prev) => ({ ...prev, [k]: e.target.value || null }))}
+                    onChange={(e) => setSocial((prev) => ({ ...prev, [k]: e.target.value }))}
                     placeholder={ph}
                     className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs"
                   />
@@ -575,7 +630,7 @@ export function PersonalSettingsPage() {
                     title: songTitle.trim(),
                     artist: songArtist.trim() || '未知歌手',
                     audio_url: songAudio.trim() || null,
-                    note: songNote.trim() || null,
+                    note: songNote.trim(),
                   },
                 ]
                 setPlaylist(next)

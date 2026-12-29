@@ -1,3 +1,5 @@
+import { ImageLightbox } from '../components/ImageLightbox'
+import { WritingHeatmap } from '../components/WritingHeatmap'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -49,35 +51,47 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
   const filterCat = searchParams.get('category') || ''
   const filterTag = searchParams.get('tag') || ''
 
-  const isOwner = Boolean(space?.own_counts)
+  const isOwner = !!user && user.id === space?.profile.user_id
+  const moduleKey = section === 'tags' || section === 'categories' ? 'archives' : section
+  const hidden = moduleKey !== 'home' && space?.profile.theme_config?.visible_modules?.[moduleKey] === false
+  const announcement = space?.profile.theme_config?.announcement?.trim()
+  const [dismissed, setDismissed] = useState('')
 
   useEffect(() => {
     if (!authorKey) return
+    let alive = true
+    setSpace(null)
+    setMoments([])
+    setPosts(null)
     setError(null)
     api
       .getAuthorSpace(authorKey)
       .then((res) => {
+        if (!alive) return
         setSpace(res)
         setActiveSpaceTheme(res.profile.theme_config ?? null)
-        setActivePlaylist(res.profile.playlist?.length ? res.profile.playlist : DEFAULT_PLAYLIST)
+        const musicVisible = res.profile.theme_config?.visible_modules?.music !== false || user?.id === res.profile.user_id
+        setActivePlaylist(musicVisible && res.profile.playlist?.length ? res.profile.playlist : DEFAULT_PLAYLIST)
       })
-      .catch((err) => setError(err instanceof Error ? err.message : '博主不存在'))
+      .catch((err) => alive && setError(err instanceof Error ? err.message : '博主不存在'))
     return () => {
+      alive = false
       setActiveSpaceTheme(null)
       setActivePlaylist(DEFAULT_PLAYLIST)
     }
   }, [authorKey, user?.id, setActiveSpaceTheme, setActivePlaylist])
 
   useEffect(() => {
-    if (!authorKey) return
+    if (!authorKey || !space || (hidden && !isOwner)) return
+    let alive = true
     setLoading(true)
-    const own = Boolean(user && (user.student_id === authorKey || user.username === authorKey))
+    const own = isOwner
     if (section === 'moments') {
       api
         .listMoments({ author: authorKey, include_private: own, page_size: 30 })
-        .then((res) => setMoments(res.items))
-        .catch(() => setMoments([]))
-        .finally(() => setLoading(false))
+        .then((res) => alive && setMoments(res.items))
+        .catch(() => alive && setMoments([]))
+        .finally(() => alive && setLoading(false))
     } else if (section === 'home' || section === 'archives' || section === 'categories' || section === 'tags') {
       api
         .listPosts({
@@ -88,13 +102,14 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
           include_private: own,
           page_size: section === 'archives' ? 50 : 12,
         })
-        .then(setPosts)
-        .catch(() => setPosts(null))
-        .finally(() => setLoading(false))
+        .then(res => alive && setPosts(res))
+        .catch(() => alive && setPosts(null))
+        .finally(() => alive && setLoading(false))
     } else {
       setLoading(false)
     }
-  }, [authorKey, section, visibility, filterCat, filterTag, user?.id, user?.student_id, user?.username])
+    return () => { alive = false }
+  }, [space, hidden, isOwner, authorKey, section, visibility, filterCat, filterTag, user?.id])
 
   const displayName = space?.profile.nickname || space?.author.nickname || space?.author.display_name || authorKey || ''
   const siteTitle = space?.profile.site_title || `${displayName} 的物语`
@@ -173,284 +188,300 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
         </div>
       )}
 
-      {/* Owner visibility filter bar */}
-      {isOwner && space?.own_counts && section === 'home' && (
-        <div className="koharu-surface flex flex-wrap items-center gap-2 rounded-2xl p-3.5 text-xs">
-          <span className="px-1 font-semibold text-[hsl(var(--muted-foreground))]">我的可见性：</span>
-          {(
-            [
-              { k: '', label: `全部 (${space.own_counts.total})` },
-              { k: 'public', label: `公开 (${space.own_counts.public})` },
-              { k: 'team', label: `仅队内 (${space.own_counts.team})`, icon: Users },
-              { k: 'private', label: `仅自己可见 (${space.own_counts.private})`, icon: Lock },
-              { k: 'draft', label: `草稿 (${space.own_counts.draft})`, icon: FilePenLine },
-            ] as const
-          ).map((t) => {
-            const Icon = 'icon' in t ? t.icon : null
-            return (
+      {announcement && dismissed !== basePath + announcement && (
+        <aside className="flex items-center gap-3 rounded-2xl border border-pink-300/40 bg-gradient-to-r from-pink-300/20 to-orange-200/20 px-5 py-3 text-sm">
+          <strong className="shrink-0 text-[hsl(var(--primary))]">公告</strong>
+          <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{announcement}</span>
+          <button type="button" aria-label="关闭公告" onClick={() => setDismissed(basePath + announcement)}>✕</button>
+        </aside>
+      )}
+      {hidden && !isOwner ? (
+        <div className="koharu-surface space-y-5 rounded-2xl p-10 text-center">
+          <p>该博主暂未开放此模块</p>
+          <Link className="btn-shoka inline-block rounded-full px-5 py-2" to={basePath}>返回博主主页</Link>
+        </div>
+      ) : space && <>
+        {hidden && <p className="w-fit rounded-full bg-pink-300/20 px-4 py-2 text-sm">当前模块对访客已隐藏，仅你可见</p>}
+        {section === 'archives' && <WritingHeatmap author={authorKey} />}
+        {/* Owner visibility filter bar */}
+        {isOwner && space?.own_counts && section === 'home' && (
+          <div className="koharu-surface flex flex-wrap items-center gap-2 rounded-2xl p-3.5 text-xs">
+            <span className="px-1 font-semibold text-[hsl(var(--muted-foreground))]">我的可见性：</span>
+            {(
+              [
+                { k: '', label: `全部 (${space.own_counts.total})` },
+                { k: 'public', label: `公开 (${space.own_counts.public})` },
+                { k: 'team', label: `仅队内 (${space.own_counts.team})`, icon: Users },
+                { k: 'private', label: `仅自己可见 (${space.own_counts.private})`, icon: Lock },
+                { k: 'draft', label: `草稿 (${space.own_counts.draft})`, icon: FilePenLine },
+              ] as const
+            ).map((t) => {
+              const Icon = 'icon' in t ? t.icon : null
+              return (
+                <button
+                  key={t.k || 'all'}
+                  type="button"
+                  onClick={() => setSearchParams(t.k ? { visibility: t.k } : {})}
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-semibold transition ${
+                    visibility === t.k
+                      ? 'btn-shoka shadow-xs'
+                      : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]'
+                  }`}
+                >
+                  {Icon && <Icon className="h-3 w-3" />}
+                  {t.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Section: Home / Categories / Tags */}
+        {(section === 'home' || section === 'categories' || section === 'tags') && (
+          <div className="space-y-5">
+            {section === 'categories' && space && (
+              <div className="koharu-surface flex flex-wrap gap-2 rounded-2xl p-5">
+                {space.categories.map((c) => (
+                  <button
+                    key={c.name}
+                    type="button"
+                    onClick={() => setSearchParams(filterCat === c.name ? {} : { category: c.name })}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      filterCat === c.name ? 'btn-shoka' : 'bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]'
+                    }`}
+                  >
+                    {c.name} ({c.post_count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {section === 'tags' && space && (
+              <div className="koharu-surface flex flex-wrap gap-2 rounded-2xl p-5">
+                {space.tags.map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    onClick={() => setSearchParams(filterTag === t.name ? {} : { tag: t.name })}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                      filterTag === t.name ? 'btn-shoka' : 'bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]'
+                    }`}
+                  >
+                    #{t.name} ({t.post_count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {loading ? (
+              <div className="koharu-surface h-52 animate-pulse rounded-xl opacity-70" />
+            ) : posts && posts.items.length > 0 ? (
+              posts.items.map((p, idx) => (
+                <PostCard key={p.id} post={p} index={idx} showVisibility={isOwner} />
+              ))
+            ) : (
+              <div className="koharu-surface rounded-2xl py-16 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                暂时还没有文章
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Section: Archives Timeline */}
+        {section === 'archives' && (
+          <div className="koharu-surface space-y-6 rounded-2xl p-6 sm:p-8">
+            <h2 className="font-koharu-round text-xl font-bold">时间线归档</h2>
+            {posts && posts.items.length > 0 ? (
+              <div className="space-y-3 border-l-2 border-[hsl(var(--primary)/0.25)] pl-5">
+                {posts.items.map((p) => (
+                  <Link
+                    key={p.id}
+                    to={`/post/${encodeURIComponent(p.slug)}`}
+                    className="group relative flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 transition hover:bg-[hsl(var(--primary)/0.08)]"
+                  >
+                    <span className="absolute top-1/2 -left-[27px] h-3 w-3 -translate-y-1/2 rounded-full border-2 border-[hsl(var(--card))] bg-[hsl(var(--primary))]" />
+                    <span className="font-semibold group-hover:text-[hsl(var(--primary))]">{p.title}</span>
+                    <span className="font-mono text-xs text-[hsl(var(--muted-foreground))]">
+                      {formatDate(p.published_at || p.created_at)}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <p className="py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">暂无归档文章</p>
+            )}
+          </div>
+        )}
+
+        {/* Section: Moments */}
+        {section === 'moments' && (
+          <div className="space-y-4">
+            {moments.length > 0 ? (
+              moments.map((m) => (
+                <div key={m.id} className="koharu-surface space-y-3 rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-xs text-[hsl(var(--muted-foreground))]">
+                    <span>{formatDate(m.created_at)}</span>
+                    <div className="flex items-center gap-2">
+                      {m.mood && (
+                        <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-2.5 py-0.5 font-medium text-[hsl(var(--primary))]">
+                          {m.mood}
+                        </span>
+                      )}
+                      {m.visibility !== 'public' && (
+                        <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5">
+                          {m.visibility === 'private' ? '仅自己可见' : '仅队内'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.content}</p>
+                  {m.images.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {m.images.map((img, idx) => (
+                        <ImageLightbox
+                          key={idx}
+                          src={resolveAssetUrl(img) || img}
+                          alt=""
+                          className="h-36 w-full rounded-xl object-cover"
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            ) : (
+              <div className="koharu-surface rounded-2xl py-16 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                这位博主还没有发布杂谈 ✨
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Section: About */}
+        {section === 'about' && (
+          <div className="koharu-surface rounded-2xl p-6 sm:p-9">
+            {space?.profile.about_md ? (
+              <MarkdownRenderer content={space.profile.about_md} />
+            ) : (
+              <div className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                <p>你好！我是 {displayName}，USST XCPC 集训队成员。</p>
+                {isOwner && (
+                  <Link to="/settings" className="btn-shoka mt-4 inline-flex rounded-full px-5 py-2 text-xs font-semibold">
+                    去编辑我的「关于」页面
+                  </Link>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Section: Music Playlist */}
+        {section === 'music' && (
+          <div className="koharu-surface space-y-5 rounded-2xl p-6 sm:p-8">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
+                <Disc3 className="h-5 w-5 text-[hsl(var(--primary))]" />
+                {displayName} 的歌单
+              </h2>
               <button
-                key={t.k || 'all'}
                 type="button"
-                onClick={() => setSearchParams(t.k ? { visibility: t.k } : {})}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-semibold transition ${
-                  visibility === t.k
-                    ? 'btn-shoka shadow-xs'
-                    : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]'
-                }`}
+                onClick={() => setBgmOpen(true)}
+                className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
               >
-                {Icon && <Icon className="h-3 w-3" />}
-                {t.label}
+                <Play className="h-3.5 w-3.5" />
+                打开悬浮唱片播放器
               </button>
-            )
-          })}
-        </div>
-      )}
-
-      {/* Section: Home / Categories / Tags */}
-      {(section === 'home' || section === 'categories' || section === 'tags') && (
-        <div className="space-y-5">
-          {section === 'categories' && space && (
-            <div className="koharu-surface flex flex-wrap gap-2 rounded-2xl p-5">
-              {space.categories.map((c) => (
-                <button
-                  key={c.name}
-                  type="button"
-                  onClick={() => setSearchParams(filterCat === c.name ? {} : { category: c.name })}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                    filterCat === c.name ? 'btn-shoka' : 'bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]'
-                  }`}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(space?.profile.playlist?.length ? space.profile.playlist : DEFAULT_PLAYLIST).map((song, i) => (
+                <div
+                  key={song.id || i}
+                  className="flex items-center gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3.5 transition hover:border-[hsl(var(--primary)/0.45)]"
                 >
-                  {c.name} ({c.post_count})
-                </button>
-              ))}
-            </div>
-          )}
-
-          {section === 'tags' && space && (
-            <div className="koharu-surface flex flex-wrap gap-2 rounded-2xl p-5">
-              {space.tags.map((t) => (
-                <button
-                  key={t.name}
-                  type="button"
-                  onClick={() => setSearchParams(filterTag === t.name ? {} : { tag: t.name })}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                    filterTag === t.name ? 'btn-shoka' : 'bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]'
-                  }`}
-                >
-                  #{t.name} ({t.post_count})
-                </button>
-              ))}
-            </div>
-          )}
-
-          {loading ? (
-            <div className="koharu-surface h-52 animate-pulse rounded-xl opacity-70" />
-          ) : posts && posts.items.length > 0 ? (
-            posts.items.map((p, idx) => (
-              <PostCard key={p.id} post={p} index={idx} showVisibility={isOwner} />
-            ))
-          ) : (
-            <div className="koharu-surface rounded-2xl py-16 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              暂时还没有文章
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Section: Archives Timeline */}
-      {section === 'archives' && (
-        <div className="koharu-surface space-y-6 rounded-2xl p-6 sm:p-8">
-          <h2 className="font-koharu-round text-xl font-bold">时间线归档</h2>
-          {posts && posts.items.length > 0 ? (
-            <div className="space-y-3 border-l-2 border-[hsl(var(--primary)/0.25)] pl-5">
-              {posts.items.map((p) => (
-                <Link
-                  key={p.id}
-                  to={`/post/${encodeURIComponent(p.slug)}`}
-                  className="group relative flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 transition hover:bg-[hsl(var(--primary)/0.08)]"
-                >
-                  <span className="absolute top-1/2 -left-[27px] h-3 w-3 -translate-y-1/2 rounded-full border-2 border-[hsl(var(--card))] bg-[hsl(var(--primary))]" />
-                  <span className="font-semibold group-hover:text-[hsl(var(--primary))]">{p.title}</span>
-                  <span className="font-mono text-xs text-[hsl(var(--muted-foreground))]">
-                    {formatDate(p.published_at || p.created_at)}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <p className="py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">暂无归档文章</p>
-          )}
-        </div>
-      )}
-
-      {/* Section: Moments */}
-      {section === 'moments' && (
-        <div className="space-y-4">
-          {moments.length > 0 ? (
-            moments.map((m) => (
-              <div key={m.id} className="koharu-surface space-y-3 rounded-2xl p-5">
-                <div className="flex items-center justify-between text-xs text-[hsl(var(--muted-foreground))]">
-                  <span>{formatDate(m.created_at)}</span>
-                  <div className="flex items-center gap-2">
-                    {m.mood && (
-                      <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-2.5 py-0.5 font-medium text-[hsl(var(--primary))]">
-                        {m.mood}
-                      </span>
-                    )}
-                    {m.visibility !== 'public' && (
-                      <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5">
-                        {m.visibility === 'private' ? '仅自己可见' : '仅队内'}
-                      </span>
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-sm">
+                    <Music className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold">{song.title}</p>
+                    <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{song.artist}</p>
+                    {song.note && (
+                      <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{song.note}</p>
                     )}
                   </div>
                 </div>
-                <p className="whitespace-pre-wrap text-sm leading-relaxed">{m.content}</p>
-                {m.images.length > 0 && (
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {m.images.map((img, idx) => (
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Section: Bangumi Shelf */}
+        {section === 'bangumi' && (
+          <div className="koharu-surface space-y-5 rounded-2xl p-6 sm:p-8">
+            <div className="flex items-center justify-between">
+              <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
+                <Tv className="h-5 w-5 text-[hsl(var(--primary))]" />
+                {displayName} 的追番 / 书影音
+              </h2>
+              {isOwner && (
+                <Link to="/settings?tab=bangumi" className="text-xs font-semibold text-[hsl(var(--primary))] hover:underline">
+                  管理追番列表 →
+                </Link>
+              )}
+            </div>
+            {space?.profile.bangumi?.length ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {space.profile.bangumi.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
+                  >
+                    {item.cover_url ? (
                       <img
-                        key={idx}
-                        src={resolveAssetUrl(img) || img}
+                        src={resolveAssetUrl(item.cover_url) || item.cover_url}
                         alt=""
-                        className="h-36 w-full rounded-xl object-cover"
+                        className="h-24 w-18 shrink-0 rounded-lg object-cover"
                       />
-                    ))}
+                    ) : (
+                      <div className="flex h-24 w-18 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#ed6ea0]/25 to-[#60a5fa]/25 text-[hsl(var(--primary))]">
+                        <Tv className="h-6 w-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="truncate font-bold">{item.title}</h3>
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-600 dark:text-amber-300">
+                          <Star className="h-3 w-3 fill-current" />
+                          {item.score}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
+                        <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-2 py-0.5 font-medium text-[hsl(var(--primary))]">
+                          {item.status === 'watching' ? '在看' : item.status === 'watched' ? '看过' : '想看'}
+                        </span>
+                        {item.progress && <span>进度：{item.progress}</span>}
+                      </div>
+                      {item.comment && (
+                        <p className="line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">{item.comment}</p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="py-12 text-center text-sm text-[hsl(var(--muted-foreground))]">
+                还没有添加追番记录
+                {isOwner && (
+                  <div className="mt-4">
+                    <Link to="/settings?tab=bangumi" className="btn-shoka rounded-full px-5 py-2 text-xs font-semibold">
+                      添加第一部番剧
+                    </Link>
                   </div>
                 )}
               </div>
-            ))
-          ) : (
-            <div className="koharu-surface rounded-2xl py-16 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              这位博主还没有发布杂谈 ✨
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Section: About */}
-      {section === 'about' && (
-        <div className="koharu-surface rounded-2xl p-6 sm:p-9">
-          {space?.profile.about_md ? (
-            <MarkdownRenderer content={space.profile.about_md} />
-          ) : (
-            <div className="py-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              <p>你好！我是 {displayName}，USST XCPC 集训队成员。</p>
-              {isOwner && (
-                <Link to="/settings" className="btn-shoka mt-4 inline-flex rounded-full px-5 py-2 text-xs font-semibold">
-                  去编辑我的「关于」页面
-                </Link>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Section: Music Playlist */}
-      {section === 'music' && (
-        <div className="koharu-surface space-y-5 rounded-2xl p-6 sm:p-8">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
-              <Disc3 className="h-5 w-5 text-[hsl(var(--primary))]" />
-              {displayName} 的歌单
-            </h2>
-            <button
-              type="button"
-              onClick={() => setBgmOpen(true)}
-              className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
-            >
-              <Play className="h-3.5 w-3.5" />
-              打开悬浮唱片播放器
-            </button>
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {(space?.profile.playlist?.length ? space.profile.playlist : DEFAULT_PLAYLIST).map((song, i) => (
-              <div
-                key={song.id || i}
-                className="flex items-center gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3.5 transition hover:border-[hsl(var(--primary)/0.45)]"
-              >
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-sm">
-                  <Music className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold">{song.title}</p>
-                  <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{song.artist}</p>
-                  {song.note && (
-                    <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{song.note}</p>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Section: Bangumi Shelf */}
-      {section === 'bangumi' && (
-        <div className="koharu-surface space-y-5 rounded-2xl p-6 sm:p-8">
-          <div className="flex items-center justify-between">
-            <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
-              <Tv className="h-5 w-5 text-[hsl(var(--primary))]" />
-              {displayName} 的追番 / 书影音
-            </h2>
-            {isOwner && (
-              <Link to="/settings?tab=bangumi" className="text-xs font-semibold text-[hsl(var(--primary))] hover:underline">
-                管理追番列表 →
-              </Link>
             )}
           </div>
-          {space?.profile.bangumi?.length ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {space.profile.bangumi.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
-                >
-                  {item.cover_url ? (
-                    <img
-                      src={resolveAssetUrl(item.cover_url) || item.cover_url}
-                      alt=""
-                      className="h-24 w-18 shrink-0 rounded-lg object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-24 w-18 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#ed6ea0]/25 to-[#60a5fa]/25 text-[hsl(var(--primary))]">
-                      <Tv className="h-6 w-6" />
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="truncate font-bold">{item.title}</h3>
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-600 dark:text-amber-300">
-                        <Star className="h-3 w-3 fill-current" />
-                        {item.score}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                      <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-2 py-0.5 font-medium text-[hsl(var(--primary))]">
-                        {item.status === 'watching' ? '在看' : item.status === 'watched' ? '看过' : '想看'}
-                      </span>
-                      {item.progress && <span>进度：{item.progress}</span>}
-                    </div>
-                    {item.comment && (
-                      <p className="line-clamp-2 text-xs text-[hsl(var(--muted-foreground))]">{item.comment}</p>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="py-12 text-center text-sm text-[hsl(var(--muted-foreground))]">
-              还没有添加追番记录
-              {isOwner && (
-                <div className="mt-4">
-                  <Link to="/settings?tab=bangumi" className="btn-shoka rounded-full px-5 py-2 text-xs font-semibold">
-                    添加第一部番剧
-                  </Link>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </>}
     </TwoColumnLayout>
   )
 }

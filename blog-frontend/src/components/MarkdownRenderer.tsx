@@ -1,10 +1,11 @@
-import { isValidElement, useMemo, useState, type ReactNode } from 'react'
+import { ImageLightbox } from './ImageLightbox'
+import { isValidElement, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, Maximize2, X } from 'lucide-react'
 import { resolveAssetUrl } from '../api'
 import type { TocHeading } from './HomeSider'
 
@@ -52,17 +53,19 @@ function nodeText(node: ReactNode): string {
 }
 
 function MacCodeBlock({ language, rawCode, children }: { language: string; rawCode: string; children: ReactNode }) {
-  const [copied, setCopied] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [feedback, setFeedback] = useState('')
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(rawCode)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      setFeedback('已复制')
     } catch {
-      // ignore
+      setFeedback('复制失败')
     }
+    window.setTimeout(() => setFeedback(''), 1800)
   }
-  return (
+  const block = (expanded: boolean) => (
     <div className="koharu-code-block">
       <div className="koharu-code-toolbar">
         <div className="flex items-center gap-3">
@@ -75,18 +78,36 @@ function MacCodeBlock({ language, rawCode, children }: { language: string; rawCo
             {language || 'text'}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={copy}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
-        >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-          {copied ? '已复制' : '复制'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={copy}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
+          >
+            {feedback === '已复制' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            {feedback || '复制'}
+          </button>
+          <button type="button" aria-label={expanded ? '退出全屏' : '全屏代码'}
+            onClick={() => {
+              if (expanded) dialog.current?.close()
+              else {
+                setExpanded(true)
+                dialog.current?.showModal()
+              }
+            }}>
+            {expanded ? <X size={18} /> : <Maximize2 size={18} />}
+          </button>
+        </div>
       </div>
-      <pre>{children}</pre>
+      <pre className={expanded ? 'max-h-[80dvh]' : ''}>{children}</pre>
     </div>
   )
+  return <>
+    {block(false)}
+    <dialog onClose={() => setExpanded(false)} ref={dialog} aria-label="全屏代码" className="m-auto w-[96vw] max-w-none bg-transparent text-inherit backdrop:bg-black/70">
+      {expanded && block(true)}
+    </dialog>
+  </>
 }
 
 export function MarkdownRenderer({ content }: { content: string }) {
@@ -114,7 +135,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
       },
       img: ({ src, alt }) => {
         const resolved = resolveAssetUrl(src)
-        return resolved ? <img src={resolved} alt={alt || ''} loading="lazy" /> : null
+        return resolved ? <ImageLightbox src={resolved} alt={alt || ''} loading="lazy" /> : null
       },
       pre: ({ children }) => {
         let lang = 'text'

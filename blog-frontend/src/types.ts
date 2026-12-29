@@ -1,7 +1,7 @@
 export type BlogVisibility = 'public' | 'team' | 'private' | 'draft'
 export type MomentVisibility = 'public' | 'team' | 'private'
 export type BlogSortOption = 'latest' | 'hot' | 'likes' | 'updated'
-export type ClickEffectMode = 'sakura' | 'sparkle' | 'ripple' | 'off'
+export type ClickEffectMode = 'sakura' | 'sparkle' | 'ripple' | 'hearts' | 'off'
 export type PageBgMode = 'default' | 'wallpaper' | 'dots' | 'sakura-mesh'
 
 export interface UserSummary {
@@ -38,7 +38,18 @@ export interface BlogSocialLinks {
   website?: string | null
 }
 
+export type AmbientEffect = 'sakura' | 'snow' | 'firefly' | 'off'
+export type FontFamily = 'rounded' | 'sans' | 'serif' | 'kaiti' | 'mono' | 'custom'
+export type FontScale = 'compact' | 'standard' | 'large' | 'xlarge'
+export type ModuleKey = 'moments' | 'music' | 'bangumi' | 'about' | 'archives' | 'social' | 'stats'
+
 export interface BlogThemeConfig {
+  visible_modules?: Partial<Record<ModuleKey, boolean>>
+  announcement?: string | null
+  ambient_effect?: AmbientEffect
+  font_family?: FontFamily
+  custom_font?: string | null
+  font_scale?: FontScale
   bg_mode?: PageBgMode
   bg_image_url?: string | null
   bg_blur?: number
@@ -92,8 +103,9 @@ export interface BlogPostRef {
   title: string
   category: string
   published_at: string | null
-  created_at: string
-  author_name: string
+  cover_url?: string | null
+  created_at?: string
+  author_name?: string
 }
 
 export interface BlogPostSummary {
@@ -132,7 +144,7 @@ export interface BlogPostDetail extends BlogPostSummary {
   prev_post: BlogPostRef | null
   next_post: BlogPostRef | null
   series_posts: BlogPostRef[]
-  related_posts: BlogPostSummary[]
+  related_posts: BlogPostRef[]
 }
 
 export interface BlogListResponse {

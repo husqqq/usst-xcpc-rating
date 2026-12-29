@@ -40,6 +40,7 @@ export function HomePage() {
 
   useEffect(() => {
     setActiveSpaceTheme(myProfile?.theme_config ?? null)
+    return () => setActiveSpaceTheme(null)
   }, [myProfile?.theme_config, setActiveSpaceTheme])
 
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { AmbientEffects } from "./components/AmbientEffects"
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { ClickEffectsCanvas } from './components/ClickEffectsCanvas'
 import { AuthProvider } from './context/AuthContext'
@@ -17,6 +18,7 @@ export function App() {
   return (
     <AuthProvider>
       <KoharuProvider>
+        <AmbientEffects />
         <ClickEffectsCanvas />
         <BrowserRouter basename={BASENAME}>
           <Routes>

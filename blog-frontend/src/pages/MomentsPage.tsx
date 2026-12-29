@@ -1,3 +1,4 @@
+import { ImageLightbox } from '../components/ImageLightbox'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -194,7 +195,7 @@ export function MomentsPage() {
             <div className="flex flex-wrap gap-2">
               {images.map((url, idx) => (
                 <div key={idx} className="relative h-20 w-20 overflow-hidden rounded-xl border border-[hsl(var(--border))]">
-                  <img src={resolveAssetUrl(url) || url} alt="" className="h-full w-full object-cover" />
+                  <ImageLightbox src={resolveAssetUrl(url) || url} alt="" className="h-full w-full object-cover" />
                   <button
                     type="button"
                     onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
@@ -307,7 +308,7 @@ export function MomentsPage() {
                 {m.images.length > 0 && (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {m.images.map((url, idx) => (
-                      <img
+                      <ImageLightbox
                         key={idx}
                         src={resolveAssetUrl(url) || url}
                         alt=""

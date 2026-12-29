@@ -1,10 +1,10 @@
+import { ReaderSettings } from './ReaderSettings'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowUp,
   Disc3,
-  Flower2,
   MessageSquare,
   Moon,
   Music,
@@ -27,6 +27,11 @@ import { useKoharu, type MotionLevel } from '../context/KoharuContext'
 import type { BlogPostSummary, ClickEffectMode } from '../types'
 
 /* ── 1. FloatingGroup with Live SVG Reading Progress Ring ── */
+function ReadingProgressBar({ progress }: { progress: number }) {
+  return <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[90] h-[3px] origin-left bg-gradient-to-r from-[#ed6ea0] to-[#ec8c69] print:hidden"
+    style={{ transform: `scaleX(${progress})` }} />
+}
+
 export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?: boolean }) {
   const { user } = useAuth()
   const { dark, toggleDark, setSettingsOpen, bgmOpen, setBgmOpen } = useKoharu()
@@ -42,7 +47,14 @@ export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?:
     }
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
-    return () => window.removeEventListener('scroll', onScroll)
+    const observer = new ResizeObserver(onScroll)
+    observer.observe(document.body)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
   }, [])
 
   const r = 20
@@ -54,6 +66,7 @@ export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?:
 
   return (
     <div className="fixed right-4 bottom-5 z-40 flex flex-col items-center gap-2 sm:right-6">
+      <ReadingProgressBar progress={progress} />
       {expanded && (
         <div className="flex flex-col items-center gap-2">
           {user && (
@@ -155,8 +168,6 @@ export function SettingsDrawer() {
   const {
     dark,
     toggleDark,
-    petals,
-    setPetals,
     wave,
     setWave,
     clickEffect,
@@ -172,6 +183,7 @@ export function SettingsDrawer() {
   const clickOpts: { id: ClickEffectMode; label: string }[] = [
     { id: 'sakura', label: '樱花绽放' },
     { id: 'sparkle', label: '星光烟花' },
+    { id: 'hearts', label: '樱色爱心' },
     { id: 'ripple', label: '水波涟漪' },
     { id: 'off', label: '关闭' },
   ]
@@ -283,20 +295,8 @@ export function SettingsDrawer() {
             </div>
           </div>
 
-          {/* Switches */}
+          <ReaderSettings />
           <div className="space-y-3">
-            <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[hsl(var(--muted)/0.65)] px-3.5 py-2.5 text-xs font-medium">
-              <span className="flex items-center gap-2">
-                <Flower2 className="h-4 w-4 text-[hsl(var(--primary))]" />
-                头图飘落樱花
-              </span>
-              <input
-                type="checkbox"
-                checked={petals}
-                onChange={(e) => setPetals(e.target.checked)}
-                className="h-4 w-4 accent-[#e9546b]"
-              />
-            </label>
             <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[hsl(var(--muted)/0.65)] px-3.5 py-2.5 text-xs font-medium">
               <span className="flex items-center gap-2">
                 <Waves className="h-4 w-4 text-[hsl(var(--primary))]" />

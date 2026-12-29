@@ -13,7 +13,7 @@ interface Particle {
   rotation: number
   vr: number
   color: string
-  kind: 'petal' | 'sparkle' | 'ring'
+  kind: 'petal' | 'sparkle' | 'ring' | 'heart'
 }
 
 const SAKURA_COLORS = ['#ffb3ce', '#f472b6', '#ed6ea0', '#ffd6e7', '#ec8c69']
@@ -25,8 +25,15 @@ export function ClickEffectsCanvas() {
   const particlesRef = useRef<Particle[]>([])
   const rafRef = useRef<number | null>(null)
 
+  const effectRef = useRef(clickEffect)
+  const motionRef = useRef(motionLevel)
   useEffect(() => {
-    if (clickEffect === 'off' || motionLevel === 'reduced') return
+    effectRef.current = clickEffect
+    motionRef.current = motionLevel
+    if (clickEffect === 'off' || motionLevel === 'reduced') particlesRef.current.length = 0
+  }, [clickEffect, motionLevel])
+
+  useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
@@ -70,7 +77,7 @@ export function ClickEffectsCanvas() {
 
         p.x += p.vx
         p.y += p.vy
-        p.vy += p.kind === 'petal' ? 0.065 : 0.09
+        p.vy += p.kind === 'heart' ? -0.015 : p.kind === 'petal' ? 0.065 : 0.09
         p.vx *= 0.985
         p.rotation += p.vr
 
@@ -80,7 +87,14 @@ export function ClickEffectsCanvas() {
         ctx.globalAlpha = p.alpha
         ctx.fillStyle = p.color
 
-        if (p.kind === 'petal') {
+        if (p.kind === 'heart') {
+          ctx.scale(p.size, p.size)
+          ctx.beginPath()
+          ctx.moveTo(0, 1)
+          ctx.bezierCurveTo(-2, -0.4, -0.6, -1.6, 0, -0.65)
+          ctx.bezierCurveTo(0.6, -1.6, 2, -0.4, 0, 1)
+          ctx.fill()
+        } else if (p.kind === 'petal') {
           ctx.beginPath()
           ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2)
           ctx.fill()
@@ -106,11 +120,22 @@ export function ClickEffectsCanvas() {
     }
 
     const spawn = (e: PointerEvent) => {
+      const clickEffect = effectRef.current
+      if (clickEffect === 'off' || motionRef.current === 'reduced') return
       const x = e.clientX
       const y = e.clientY
       const list = particlesRef.current
 
-      if (clickEffect === 'ripple') {
+      if (clickEffect === 'hearts') {
+        for (let i = 0; i < 8; i++) {
+          list.push({
+            x, y, vx: Math.random() * 4 - 2, vy: -1 - Math.random() * 2,
+            size: 4 + Math.random() * 5, alpha: 1, life: 0, maxLife: 55,
+            rotation: 0, vr: (Math.random() - 0.5) * 0.025,
+            color: SAKURA_COLORS[i % SAKURA_COLORS.length], kind: 'heart',
+          })
+        }
+      } else if (clickEffect === 'ripple') {
         list.push(
           { x, y, vx: 0, vy: 0, size: 6, alpha: 1, life: 0, maxLife: 34, rotation: 0, vr: 0, color: '#ed6ea0', kind: 'ring' },
           { x, y, vx: 0, vy: 0, size: 1, alpha: 0.9, life: -4, maxLife: 42, rotation: 0, vr: 0, color: '#38a1db', kind: 'ring' }
@@ -171,10 +196,10 @@ export function ClickEffectsCanvas() {
       window.removeEventListener('resize', resize)
       window.removeEventListener('pointerdown', spawn)
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+      particlesRef.current.length = 0
     }
-  }, [clickEffect, motionLevel])
-
-  if (clickEffect === 'off' || motionLevel === 'reduced') return null
+  }, [])
 
   return (
     <canvas

@@ -7,6 +7,7 @@ import type {
   BlogOverviewResponse,
   BlogPostDetail,
   BlogPostPayload,
+  BlogPostSummary,
   BlogProfile,
   BlogSortOption,
   BlogVisibility,
@@ -125,6 +126,14 @@ export interface ListPostsParams {
 }
 
 export const api = {
+  randomPosts(slug: string) {
+    return request<{ items: BlogPostSummary[] }>(`/api/blogs/random?exclude_slug=${encodeURIComponent(slug)}&limit=3`)
+  },
+  activity(author?: string) {
+    const query = author ? '?author=' + encodeURIComponent(author) : ''
+    return request<{ days: { date: string; count: number }[]; total: number }>('/api/blogs/activity' + query)
+  },
+
   // Auth & Account (shared with USST XCPC backend)
   login(username: string, password: string): Promise<{ access_token: string; user: UserSummary }> {
     return request('/api/auth/login', {

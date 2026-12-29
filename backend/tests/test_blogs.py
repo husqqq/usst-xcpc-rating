@@ -1,9 +1,10 @@
 """Blog Garden integration tests against the migrated local PostgreSQL fixture."""
+from datetime import datetime, time, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
 from app.database import SessionLocal
-from app.models import User
+from app.models import BlogPost, User, utcnow
 from app.security import create_access_token
 
 ROOT = "/api/blogs"
@@ -115,7 +116,7 @@ def test_comments(client, actors):
 
 def test_images_and_validation(client, actors):
     me = actors[0]
-    for slug in "overview new mine u images authors comments moments profile archives categories tags about music bangumi settings studio login".split():
+    for slug in "overview random activity new mine u images authors comments moments profile archives categories tags about music bangumi settings studio login".split():
         assert client.post(ROOT, headers=me, json={"title": "T", "slug": slug}).status_code == 422
     for key in ("cover_url", "related_problem_url"):
         assert client.post(ROOT, headers=me, json={"title": "T", key: "javascript:alert(1)"}).status_code == 422
@@ -188,3 +189,113 @@ def test_moments(client, actors):
     for invalid in (dict(images=["javascript:x"]), dict(images=["https://a.com"] * 10),
                     dict(tags=["a"] * 7), dict(visibility="draft"), dict(content=" ")):
         assert client.post(path, headers=me, json={**data, **invalid}).status_code == 422
+
+
+def test_theme_personalization(client, actors):
+    path = ROOT + "/profile/me"
+
+    def patch(**theme):
+        response = client.patch(path, headers=actors[0], json={"theme_config": theme})
+        assert response.status_code == 200, response.text
+        return response.json()["theme_config"]
+
+    assert patch(petals_enabled=False)["ambient_effect"] == "off"
+    settings = dict(font_family="custom", font_scale="xlarge", ambient_effect="firefly",
+                    click_effect="hearts", announcement="欢迎来访")
+    patch(**settings, custom_font="  Noto Serif 中文;{}<>  ", visible_modules={"music": False})
+    updated = patch(visible_modules={"bangumi": False})
+    assert settings.items() <= updated.items()
+    assert updated["custom_font"] == "Noto Serif 中文"
+    assert updated["visible_modules"] == dict(moments=True, music=False, bangumi=False,
+                                              about=True, archives=True, social=True, stats=True)
+    assert patch(announcement=None)["announcement"] is None
+    assert patch(petals_enabled=True)["ambient_effect"] == "firefly"
+    assert patch(petals_enabled=False)["ambient_effect"] == "off"
+    assert patch(petals_enabled=True)["ambient_effect"] == "sakura"
+    assert patch(petals_enabled=False, ambient_effect="snow")["ambient_effect"] == "snow"
+
+
+def test_random_posts(client, actors):
+    for visibility in ("public", "team", "private", "draft"):
+        create(client, actors[0], visibility, slug="post-" + visibility)
+    path = ROOT + "/random"
+    for headers, expected in (({}, {"public"}), (actors[0], {"public", "team"})):
+        items = client.get(path, headers=headers).json()["items"]
+        assert {post["visibility"] for post in items} == expected
+        assert all("content_md" not in post for post in items)
+        items = client.get(path, headers=headers, params={"exclude_slug": "post-public"}).json()["items"]
+        assert {post["visibility"] for post in items} == expected - {"public"}
+    assert len(client.get(path + "?limit=1", headers=actors[0]).json()["items"]) == 1
+    assert client.get(path + "?limit=11").status_code == 422
+
+
+def test_activity(client, actors):
+    me, other, _ = actors
+    zone = timezone(timedelta(hours=8))
+    today = utcnow().astimezone(zone).date()
+    midnight = datetime.combine(today, time.min, zone)
+    first = midnight - timedelta(days=364)
+    posts = [create(client, me, visibility) for visibility in ("public", "team", "private", "draft")]
+    fallback = create(client, other)
+    expired = create(client, other)
+    with SessionLocal() as db:
+        for post in posts:
+            db.get(BlogPost, post["id"]).published_at = first
+        row = db.get(BlogPost, fallback["id"])
+        row.published_at = None
+        row.created_at = midnight - timedelta(seconds=1)
+        db.get(BlogPost, expired["id"]).published_at = first - timedelta(seconds=1)
+        db.commit()
+    path = ROOT + "/activity"
+    yesterday = {"date": (today - timedelta(days=1)).isoformat(), "count": 1}
+    for headers, count in (({}, 1), (me, 2)):
+        day = {"date": first.date().isoformat(), "count": count}
+        assert client.get(path, headers=headers).json() == {"days": [day, yesterday], "total": count + 1}
+        assert client.get(path + "?author=1001", headers=headers).json() == {"days": [day], "total": count}
+
+
+def test_clear_profile_fields(client, actors):
+    path = ROOT + "/profile/me"
+    response = client.patch(path, headers=actors[0], json={
+        "playlist": [dict(id="1", title="Song", artist="A", note=None),
+                     dict(id="2", title="Other", artist=None, note="  text  ")],
+        "bangumi": [dict(id=1, title="Series", comment=None, progress=None)],
+        "social_links": {"github": None, "bilibili": "", "email": "  "},
+    })
+    assert response.status_code == 200, response.text
+    profile = response.json()
+    assert profile["playlist"][0]["note"] == ""
+    assert profile["playlist"][1]["artist"] == ""
+    assert profile["playlist"][1]["note"] == "text"
+    assert profile["bangumi"][0]["comment"] == profile["bangumi"][0]["progress"] == ""
+    assert profile["social_links"] == {}
+    assert client.patch(path, headers=actors[0], json={
+        "playlist": [dict(id=1, title="Song", note="x" * 201)]
+    }).status_code == 422
+
+
+def test_hidden_author_modules(client, actors):
+    me, other, admin = actors
+    modules = dict(music=False, bangumi=False, about=False, social=False, moments=False)
+    response = client.patch(ROOT + "/profile/me", headers=me, json={
+        "theme_config": {"visible_modules": modules},
+        "playlist": [dict(id=1, title="Song")],
+        "bangumi": [dict(id=2, title="Series")],
+        "social_links": {"github": "https://github.com/example"},
+        "about_md": "Hello",
+    })
+    assert response.status_code == 200, response.text
+    assert client.post(ROOT + "/moments", headers=me, json={"content": "Hi"}).status_code == 201
+    author = ROOT + "/authors/1001"
+    feed = ROOT + "/moments?author=1001&page_size=3"
+    for headers in ({}, other, admin):
+        data = client.get(author, headers=headers).json()
+        assert data["moment_count"] == 0
+        for key, empty in dict(playlist=[], bangumi=[], social_links={}, about_md="").items():
+            assert data["profile"][key] == empty
+        assert client.get(feed, headers=headers).json() == dict(
+            items=[], total=0, page=1, page_size=3, total_pages=0)
+    owner = client.get(author, headers=me).json()
+    assert owner["profile"] == response.json()
+    assert owner["moment_count"] == 1
+    assert client.get(feed, headers=me).json()["items"][0]["content"] == "Hi"
