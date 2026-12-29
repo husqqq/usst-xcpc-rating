@@ -111,7 +111,10 @@ html {
 
 body {
   margin: 0;
-  font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-family: "M PLUS Rounded 1c", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  letter-spacing: 0.02em;
   background: var(--gradient-bg);
   color: hsl(var(--foreground));
   min-height: 100vh;
@@ -128,7 +131,7 @@ body {
   inset-inline: 0;
   top: 0;
   z-index: 40;
-  padding-block: 0.65rem;
+  padding-block: 0.85rem;
   color: #ffffff;
   user-select: none;
   transition: translate 480ms var(--ease-out-expo), color 320ms var(--ease-out-quart);
@@ -338,11 +341,11 @@ html.motion-off .wave-wrap .parallax > use {
 .sider-column {
   --sider-surface: var(--gradient-bg-start);
   position: sticky;
-  top: 4.75rem;
+  top: 5.25rem;
   align-self: flex-start;
-  width: 16.5rem;
+  width: 17.5rem;
   flex-shrink: 0;
-  padding: 0 1.25rem 2rem 0.5rem;
+  padding: 0 1.5rem 2.5rem 0.5rem;
 }
 
 .sider-column::after {
@@ -363,8 +366,8 @@ html.motion-off .wave-wrap .parallax > use {
 
 .home-avatar {
   position: relative;
-  width: 7.5rem;
-  height: 7.5rem;
+  width: 8rem;
+  height: 8rem;
   border-radius: 9999px;
   box-shadow:
     0 0 0 3px var(--sider-surface),
@@ -475,9 +478,9 @@ html.motion-off .wave-wrap .parallax > use {
 .home-nav {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  margin-top: 1.15rem;
-  padding-top: 1.1rem;
+  gap: 0.3rem;
+  margin-top: 1.35rem;
+  padding-top: 1.25rem;
   border-top: 1px solid hsl(var(--border) / 0.8);
 }
 
@@ -486,14 +489,15 @@ html.motion-off .wave-wrap .parallax > use {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.8rem;
+  gap: 0.9rem;
   width: 100%;
-  min-height: 2.75rem;
-  padding-inline: 0.9rem;
-  border-radius: 0.875rem;
-  color: hsl(var(--foreground) / 0.74);
-  font-size: 0.9375rem;
-  letter-spacing: 0.02em;
+  min-height: 3.1rem;
+  padding-inline: 1rem;
+  border-radius: 0.95rem;
+  color: hsl(var(--foreground) / 0.78);
+  font-size: 1.03rem;
+  font-weight: 500;
+  letter-spacing: 0.025em;
   transition:
     background-color 200ms var(--ease-out-quart),
     color 200ms var(--ease-out-quart),
@@ -549,8 +553,8 @@ html.motion-off .wave-wrap .parallax > use {
 .home-nav-child {
   margin-inline-start: 0.75rem;
   width: calc(100% - 0.75rem);
-  min-height: 2.45rem;
-  font-size: 0.875rem;
+  min-height: 2.75rem;
+  font-size: 0.96rem;
 }
 
 .home-nav-child[aria-current="page"] {
@@ -656,7 +660,7 @@ html.motion-off .wave-wrap .parallax > use {
 .flip-card {
   position: relative;
   perspective: 1100px;
-  height: 13.75rem;
+  height: 15.25rem;
 }
 
 .flip-card-inner {
@@ -766,8 +770,8 @@ html.motion-off .wave-wrap .parallax > use {
 /* ── Shoka Markdown Prose & Mac Code Block ── */
 .koharu-prose {
   color: hsl(var(--foreground));
-  font-size: 1.02rem;
-  line-height: 1.85;
+  font-size: 1.08rem;
+  line-height: 1.9;
   word-break: break-word;
 }
 

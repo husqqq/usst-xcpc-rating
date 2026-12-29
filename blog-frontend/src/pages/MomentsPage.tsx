@@ -283,7 +283,7 @@ export function MomentsPage() {
                       <p className="text-sm font-bold hover:text-[hsl(var(--primary))]">
                         {m.author.nickname || m.author.display_name}
                       </p>
-                      <p className="text-[11px] text-[hsl(var(--muted-foreground))] tabular-nums">
+                      <p className="text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
                         {formatDateTime(m.created_at)}
                       </p>
                     </div>
@@ -295,7 +295,7 @@ export function MomentsPage() {
                       </span>
                     )}
                     {m.visibility !== 'public' && (
-                      <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[11px]">
+                      <span className="rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-xs">
                         {m.visibility === 'private' ? '仅自己可见' : '仅队内'}
                       </span>
                     )}

@@ -191,7 +191,7 @@ export function HomePage() {
                     <p className="truncate text-sm font-bold group-hover:text-[hsl(var(--primary))]">
                       {name}
                     </p>
-                    <p className="truncate text-[11px] text-[hsl(var(--muted-foreground))] tabular-nums">
+                    <p className="truncate text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
                       {item.post_count} 篇 · {item.total_likes} 赞
                     </p>
                   </div>

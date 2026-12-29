@@ -213,7 +213,7 @@ export function PostDetailPage() {
           {authorAvatar ? (
             <img src={authorAvatar} alt="" className="h-5 w-5 rounded-full object-cover" />
           ) : (
-            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#ed6ea0] text-[10px] font-bold">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#ed6ea0] text-xs font-bold">
               {(post.author.nickname || post.author.display_name).slice(0, 1)}
             </span>
           )}

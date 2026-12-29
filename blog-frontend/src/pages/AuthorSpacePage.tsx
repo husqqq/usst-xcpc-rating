@@ -375,7 +375,7 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
                   <p className="truncate text-sm font-bold">{song.title}</p>
                   <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{song.artist}</p>
                   {song.note && (
-                    <p className="mt-0.5 truncate text-[11px] text-[hsl(var(--primary))]">{song.note}</p>
+                    <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{song.note}</p>
                   )}
                 </div>
               </div>
@@ -419,12 +419,12 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="truncate font-bold">{item.title}</h3>
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-300">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-600 dark:text-amber-300">
                         <Star className="h-3 w-3 fill-current" />
                         {item.score}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] text-[hsl(var(--muted-foreground))]">
+                    <div className="flex items-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
                       <span className="rounded-full bg-[hsl(var(--primary)/0.12)] px-2 py-0.5 font-medium text-[hsl(var(--primary))]">
                         {item.status === 'watching' ? '在看' : item.status === 'watched' ? '看过' : '想看'}
                       </span>

@@ -292,7 +292,7 @@ export function PersonalSettingsPage() {
                       <img src={p.url} alt={p.name} className="h-24 w-full object-cover" />
                       <div className="bg-[hsl(var(--card))] px-2.5 py-1.5">
                         <p className="text-xs font-bold">{p.name}</p>
-                        <p className="text-[10px] text-[hsl(var(--muted-foreground))]">{p.tag}</p>
+                        <p className="text-xs text-[hsl(var(--muted-foreground))]">{p.tag}</p>
                       </div>
                     </button>
                   )

@@ -370,7 +370,7 @@ export function SearchDialog() {
           <button
             type="button"
             onClick={() => setSearchOpen(false)}
-            className="rounded-lg bg-[hsl(var(--muted))] px-2 py-0.5 font-mono text-[11px] text-[hsl(var(--muted-foreground))]"
+            className="rounded-lg bg-[hsl(var(--muted))] px-2 py-0.5 font-mono text-xs text-[hsl(var(--muted-foreground))]"
           >
             ESC
           </button>
@@ -397,7 +397,7 @@ export function SearchDialog() {
                     <span className="line-clamp-1 text-sm font-semibold text-[hsl(var(--foreground))]">
                       {post.title}
                     </span>
-                    <span className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-[10px] font-medium text-[hsl(var(--primary))]">
+                    <span className="shrink-0 rounded-full bg-[hsl(var(--muted))] px-2 py-0.5 text-xs font-medium text-[hsl(var(--primary))]">
                       {post.category}
                     </span>
                   </div>
@@ -568,7 +568,7 @@ export function GlobalBGMPlayer() {
             }`}
           >
             <span className="truncate">{track.title}</span>
-            <span className="ml-2 shrink-0 text-[10px] opacity-75">{track.artist}</span>
+            <span className="ml-2 shrink-0 text-xs opacity-75">{track.artist}</span>
           </button>
         ))}
       </div>

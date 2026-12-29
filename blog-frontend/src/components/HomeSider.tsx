@@ -234,10 +234,10 @@ export function HomeSider({
           )}
         </div>
 
-        <h2 className="font-koharu-round text-lg font-bold tracking-wide text-[hsl(var(--foreground))]">
+        <h2 className="font-koharu-round text-xl font-bold tracking-wide text-[hsl(var(--foreground))]">
           {displayName}
         </h2>
-        <p className="mt-1.5 max-w-[220px] text-[13px] leading-relaxed text-[hsl(var(--muted-foreground))]">
+        <p className="mt-2 max-w-[240px] text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
           {displayBio}
         </p>
 
@@ -246,19 +246,19 @@ export function HomeSider({
         {/* 3-Column Hairline Stats */}
         <div className="home-stats w-full">
           <Link to={archivesPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-lg font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
+            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
               {stats.articles}
             </span>
             <span className="text-xs text-[hsl(var(--muted-foreground))]">文章</span>
           </Link>
           <Link to={categoriesPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-lg font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
+            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
               {stats.categories}
             </span>
             <span className="text-xs text-[hsl(var(--muted-foreground))]">分类</span>
           </Link>
           <Link to={tagsPath} onClick={onNavigate} className="home-stat group">
-            <span className="text-lg font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
+            <span className="text-xl font-bold text-[hsl(var(--foreground))] tabular-nums transition group-hover:text-[hsl(var(--primary))]">
               {stats.tags}
             </span>
             <span className="text-xs text-[hsl(var(--muted-foreground))]">标签</span>

@@ -71,7 +71,7 @@ function MacCodeBlock({ language, rawCode, children }: { language: string; rawCo
             <span className="h-3 w-3 rounded-full bg-[#ffbd2e]" />
             <span className="h-3 w-3 rounded-full bg-[#27c93f]" />
           </div>
-          <span className="font-mono text-[11px] font-semibold tracking-wider text-[hsl(var(--muted-foreground))] uppercase">
+          <span className="font-mono text-xs font-semibold tracking-wider text-[hsl(var(--muted-foreground))] uppercase">
             {language || 'text'}
           </span>
         </div>

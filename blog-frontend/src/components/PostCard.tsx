@@ -71,7 +71,7 @@ export function PostCard({
 
   return (
     <article
-      className="post-item-card motion-rise group relative flex flex-col overflow-hidden rounded-xl md:min-h-[216px] md:flex-row"
+      className="post-item-card motion-rise group relative flex flex-col overflow-hidden rounded-xl md:min-h-[248px] md:flex-row"
       style={{ '--i': Math.min(index, 5) } as React.CSSProperties}
     >
       {/* Alternating Diagonal Clip-Path Anime Cover */}
@@ -92,12 +92,12 @@ export function PostCard({
         {(post.is_pinned || post.is_featured) && (
           <div className={`absolute top-2.5 z-10 flex gap-1.5 ${leftClip ? 'left-2.5' : 'right-2.5'}`}>
             {post.is_pinned && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#e9546b]/90 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#e9546b]/90 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-sm">
                 <Pin className="h-3 w-3" /> 置顶
               </span>
             )}
             {post.is_featured && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-sm">
                 <Sparkles className="h-3 w-3" /> 精华
               </span>
             )}
@@ -122,7 +122,7 @@ export function PostCard({
                 {avatarSrc ? (
                   <img src={avatarSrc} alt="" className="h-5 w-5 rounded-full object-cover" />
                 ) : (
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-[10px] font-bold text-white">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
                     {(post.author.nickname || post.author.display_name).slice(0, 1)}
                   </span>
                 )}
@@ -157,21 +157,21 @@ export function PostCard({
           {/* Title + Visibility */}
           <div className="flex items-center gap-2">
             <Link to={href} className="min-w-0 flex-1">
-              <h2 className="line-clamp-1 font-koharu-round text-xl font-bold text-[hsl(var(--primary))] transition-colors hover:text-[var(--color-blue)]">
+              <h2 className="line-clamp-1 font-koharu-round text-2xl font-bold text-[hsl(var(--primary))] transition-colors hover:text-[var(--color-blue)]">
                 {post.title}
               </h2>
             </Link>
             {(showVisibility || post.visibility !== 'public') && (
-              <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${vis.cls}`}>
-                {post.visibility === 'private' && <Lock className="h-3 w-3" />}
-                {post.visibility === 'team' && <Users className="h-3 w-3" />}
-                {post.visibility === 'draft' && <FilePenLine className="h-3 w-3" />}
+              <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
+                {post.visibility === 'private' && <Lock className="h-3.5 w-3.5" />}
+                {post.visibility === 'team' && <Users className="h-3.5 w-3.5" />}
+                {post.visibility === 'draft' && <FilePenLine className="h-3.5 w-3.5" />}
                 {vis.label}
               </span>
             )}
           </div>
 
-          <p className="line-clamp-3 min-h-[3.9rem] text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+          <p className="line-clamp-3 min-h-[4.5rem] text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
             {post.summary || '点击阅读完整内容、代码模板与讨论。'}
           </p>
         </div>
@@ -209,7 +209,7 @@ export function PostCard({
         {/* Tucked Shoka Corner `more...` Button */}
         <Link
           to={href}
-          className={`btn-shoka absolute bottom-0 px-4 py-1.5 text-xs font-semibold tracking-wide ${
+          className={`btn-shoka absolute bottom-0 px-5 py-2 text-sm font-semibold tracking-wide ${
             leftClip
               ? 'right-0 rounded-tl-2xl rounded-br-xl md:group-hover:translate-x-1'
               : 'right-0 rounded-tl-2xl rounded-br-xl md:right-auto md:left-0 md:rounded-tl-none md:rounded-tr-2xl md:rounded-br-none md:rounded-bl-xl md:group-hover:-translate-x-1'

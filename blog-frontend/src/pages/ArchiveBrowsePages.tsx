@@ -270,7 +270,7 @@ export function BloggersPage() {
                     {name}
                   </h3>
                   {item.author.grade && (
-                    <span className="shrink-0 rounded-full bg-[hsl(var(--primary)/0.12)] px-2.5 py-0.5 text-[11px] font-semibold text-[hsl(var(--primary))]">
+                    <span className="shrink-0 rounded-full bg-[hsl(var(--primary)/0.12)] px-2.5 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
                       {item.author.grade}
                     </span>
                   )}

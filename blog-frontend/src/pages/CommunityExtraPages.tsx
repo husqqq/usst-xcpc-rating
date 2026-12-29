@@ -132,7 +132,7 @@ export function MusicHubPage() {
               <div className="min-w-0 flex-1">
                 <p className="truncate font-bold">{s.title}</p>
                 <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{s.artist}</p>
-                {s.note && <p className="mt-0.5 truncate text-[11px] text-[hsl(var(--primary))]">{s.note}</p>}
+                {s.note && <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{s.note}</p>}
               </div>
             </div>
           ))}

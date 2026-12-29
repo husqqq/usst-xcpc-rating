@@ -75,14 +75,14 @@ export function SiteHeader({
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path)
 
   const navBtnClass = (active: boolean) =>
-    `relative flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-all duration-200 ${
+    `relative flex items-center gap-1.5 rounded-full px-4 py-2 text-base font-medium transition-all duration-200 ${
       active
         ? scrolled
           ? 'bg-[hsl(var(--primary)/0.14)] text-[hsl(var(--primary))] font-semibold'
           : 'bg-white/22 text-white font-semibold'
         : scrolled
-          ? 'text-[hsl(var(--foreground)/0.8)] hover:bg-[hsl(var(--primary)/0.1)] hover:text-[hsl(var(--primary))]'
-          : 'text-white/92 hover:bg-white/16 hover:text-white'
+          ? 'text-[hsl(var(--foreground)/0.85)] hover:bg-[hsl(var(--primary)/0.1)] hover:text-[hsl(var(--primary))]'
+          : 'text-white/95 hover:bg-white/16 hover:text-white'
     }`
 
   const myKey = user ? user.student_id || user.username : ''
@@ -120,10 +120,10 @@ export function SiteHeader({
                 </svg>
               </span>
               <span className="flex flex-col leading-tight">
-                <span className="font-koharu-round text-base font-bold tracking-wide">
+                <span className="font-koharu-round text-lg font-bold tracking-wide">
                   {siteTitle}
                 </span>
-                <span className="text-[10px] tracking-[0.16em] opacity-75 uppercase">
+                <span className="text-xs tracking-[0.14em] opacity-80 uppercase">
                   {siteSub}
                 </span>
               </span>
@@ -133,11 +133,11 @@ export function SiteHeader({
           {/* Center: Desktop Nav */}
           <nav className="hidden items-center gap-1 lg:flex" aria-label="主导航">
             <Link to="/" className={navBtnClass(isActive('/'))}>
-              <Home className="h-3.5 w-3.5" />
+              <Home className="h-4 w-4" />
               首页
             </Link>
             <Link to="/moments" className={navBtnClass(isActive('/moments'))}>
-              <MessageSquareHeart className="h-3.5 w-3.5" />
+              <MessageSquareHeart className="h-4 w-4" />
               杂谈
             </Link>
 
@@ -260,16 +260,16 @@ export function SiteHeader({
                 <button
                   type="button"
                   onClick={() => setUserMenuOpen((v) => !v)}
-                  className="flex items-center gap-2 rounded-full border border-white/25 bg-white/15 py-1 pr-3 pl-1 text-xs font-semibold backdrop-blur-md transition hover:bg-white/25"
+                  className="flex items-center gap-2 rounded-full border border-white/25 bg-white/15 py-1.5 pr-4 pl-1.5 text-sm font-semibold backdrop-blur-md transition hover:bg-white/25"
                 >
                   {avatarSrc ? (
-                    <img src={avatarSrc} alt="" className="h-6 w-6 rounded-full object-cover" />
+                    <img src={avatarSrc} alt="" className="h-7 w-7 rounded-full object-cover" />
                   ) : (
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-[11px] font-bold text-white">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
                       {(myProfile?.nickname || user.display_name).slice(0, 1)}
                     </span>
                   )}
-                  <span className="hidden max-w-[84px] truncate sm:inline">
+                  <span className="hidden max-w-[100px] truncate sm:inline">
                     {myProfile?.nickname || user.display_name}
                   </span>
                 </button>
@@ -322,9 +322,9 @@ export function SiteHeader({
             ) : (
               <Link
                 to="/login"
-                className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold shadow-sm"
+                className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-semibold shadow-sm"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-4 w-4" />
                 登录
               </Link>
             )}

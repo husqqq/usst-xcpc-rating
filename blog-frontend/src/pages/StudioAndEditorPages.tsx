@@ -192,10 +192,10 @@ export function StudioPage() {
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${vis.cls}`}>
+                    <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
                       {vis.label}
                     </span>
-                    <span className="rounded-full bg-[hsl(var(--muted))] px-2.5 py-0.5 text-[11px]">
+                    <span className="rounded-full bg-[hsl(var(--muted))] px-2.5 py-0.5 text-xs">
                       {p.category}
                     </span>
                   </div>
@@ -455,7 +455,7 @@ export function WritePostPage() {
                   <span className="flex items-center gap-1.5 text-sm font-bold">
                     <Icon className="h-4 w-4 text-[hsl(var(--primary))]" /> {v.label}
                   </span>
-                  <span className="mt-1 text-[11px] text-[hsl(var(--muted-foreground))]">{v.desc}</span>
+                  <span className="mt-1 text-xs text-[hsl(var(--muted-foreground))]">{v.desc}</span>
                 </button>
               )
             })}
@@ -476,7 +476,7 @@ export function WritePostPage() {
                     key={c}
                     type="button"
                     onClick={() => setCategory(c)}
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] ${
+                    className={`rounded-full px-2.5 py-0.5 text-xs ${
                       category === c ? 'btn-shoka' : 'bg-[hsl(var(--muted))]'
                     }`}
                   >

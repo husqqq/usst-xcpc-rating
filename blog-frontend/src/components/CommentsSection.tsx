@@ -110,7 +110,7 @@ export function CommentsSection({
                   {c.author.nickname || c.author.display_name}
                 </Link>
                 {c.author.id === postAuthorId && (
-                  <span className="rounded-full bg-[hsl(var(--primary)/0.14)] px-2 py-0.5 text-[10px] font-semibold text-[hsl(var(--primary))]">
+                  <span className="rounded-full bg-[hsl(var(--primary)/0.14)] px-2 py-0.5 text-xs font-semibold text-[hsl(var(--primary))]">
                     博主
                   </span>
                 )}
@@ -120,7 +120,7 @@ export function CommentsSection({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[hsl(var(--muted-foreground))] tabular-nums">
+              <p className="text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
                 {formatDateTime(c.created_at)}
               </p>
             </div>
