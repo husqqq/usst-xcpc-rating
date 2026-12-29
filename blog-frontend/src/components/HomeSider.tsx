@@ -8,6 +8,7 @@ import {
   Github,
   Globe,
   Home,
+  Image as ImageIcon,
   Info,
   Layers,
   ListTree,
@@ -17,13 +18,16 @@ import {
   PenSquare,
   Rss,
   Settings,
+  Shield,
   Sparkles,
   Tag,
   Tv,
   User as UserIcon,
 } from 'lucide-react'
-import { resolveAssetUrl } from '../api'
+import { resolveAssetUrl, rssUrl } from '../api'
 import { useAuth } from '../context/AuthContext'
+import { useI18n } from '../context/I18nContext'
+import { useSiteConfig } from '../context/SiteConfigContext'
 import type {
   BlogAuthorSummary,
   BlogPostRef,
@@ -45,7 +49,7 @@ function getGreeting(): string {
   return '夜深了，注意早点休息呀 🌙'
 }
 
-function SocialIconsRow({ links }: { links?: BlogSocialLinks }) {
+function SocialIconsRow({ links, rssHref }: { links?: BlogSocialLinks; rssHref: string }) {
   const items: { href: string; label: string; color: string; icon: React.ReactNode }[] = []
   if (links?.github) {
     items.push({
@@ -101,9 +105,15 @@ function SocialIconsRow({ links }: { links?: BlogSocialLinks }) {
       { href: 'https://github.com', label: 'GitHub', color: '#24292e', icon: <Github className="h-[18px] w-[18px]" /> },
       { href: 'https://codeforces.com', label: 'Codeforces', color: '#1f8acb', icon: <Code2 className="h-[18px] w-[18px]" /> },
       { href: 'https://atcoder.jp', label: 'AtCoder', color: '#fb7299', icon: <Sparkles className="h-[18px] w-[18px]" /> },
-      { href: '#rss', label: '博客园', color: '#f97316', icon: <Rss className="h-[18px] w-[18px]" /> }
     )
   }
+
+  items.push({
+    href: rssHref,
+    label: 'RSS',
+    color: '#f97316',
+    icon: <Rss className="h-[18px] w-[18px]" />,
+  })
 
   return (
     <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
@@ -111,8 +121,8 @@ function SocialIconsRow({ links }: { links?: BlogSocialLinks }) {
         <a
           key={item.label}
           href={item.href}
-          target={item.href.startsWith('http') ? '_blank' : undefined}
-          rel={item.href.startsWith('http') ? 'noopener noreferrer' : undefined}
+          target={item.href.startsWith('http') || item.label === 'RSS' ? '_blank' : undefined}
+          rel={item.href.startsWith('http') || item.label === 'RSS' ? 'noopener noreferrer' : undefined}
           title={item.label}
           aria-label={item.label}
           style={{ color: item.color }}
@@ -154,6 +164,8 @@ export function HomeSider({
   onNavigate,
 }: HomeSiderProps) {
   const { user, myProfile } = useAuth()
+  const { siteConfig } = useSiteConfig()
+  const { t } = useI18n()
   const location = useLocation()
   const [postTab, setPostTab] = useState<'toc' | 'info' | 'series'>('toc')
   const [articlesExpanded, setArticlesExpanded] = useState(
@@ -188,12 +200,12 @@ export function HomeSider({
     profile?.nickname ||
     author?.nickname ||
     author?.display_name ||
-    (spaceBase ? '' : myProfile?.nickname || user?.display_name || 'USST XCPC')
+    (spaceBase ? '' : siteConfig.site_title || myProfile?.nickname || user?.display_name || 'USST XCPC')
 
   const displayBio =
     profile?.bio ||
     author?.bio ||
-    (!spaceBase && myProfile?.bio) ||
+    (!spaceBase && (siteConfig.site_subtitle || myProfile?.bio)) ||
     'ACM / ICPC / 算法题解 / ACG / 共同成长的樱花博客园'
 
   const avatarSrc = resolveAssetUrl(
@@ -213,6 +225,13 @@ export function HomeSider({
     : undefined
   const links: BlogSocialLinks | undefined =
     profile?.social_links || (!spaceBase ? myProfile?.social_links : undefined)
+
+  const authorKey = spaceBase
+    ? author?.student_id ||
+      author?.username ||
+      profile?.author_key ||
+      (spaceBase.startsWith('/u/') ? decodeURIComponent(spaceBase.slice(3)) : undefined)
+    : undefined
 
   const prefix = spaceBase // e.g. `/u/2023000101` or ``
   const homePath = prefix || '/'
@@ -252,15 +271,17 @@ export function HomeSider({
           {displayBio}
         </p>
 
-        {visible?.social !== false && <SocialIconsRow links={links} />}
+        {visible?.social !== false && (
+          <SocialIconsRow links={links} rssHref={rssUrl(authorKey)} />
+        )}
 
         {/* 3-Column Hairline Stats */}
         {visible?.stats !== false && (
           <div className="home-stats w-full">
             {([
-              [archivesPath, stats.articles, '文章'],
-              [categoriesPath, stats.categories, '分类'],
-              [tagsPath, stats.tags, '标签'],
+              [archivesPath, stats.articles, t('articles')],
+              [categoriesPath, stats.categories, t('categories')],
+              [tagsPath, stats.tags, t('tags')],
             ] as const).map(([path, count, label]) => {
               const content = <>
                 <span className="text-xl font-bold tabular-nums group-hover:text-[hsl(var(--primary))]">{count}</span>
@@ -283,7 +304,7 @@ export function HomeSider({
           className="home-nav-row"
         >
           <Home className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>首页</span>
+          <span>{t('home')}</span>
         </Link>
 
         {visible?.moments !== false && (
@@ -294,7 +315,7 @@ export function HomeSider({
             className="home-nav-row"
           >
             <MessageSquareHeart className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>杂谈</span>
+            <span>{t('moments')}</span>
           </Link>
         )}
 
@@ -308,7 +329,7 @@ export function HomeSider({
               className="home-nav-row"
             >
               <FolderOpen className="h-[18px] w-[18px] shrink-0 opacity-75" />
-              <span>文章</span>
+              <span>{t('articles')}</span>
               <ChevronDown
                 className={`ml-auto h-4 w-4 opacity-50 transition-transform duration-300 ${
                   articlesExpanded ? 'rotate-180' : ''
@@ -324,7 +345,7 @@ export function HomeSider({
                   className="home-nav-child"
                 >
                   <Archive className="h-4 w-4 shrink-0 opacity-70" />
-                  <span>归档</span>
+                  <span>{t('archives')}</span>
                 </Link>
                 <Link
                   to={categoriesPath}
@@ -333,7 +354,7 @@ export function HomeSider({
                   className="home-nav-child"
                 >
                   <FolderOpen className="h-4 w-4 shrink-0 opacity-70" />
-                  <span>分类</span>
+                  <span>{t('categories')}</span>
                 </Link>
                 <Link
                   to={tagsPath}
@@ -342,7 +363,7 @@ export function HomeSider({
                   className="home-nav-child"
                 >
                   <Tag className="h-4 w-4 shrink-0 opacity-70" />
-                  <span>标签</span>
+                  <span>{t('tags')}</span>
                 </Link>
               </div>
             </div>
@@ -357,7 +378,7 @@ export function HomeSider({
             className="home-nav-row"
           >
             <Info className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>关于</span>
+            <span>{t('about')}</span>
           </Link>
         )}
 
@@ -369,7 +390,7 @@ export function HomeSider({
             className="home-nav-row"
           >
             <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>歌单</span>
+            <span>{t('music')}</span>
           </Link>
         )}
 
@@ -380,7 +401,7 @@ export function HomeSider({
           className="home-nav-row"
         >
           <PenSquare className="h-[18px] w-[18px] shrink-0 opacity-75" />
-          <span>写作室</span>
+          <span>{t('studio')}</span>
         </Link>
 
         {visible?.bangumi !== false && (
@@ -391,7 +412,19 @@ export function HomeSider({
             className="home-nav-row"
           >
             <Tv className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>追番</span>
+            <span>{t('bangumi')}</span>
+          </Link>
+        )}
+
+        {user && (
+          <Link
+            to="/media"
+            onClick={onNavigate}
+            aria-current={isExact('/media') ? 'page' : undefined}
+            className="home-nav-row"
+          >
+            <ImageIcon className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>{t('media')}</span>
           </Link>
         )}
 
@@ -403,7 +436,19 @@ export function HomeSider({
             className="home-nav-row"
           >
             <Settings className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>主页设置</span>
+            <span>{t('settings')}</span>
+          </Link>
+        )}
+
+        {user?.role === 'admin' && (
+          <Link
+            to="/admin"
+            onClick={onNavigate}
+            aria-current={isExact('/admin') ? 'page' : undefined}
+            className="home-nav-row"
+          >
+            <Shield className="h-[18px] w-[18px] shrink-0 opacity-75" />
+            <span>{t('admin')}</span>
           </Link>
         )}
       </nav>
@@ -426,7 +471,7 @@ export function HomeSider({
             }`}
           >
             <ListTree className="h-3.5 w-3.5" />
-            目录
+            {t('toc')}
           </button>
           <button
             type="button"
@@ -438,7 +483,7 @@ export function HomeSider({
             }`}
           >
             <UserIcon className="h-3.5 w-3.5" />
-            博主
+            {t('blogger')}
           </button>
           <button
             type="button"
@@ -450,7 +495,7 @@ export function HomeSider({
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
-            专栏
+            {t('series')}
           </button>
         </div>
 
@@ -468,6 +513,7 @@ export function HomeSider({
                         e.preventDefault()
                         document.getElementById(h.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
                         setActiveHeading(h.id)
+                        onNavigate?.()
                       }}
                       style={{ paddingLeft: `${Math.max(0, h.level - minLevel) * 12 + 8}px` }}
                       className={`relative block rounded-r-lg py-1.5 pr-2 text-xs leading-snug transition ${
@@ -506,6 +552,7 @@ export function HomeSider({
                   {seriesPosts.map((sp, i) => (
                     <Link
                       key={sp.id}
+                      onClick={onNavigate}
                       to={`/post/${encodeURIComponent(sp.slug)}`}
                       className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-xs transition ${
                         sp.slug === currentSlug

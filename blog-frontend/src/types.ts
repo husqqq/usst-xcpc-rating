@@ -3,6 +3,8 @@ export type MomentVisibility = 'public' | 'team' | 'private'
 export type BlogSortOption = 'latest' | 'hot' | 'likes' | 'updated'
 export type ClickEffectMode = 'sakura' | 'sparkle' | 'ripple' | 'hearts' | 'off'
 export type PageBgMode = 'default' | 'wallpaper' | 'dots' | 'sakura-mesh'
+export type BroadcastLevel = 'info' | 'tip' | 'warning'
+export type FestivalMode = 'none' | 'christmas' | 'spring' | 'sakura-fest'
 
 export interface UserSummary {
   id: number
@@ -68,6 +70,7 @@ export interface PlaylistItem {
   cover_url?: string | null
   audio_url?: string | null
   note?: string | null
+  lyrics?: string
 }
 
 export interface BangumiItem {
@@ -79,6 +82,7 @@ export interface BangumiItem {
   progress: string
   comment: string
   tags: string[]
+  bangumi_url?: string | null
 }
 
 export interface BlogProfile {
@@ -120,6 +124,8 @@ export interface BlogPostSummary {
   visibility: BlogVisibility
   is_pinned: boolean
   is_featured: boolean
+  is_password_protected?: boolean
+  comments_enabled?: boolean
   related_contest_slug: string | null
   related_problem_url: string | null
   word_count: number
@@ -136,6 +142,7 @@ export interface BlogPostSummary {
 
 export interface BlogPostDetail extends BlogPostSummary {
   content_md: string
+  is_unlocked?: boolean
   viewer_has_liked: boolean
   viewer_has_bookmarked: boolean
   can_edit: boolean
@@ -165,13 +172,22 @@ export interface BlogOverviewResponse {
   categories: { name: string; post_count: number; recent_posts: BlogPostRef[] }[]
   tags: { name: string; post_count: number }[]
   series: { name: string; author_key: string; author_name: string; post_count: number }[]
-  top_authors: {
-    author: BlogAuthorSummary
-    author_key: string
-    post_count: number
-    total_views: number
-    total_likes: number
-  }[]
+  top_authors: BlogAuthorRank[]
+}
+
+export interface BlogAuthorRank {
+  author: BlogAuthorSummary
+  author_key: string
+  post_count: number
+  total_views: number
+  total_likes: number
+}
+
+export interface BlogAuthorListResponse {
+  items: BlogAuthorRank[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface BlogAuthorSpaceResponse {
@@ -231,7 +247,7 @@ export interface BlogComment {
 
 export interface BlogPostPayload {
   title: string
-  summary?: string | null
+  summary?: string
   content_md: string
   cover_url?: string | null
   category: string
@@ -239,6 +255,127 @@ export interface BlogPostPayload {
   tags: string[]
   visibility: BlogVisibility
   slug?: string | null
+  comments_enabled?: boolean
+  password?: string | null
+  clear_password?: boolean
   related_contest_slug?: string | null
   related_problem_url?: string | null
+}
+
+export interface BlogSiteConfig {
+  id: number
+  site_title: string
+  site_subtitle: string
+  hero_cover_url: string | null
+  footer_copyright: string
+  footer_note: string
+  broadcast_enabled: boolean
+  broadcast_title: string
+  broadcast_content: string
+  broadcast_level: BroadcastLevel
+  broadcast_version: number
+  broadcast_expires_at: string | null
+  broadcast_active: boolean
+  comments_enabled: boolean
+  festival_mode: FestivalMode
+  analytics_enabled: boolean
+  updated_at: string | null
+}
+
+export type BlogSiteConfigPatch = Partial<
+  Omit<BlogSiteConfig, 'id' | 'broadcast_active' | 'updated_at'>
+>
+
+export interface BlogCategoryItem {
+  id: number
+  name: string
+  slug: string
+  description: string
+  color: string
+  sort_order: number
+  is_enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface BlogCategoryListResponse {
+  items: BlogCategoryItem[]
+  include_disabled: boolean
+}
+
+export interface BlogCategoryPayload {
+  name: string
+  slug: string
+  description?: string
+  color?: string
+  sort_order?: number
+  is_enabled?: boolean
+}
+
+export interface BlogNotificationItem {
+  id: number
+  kind: string
+  post_id: number
+  post_slug: string
+  post_title: string
+  comment_id: number | null
+  excerpt: string
+  is_read: boolean
+  created_at: string
+  actor: BlogAuthorSummary
+}
+
+export interface BlogNotificationListResponse {
+  items: BlogNotificationItem[]
+  unread_count: number
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface BlogMediaItem {
+  id: string
+  url: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  created_at: string
+  ref_count: number
+}
+
+export interface BlogMediaListResponse {
+  items: BlogMediaItem[]
+  total: number
+  page: number
+  page_size: number
+  total_bytes: number
+  quota_bytes: number
+}
+
+export interface BlogAdminCommentItem {
+  id: number
+  post_id: number
+  post_slug: string
+  post_title: string
+  post_visibility: BlogVisibility
+  parent_id: number | null
+  content: string
+  created_at: string
+  updated_at: string
+  author: BlogAuthorSummary
+}
+
+export interface BlogAdminCommentListResponse {
+  items: BlogAdminCommentItem[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface BlogAnalyticsSummary {
+  enabled: boolean
+  total_hits_14d: number
+  today_hits: number
+  daily: { date: string; hits: number }[]
+  top_paths: { path: string; hits: number }[]
 }

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "USST XCPC Training Team Rating System Backend (FastAPI + PostgreSQL + Elo-MMR)"
 requires-python = ">=3.10"
 dependencies = [
+    "markdown-it-py>=4,<5",
     "loguru>=0.7.3",
     "pymongo>=4.10.0",
     "fastapi>=0.115.0",

@@ -1,3 +1,4 @@
+import { api } from '../api'
 import { sanitizeCustomFont } from '../customFont'
 import { useAuth } from './AuthContext'
 import type { FontFamily, FontScale, AmbientEffect } from '../types'
@@ -6,10 +7,10 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useState,
+  useRef, useState,
   type ReactNode,
 } from 'react'
-import type { BlogThemeConfig, ClickEffectMode, PlaylistItem } from '../types'
+import type { BlogProfile, BlogThemeConfig, ClickEffectMode, PlaylistItem } from '../types'
 
 export type MotionLevel = 'lively' | 'subtle' | 'reduced'
 
@@ -20,7 +21,15 @@ interface KoharuContextValue {
   fontScale: FontScale
   customFont: string
   ambientEffect: AmbientEffect
-  syncFromProfile: (theme: BlogThemeConfig, updatedAt: string | null) => void
+  dirtyReaderFields: readonly ReaderField[]
+  readerVersion: () => number
+  profileSaving: boolean
+  syncFromProfile: (profile: BlogProfile, options?: ReaderSave) => void
+  commitProfilePatch: (
+    patch: Partial<BlogProfile>,
+    savedFields: readonly ReaderField[],
+    savedVersion: number,
+  ) => Promise<BlogProfile | null>
   updateReader: (patch: ReaderPreferences) => void
   wave: boolean
   setWave: (v: boolean) => void
@@ -36,6 +45,11 @@ interface KoharuContextValue {
   setBgmOpen: (v: boolean) => void
   activeSpaceTheme: BlogThemeConfig | null
   setActiveSpaceTheme: (cfg: BlogThemeConfig | null) => void
+  currentTrackIndex: number
+  isPlaying: boolean
+  setPlaying: React.Dispatch<React.SetStateAction<boolean>>
+  setTrackIndex: React.Dispatch<React.SetStateAction<number>>
+  playTrack: (list: PlaylistItem[], index: number) => void
   activePlaylist: PlaylistItem[]
   setActivePlaylist: (list: PlaylistItem[]) => void
 }
@@ -65,7 +79,11 @@ const KoharuContext = createContext<KoharuContextValue>({
   dark: false,
   toggleDark: () => {},
   fontFamily: 'rounded', fontScale: 'standard', customFont: '', ambientEffect: 'sakura',
+  dirtyReaderFields: [],
+  readerVersion: () => 0,
+  profileSaving: false,
   syncFromProfile: () => {},
+  commitProfilePatch: async () => null,
   updateReader: () => {},
   wave: true,
   setWave: () => {},
@@ -81,6 +99,7 @@ const KoharuContext = createContext<KoharuContextValue>({
   setBgmOpen: () => {},
   activeSpaceTheme: null,
   setActiveSpaceTheme: () => {},
+  currentTrackIndex: 0, isPlaying: false, setPlaying: () => {}, setTrackIndex: () => {}, playTrack: () => {},
   activePlaylist: DEFAULT_PLAYLIST,
   setActivePlaylist: () => {},
 })
@@ -94,9 +113,9 @@ function readStorage<T extends string = string>(key: string, fallback: T): T {
 }
 
 function hexToHslTriplet(hex: string): string | null {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim())
   if (!m) return null
-  const num = parseInt(m[1], 16)
+  const num = parseInt(m[1].length === 3 ? m[1].replace(/./g, c => c + c) : m[1], 16)
   const r = ((num >> 16) & 255) / 255
   const g = ((num >> 8) & 255) / 255
   const b = (num & 255) / 255
@@ -126,7 +145,19 @@ function hexToHslTriplet(hex: string): string | null {
 
 type ReaderPreferences = Pick<BlogThemeConfig, 'font_family' | 'font_scale' | 'custom_font' | 'ambient_effect' | 'click_effect' | 'wave_enabled'>
 
-type StoredReader = ReaderPreferences & { koharu_prefs_updated_at?: number }
+type ReaderField = keyof ReaderPreferences
+type ReaderSave = { savedVersion: number; savedFields: readonly ReaderField[] }
+type StoredReader = ReaderPreferences & {
+  baseline?: ReaderPreferences
+  dirtyFields?: ReaderField[]
+  syncedServerVersion?: { userId: number; updatedAt: string | null }
+}
+
+const motionQuery = '(prefers-reduced-motion: reduce)'
+function motionOverride(): MotionLevel | null {
+  const value = readStorage<string>('koharu_motion', '')
+  return value === 'lively' || value === 'subtle' || value === 'reduced' ? value : null
+}
 
 function readReader(key: string): StoredReader {
   try {
@@ -138,37 +169,125 @@ function readReader(key: string): StoredReader {
 
 export function KoharuProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState<boolean>(() => readStorage<string>('koharu_dark', '0') === '1')
-  const { user, myProfile } = useAuth()
+  const { user, myProfile, sessionVersion, getSessionVersion, applyProfileForSession } = useAuth()
+  const activeUserIdRef = useRef<number | null>(user?.id ?? null)
+  activeUserIdRef.current = user?.id ?? null
   const key = 'koharu_reader_' + (user?.id ?? 'guest')
   const [local, setLocal] = useState(() => ({ key, prefs: readReader(key) }))
   const prefs = local.key === key ? local.prefs : readReader(key)
+  const localSeqRef = useRef(0)
+  const readerVersion = () => localSeqRef.current
+  const fieldVersions = useRef(new Map<keyof ReaderPreferences, number>())
+  const latest = useRef(local)
   const persistReader = useCallback((next: StoredReader) => {
-    setLocal({ key, prefs: next })
+    latest.current = { key, prefs: next }
+    setLocal(latest.current)
     try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
   }, [key])
   const updateReader = (patch: ReaderPreferences) => {
-    const next = { ...prefs, ...patch, koharu_prefs_updated_at: Date.now() }
-    if (next.custom_font != null) next.custom_font = sanitizeCustomFont(next.custom_font)
+    const seq = ++localSeqRef.current
+    const current = latest.current.key === key ? latest.current.prefs : prefs
+    const normalizedPatch: ReaderPreferences = { ...patch }
+    if ('custom_font' in normalizedPatch) {
+      normalizedPatch.custom_font = sanitizeCustomFont(normalizedPatch.custom_font) || null
+    }
+    const dirty = new Set(current.dirtyFields)
+    for (const field of Object.keys(normalizedPatch) as ReaderField[]) {
+      fieldVersions.current.set(field, seq)
+      const baseValue = current.baseline?.[field]
+      if (baseValue !== undefined && normalizedPatch[field] === baseValue) dirty.delete(field)
+      else dirty.add(field)
+    }
+    const next = { ...current, ...normalizedPatch, dirtyFields: [...dirty] }
     persistReader(next)
   }
-  const syncFromProfile = useCallback((theme: BlogThemeConfig, updatedAt: string | null) => {
-    const { font_family, font_scale, custom_font, ambient_effect, click_effect, wave_enabled } = theme
-    persistReader({
-      font_family, font_scale, custom_font: sanitizeCustomFont(custom_font),
+  const syncFromProfile = useCallback((profile: BlogProfile, options?: ReaderSave & { sessionVersion?: number }) => {
+    if (profile.user_id !== activeUserIdRef.current) return
+    if (options?.sessionVersion !== undefined && options.sessionVersion !== getSessionVersion()) return
+    const targetKey = 'koharu_reader_' + profile.user_id
+    const current = latest.current.key === targetKey ? latest.current.prefs : readReader(targetKey)
+    const { font_family, font_scale, custom_font, ambient_effect, click_effect, wave_enabled } = profile.theme_config
+    const baseline: ReaderPreferences = {
+      font_family, font_scale, custom_font: sanitizeCustomFont(custom_font) || null,
       ambient_effect, click_effect, wave_enabled,
-      koharu_prefs_updated_at: Date.parse(updatedAt ?? '') || Date.now(),
+    }
+    const next: StoredReader = {
+      ...baseline,
+      baseline,
+      syncedServerVersion: { userId: profile.user_id, updatedAt: profile.updated_at },
+    }
+    // A response acknowledges only submitted fields unchanged since submission.
+    const allFields: ReaderField[] = ['font_family', 'font_scale', 'custom_font', 'ambient_effect', 'click_effect', 'wave_enabled']
+    const candidateDirty = new Set<ReaderField>(current.dirtyFields ?? [])
+    if (options) {
+      for (const field of allFields) {
+        if ((fieldVersions.current.get(field) ?? 0) > options.savedVersion) candidateDirty.add(field)
+      }
+    }
+    next.dirtyFields = [...candidateDirty].filter(field => {
+      if (options?.savedFields.includes(field) && (fieldVersions.current.get(field) ?? 0) <= options.savedVersion) return false
+      const currentValue = field === 'custom_font' ? (sanitizeCustomFont(current.custom_font) || null) : current[field]
+      return currentValue !== undefined && currentValue !== baseline[field]
     })
-  }, [persistReader])
+    for (const field of next.dirtyFields) Object.assign(next, { [field]: current[field] })
+    latest.current = { key: targetKey, prefs: next }
+    setLocal(latest.current)
+    try { localStorage.setItem(targetKey, JSON.stringify(next)) } catch { /* session only */ }
+  }, [getSessionVersion])
+  const sessionQueuesRef = useRef(new Map<number, { chain: Promise<unknown>; pending: number }>())
+  const [, setQueueTick] = useState(0)
+  const profileSaving = (sessionQueuesRef.current.get(sessionVersion)?.pending ?? 0) > 0
+  const commitProfilePatch = useCallback((
+    patch: Partial<BlogProfile>,
+    savedFields: readonly ReaderField[],
+    savedVersion: number,
+  ): Promise<BlogProfile | null> => {
+    const startSession = getSessionVersion()
+    let entry = sessionQueuesRef.current.get(startSession)
+    if (!entry) {
+      entry = { chain: Promise.resolve(), pending: 0 }
+      sessionQueuesRef.current.set(startSession, entry)
+    }
+    entry.pending += 1
+    setQueueTick(t => t + 1)
+    const run = async (): Promise<BlogProfile | null> => {
+      if (startSession !== getSessionVersion()) return null
+      let updated: BlogProfile
+      try {
+        updated = Object.keys(patch).length
+          ? await api.updateMyBlogProfile(patch)
+          : await api.getMyBlogProfile()
+      } catch (err) {
+        if (startSession !== getSessionVersion()) return null
+        throw err
+      }
+      if (startSession !== getSessionVersion() || activeUserIdRef.current !== updated.user_id) {
+        return null
+      }
+      syncFromProfile(updated, { savedVersion, savedFields, sessionVersion: startSession })
+      applyProfileForSession(updated, startSession)
+      return updated
+    }
+    const task = entry.chain.catch(() => undefined).then(run)
+    entry.chain = task.catch(() => undefined).finally(() => {
+      entry.pending = Math.max(0, entry.pending - 1)
+      if (entry.pending === 0) sessionQueuesRef.current.delete(startSession)
+      if (startSession === getSessionVersion()) setQueueTick(t => t + 1)
+    })
+    return task
+  }, [getSessionVersion, syncFromProfile, applyProfileForSession])
   const profile = myProfile?.user_id === user?.id ? myProfile : null
   const saved = profile?.theme_config
-  const localTime = prefs.koharu_prefs_updated_at ?? 0
   useEffect(() => {
-    if (profile && (Date.parse(profile.updated_at ?? '') || 0) > localTime) {
-      syncFromProfile(profile.theme_config, profile.updated_at)
-    }
-  }, [profile, localTime, syncFromProfile])
+    if (!readStorage<string>('koharu_dark', '')) setDark(saved?.default_mode === 'dark')
+  }, [saved?.default_mode, key])
+  useEffect(() => {
+    if (profile) syncFromProfile(profile)
+  }, [profile, syncFromProfile])
   const fontFamily = prefs.font_family ?? saved?.font_family ?? 'rounded'
-  const customFont = sanitizeCustomFont(prefs.custom_font ?? saved?.custom_font)
+  const customFont = sanitizeCustomFont(
+    prefs.custom_font !== undefined ? prefs.custom_font : saved?.custom_font
+  )
   const fontScale = prefs.font_scale ?? saved?.font_scale ?? 'standard'
   const clickEffect = prefs.click_effect ?? saved?.click_effect ?? readStorage<ClickEffectMode>('koharu_click', 'sakura')
   const ambientEffect = prefs.ambient_effect ?? saved?.ambient_effect ??
@@ -189,33 +308,51 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
     style.fontSize = ({ compact: 15, standard: 16, large: 17.5, xlarge: 19 }[fontScale] || 16) + 'px'
   }, [fontFamily, customFont, fontScale])
   const [motionLevel, setMotionLevelState] = useState<MotionLevel>(() =>
-    readStorage<MotionLevel>('koharu_motion', 'lively')
+    motionOverride() ?? (window.matchMedia?.(motionQuery).matches ? 'reduced' : 'lively')
   )
+  const sessionMotion = useRef<MotionLevel | null>(null)
+  useEffect(() => {
+    const media = window.matchMedia?.(motionQuery)
+    if (!media) return
+    const followSystem = () => {
+      setMotionLevelState(sessionMotion.current ?? motionOverride() ?? (media.matches ? 'reduced' : 'lively'))
+    }
+    followSystem()
+    if (media.addEventListener) {
+      media.addEventListener('change', followSystem)
+      return () => media.removeEventListener('change', followSystem)
+    }
+    media.addListener(followSystem)
+    return () => media.removeListener(followSystem)
+  }, [])
   const [searchOpen, setSearchOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [bgmOpen, setBgmOpen] = useState(false)
   const [activeSpaceTheme, setActiveSpaceTheme] = useState<BlogThemeConfig | null>(null)
-  const [activePlaylist, setActivePlaylist] = useState<PlaylistItem[]>(DEFAULT_PLAYLIST)
+  const [activePlaylist, setList] = useState<PlaylistItem[]>(DEFAULT_PLAYLIST)
+  const [currentTrackIndex, setTrackIndex] = useState(0)
+  const [isPlaying, setPlaying] = useState(false)
+  const setActivePlaylist = (list: PlaylistItem[]) => {
+    setList(list)
+    setTrackIndex(i => list.length ? i % list.length : 0)
+    if (!list.length) setPlaying(false)
+  }
+  const playTrack = (list: PlaylistItem[], index: number) => {
+    setActivePlaylist(list)
+    setTrackIndex(list.length ? Math.max(0, index) % list.length : 0)
+    setPlaying(!!list.length)
+    setBgmOpen(true)
+  }
 
   useEffect(() => {
     const root = document.documentElement
     root.classList.toggle('dark', dark)
-    try {
-      localStorage.setItem('koharu_dark', dark ? '1' : '0')
-    } catch {
-      // ignore
-    }
   }, [dark])
 
   useEffect(() => {
     const root = document.documentElement
     root.dataset.motion = motionLevel
     root.classList.toggle('motion-off', motionLevel === 'reduced')
-    try {
-      localStorage.setItem('koharu_motion', motionLevel)
-    } catch {
-      // ignore
-    }
   }, [motionLevel])
 
   useEffect(() => {
@@ -255,6 +392,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
   const toggleDark = useCallback(
     (origin?: { x: number; y: number }) => {
       const next = !dark
+      try { localStorage.setItem('koharu_dark', next ? '1' : '0') } catch { /* session only */ }
       const doc = document as Document & {
         startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> }
       }
@@ -292,14 +430,23 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
   const setWave = (wave_enabled: boolean) => updateReader({ wave_enabled })
   const setClickEffect = (click_effect: ClickEffectMode) => updateReader({ click_effect })
 
-  const setMotionLevel = (v: MotionLevel) => setMotionLevelState(v)
+  const setMotionLevel = (v: MotionLevel) => {
+    setMotionLevelState(v)
+    try {
+      localStorage.setItem('koharu_motion', v)
+      sessionMotion.current = null
+    } catch {
+      sessionMotion.current = v
+    }
+  }
 
   return (
     <KoharuContext.Provider
       value={{
         dark,
         toggleDark,
-        fontFamily, customFont, fontScale, ambientEffect, updateReader, syncFromProfile,
+        fontFamily, customFont, fontScale, ambientEffect, updateReader, readerVersion, profileSaving, syncFromProfile, commitProfilePatch,
+        dirtyReaderFields: prefs.dirtyFields ?? [],
         wave,
         setWave,
         clickEffect,
@@ -314,6 +461,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
         setBgmOpen,
         activeSpaceTheme,
         setActiveSpaceTheme,
+        currentTrackIndex, isPlaying, setPlaying, setTrackIndex, playTrack,
         activePlaylist,
         setActivePlaylist,
       }}

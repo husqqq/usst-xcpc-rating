@@ -5,12 +5,14 @@ const modules: Record<ModuleKey, string> = {
   moments: '杂谈', music: '歌单', bangumi: '追番', about: '关于',
   archives: '文章归档 / 分类 / 标签', social: '社交图标', stats: '数据统计栏',
 }
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Camera,
   Check,
-  KeyRound,
+  ChevronDown,
+  ExternalLink,
+  FileText,
   Lock,
   Music,
   Palette,
@@ -29,6 +31,7 @@ import { useAuth } from '../context/AuthContext'
 import { useKoharu } from '../context/KoharuContext'
 import type {
   BangumiItem,
+  BlogProfile,
   BlogSocialLinks,
   BlogThemeConfig,
   ClickEffectMode,
@@ -45,83 +48,222 @@ const ACCENT_SWATCHES = [
   { name: '玫红', hex: '#db2777' },
 ]
 
-type TabId = 'theme' | 'profile' | 'music' | 'bangumi' | 'account'
+type TabId = 'theme' | 'profile' | 'music' | 'bangumi'
+
+const defaultTheme: BlogThemeConfig = {
+  bg_mode: 'default', bg_image_url: null, bg_blur: 6, bg_opacity: 0.16,
+  accent_color: '#e9546b', default_mode: 'light', wave_enabled: true, announcement: null,
+}
+
+function themeChanges(before: BlogThemeConfig, after: BlogThemeConfig) {
+  const changes: BlogThemeConfig = {}
+  for (const key of ['bg_mode', 'bg_image_url', 'bg_blur', 'bg_opacity', 'accent_color', 'default_mode', 'wave_enabled', 'announcement'] as const) {
+    if (before[key] !== after[key]) Object.assign(changes, { [key]: after[key] })
+  }
+  for (const key of Object.keys(modules) as ModuleKey[]) {
+    const enabled = after.visible_modules?.[key] !== false
+    if (enabled !== (before.visible_modules?.[key] !== false)) {
+      changes.visible_modules ??= {}
+      changes.visible_modules[key] = enabled
+    }
+  }
+  return changes
+}
+
+function normalizeProfile(profile: BlogProfile) {
+  return {
+    nickname: profile.nickname?.trim() || null,
+    site_title: profile.site_title?.trim() || null,
+    site_subtitle: profile.site_subtitle?.trim() || null,
+    bio: profile.bio.trim(),
+    about_md: profile.about_md,
+    hero_cover_url: profile.hero_cover_url?.trim() || null,
+    social_links: Object.fromEntries(Object.entries(profile.social_links).filter(([, v]) => v?.trim())),
+    playlist: profile.playlist.map(item => ({ ...item, note: item.note ?? '' })),
+    bangumi: profile.bangumi,
+  }
+}
+
+function sanitizeHttpUrl(url?: string | null): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed
+  return null
+}
+
+function normalizeBangumiStatus(raw: unknown): 'watching' | 'watched' | 'wish' {
+  if (raw === 'watching' || raw === 'watched' || raw === 'wish') return raw
+  if (raw === '在看') return 'watching'
+  if (raw === '看过' || raw === '已看') return 'watched'
+  if (raw === '想看') return 'wish'
+  return 'watching'
+}
+
+function parseBulkBangumi(rawText: string): BangumiItem[] {
+  const trimmed = rawText.trim()
+  if (!trimmed) throw new Error('请输入 JSON 数组或管道符分隔的追番记录')
+
+  if (trimmed.startsWith('[')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      throw new Error('JSON 格式有误，请检查语法')
+    }
+    if (!Array.isArray(parsed)) throw new Error('JSON 根节点必须是数组')
+    const out: BangumiItem[] = []
+    parsed.forEach((row, idx) => {
+      if (!row || typeof row !== 'object') return
+      const r = row as Record<string, unknown>
+      const title = typeof r.title === 'string' ? r.title.trim() : ''
+      if (!title) return
+      const rawScore = Number(r.score)
+      const score = Number.isFinite(rawScore) ? Math.min(10, Math.max(1, Math.round(rawScore))) : 8
+      out.push({
+        id: `${Date.now()}-${idx}`,
+        title,
+        status: normalizeBangumiStatus(r.status),
+        score,
+        progress: typeof r.progress === 'string' ? r.progress.trim() : '',
+        comment: typeof r.comment === 'string' ? r.comment.trim() : '',
+        cover_url: typeof r.cover_url === 'string' && r.cover_url.trim() ? r.cover_url.trim() : null,
+        bangumi_url: typeof r.bangumi_url === 'string' && r.bangumi_url.trim() ? r.bangumi_url.trim() : null,
+        tags: Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string') : [],
+      })
+    })
+    if (out.length === 0) throw new Error('JSON 数组中没有包含有效 title 的追番条目')
+    return out
+  }
+
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const out: BangumiItem[] = []
+  lines.forEach((line, idx) => {
+    const parts = line.split('|').map((p) => p.trim())
+    const title = parts[0] || ''
+    if (!title) return
+    const rawScore = parts[2] ? Number(parts[2]) : 8
+    const score = Number.isFinite(rawScore) ? Math.min(10, Math.max(1, Math.round(rawScore))) : 8
+    out.push({
+      id: `${Date.now()}-${idx}`,
+      title,
+      status: normalizeBangumiStatus(parts[1]),
+      score,
+      progress: parts[3] || '',
+      comment: parts[4] || '',
+      cover_url: parts[5] || null,
+      bangumi_url: parts[6] || null,
+      tags: [],
+    })
+  })
+  if (out.length === 0) throw new Error('未解析到有效的追番条目，请检查格式')
+  return out
+}
+
+function adoptIfUnchanged<T>(submitted: T, updated: T) {
+  return (current: T) => current === submitted ? updated : current
+}
 
 export function PersonalSettingsPage() {
-  const { user, myProfile, profileLoading, refreshMyProfile, refreshMe, setMyProfile } = useAuth()
-  const { syncFromProfile, setActiveSpaceTheme, setClickEffect, clickEffect, wave, fontFamily, fontScale, customFont, ambientEffect } = useKoharu()
+  const { user } = useAuth()
+  return <SettingsForm key={user?.id ?? 'guest'} />
+}
+
+function SettingsForm() {
+  const { user, myProfile, profileLoading, refreshMyProfile, avatarUploading, uploadAvatar } = useAuth()
+  const { dirtyReaderFields, readerVersion, profileSaving, commitProfilePatch, setActiveSpaceTheme, setClickEffect, clickEffect, wave, fontFamily, fontScale, customFont, ambientEffect } = useKoharu()
   const [searchParams, setSearchParams] = useSearchParams()
-  const tab = (searchParams.get('tab') as TabId) || 'theme'
+  const rawTab = searchParams.get('tab')
+  const tab: TabId = rawTab === 'profile' || rawTab === 'music' || rawTab === 'bangumi' ? rawTab : 'theme'
 
   const [nickname, setNickname] = useState('')
   const [siteTitle, setSiteTitle] = useState('')
   const [siteSubtitle, setSiteSubtitle] = useState('')
   const [bio, setBio] = useState('')
   const [aboutMd, setAboutMd] = useState('')
-  const [heroCover, setHeroCover] = useState('preset:sakura-spring')
+  const [heroCover, setHeroCover] = useState('')
+  const displayedCover = heroCover || 'preset:sakura-spring'
   const [social, setSocial] = useState<BlogSocialLinks>({})
-  const [themeCfg, setThemeCfg] = useState<BlogThemeConfig>({
-    bg_mode: 'default',
-    bg_image_url: null,
-    bg_blur: 6,
-    bg_opacity: 0.16,
-    accent_color: '#e9546b',
-    default_mode: 'light',
-    click_effect: 'sakura',
-    petals_enabled: true,
-    wave_enabled: true,
-  })
+  const [themeCfg, setThemeCfg] = useState<BlogThemeConfig>(defaultTheme)
   const [playlist, setPlaylist] = useState<PlaylistItem[]>([])
   const [bangumi, setBangumi] = useState<BangumiItem[]>([])
 
   // Quick-add song & bangumi inputs
   const [songTitle, setSongTitle] = useState('')
   const [songArtist, setSongArtist] = useState('')
+  const [songCover, setSongCover] = useState('')
   const [songAudio, setSongAudio] = useState('')
   const [songNote, setSongNote] = useState('')
+  const [songLyrics, setSongLyrics] = useState('')
 
   const [bgTitle, setBgTitle] = useState('')
   const [bgStatus, setBgStatus] = useState<'watching' | 'watched' | 'wish'>('watching')
   const [bgScore, setBgScore] = useState(9)
   const [bgProgress, setBgProgress] = useState('12/12')
   const [bgComment, setBgComment] = useState('')
+  const [bgCover, setBgCover] = useState('')
+  const [bgUrl, setBgUrl] = useState('')
+  const [bulkImportOpen, setBulkImportOpen] = useState(false)
+  const [bulkText, setBulkText] = useState('')
+  const [bulkError, setBulkError] = useState<string | null>(null)
 
-  // Account password form
-  const [curPwd, setCurPwd] = useState('')
-  const [newPwd, setNewPwd] = useState('')
-  const [pwdMsg, setPwdMsg] = useState<string | null>(null)
-
+  const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const uploadingCountRef = useRef(0)
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const uploading = uploadingCount > 0
+  const heroSelectionSeqRef = useRef(0)
+  const bgSelectionSeqRef = useRef(0)
+  const songCoverSeqRef = useRef(0)
+  const bgCoverSeqRef = useRef(0)
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const [loadedProfile, setLoadedProfile] = useState<typeof myProfile>(null)
-  const ready = !profileLoading && !!myProfile && myProfile.user_id === user?.id && loadedProfile === myProfile
+  const dirty = useRef(false)
+  const mounted = useRef(false)
   useEffect(() => {
-    setLoadedProfile(myProfile)
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const [loadedProfile, setLoadedProfile] = useState<typeof myProfile>(null)
+  const ready = !profileLoading && !!myProfile && myProfile.user_id === user?.id && loadedProfile?.user_id === myProfile.user_id
+  useEffect(() => {
     if (!myProfile) return
-    setNickname(myProfile.nickname || '')
-    setSiteTitle(myProfile.site_title || '')
-    setSiteSubtitle(myProfile.site_subtitle || '')
-    setBio(myProfile.bio || '')
-    setAboutMd(myProfile.about_md || '')
-    setHeroCover(myProfile.hero_cover_url || 'preset:sakura-spring')
-    setSocial(myProfile.social_links || {})
-    setThemeCfg({
-      bg_mode: 'default',
-      bg_blur: 6,
-      bg_opacity: 0.16,
-      accent_color: '#e9546b',
-      default_mode: 'light',
-      click_effect: 'sakura',
-      petals_enabled: true,
-      wave_enabled: true,
-      ...(myProfile.theme_config || {}),
+    if (!loadedProfile || loadedProfile.user_id !== myProfile.user_id) {
+      dirty.current = false
+      setLoadedProfile(myProfile)
+      setNickname(myProfile.nickname || '')
+      setSiteTitle(myProfile.site_title || '')
+      setSiteSubtitle(myProfile.site_subtitle || '')
+      setBio(myProfile.bio || '')
+      setAboutMd(myProfile.about_md || '')
+      setHeroCover(myProfile.hero_cover_url || '')
+      setSocial(myProfile.social_links || {})
+      setThemeCfg({ ...defaultTheme, ...myProfile.theme_config })
+      setPlaylist(myProfile.playlist || [])
+      setBangumi(myProfile.bangumi || [])
+      return
+    }
+    if (loadedProfile === myProfile) return
+    const prev = loadedProfile
+    const prevTheme = { ...defaultTheme, ...prev.theme_config }
+    setLoadedProfile(myProfile)
+    setNickname(current => current === (prev.nickname || '') ? (myProfile.nickname || '') : current)
+    setSiteTitle(current => current === (prev.site_title || '') ? (myProfile.site_title || '') : current)
+    setSiteSubtitle(current => current === (prev.site_subtitle || '') ? (myProfile.site_subtitle || '') : current)
+    setBio(current => current === (prev.bio || '') ? (myProfile.bio || '') : current)
+    setAboutMd(current => current === (prev.about_md || '') ? (myProfile.about_md || '') : current)
+    setHeroCover(current => current === (prev.hero_cover_url || '') ? (myProfile.hero_cover_url || '') : current)
+    setSocial(current => JSON.stringify(current) === JSON.stringify(prev.social_links || {}) ? (myProfile.social_links || {}) : current)
+    setPlaylist(current => JSON.stringify(current) === JSON.stringify(prev.playlist || []) ? (myProfile.playlist || []) : current)
+    setBangumi(current => JSON.stringify(current) === JSON.stringify(prev.bangumi || []) ? (myProfile.bangumi || []) : current)
+    setThemeCfg(current => {
+      const edits = themeChanges(prevTheme, current)
+      return {
+        ...defaultTheme, ...myProfile.theme_config, ...edits,
+        visible_modules: { ...myProfile.theme_config.visible_modules, ...edits.visible_modules },
+      }
     })
-    setPlaylist(myProfile.playlist || [])
-    setBangumi(myProfile.bangumi || [])
-  }, [myProfile])
+  }, [myProfile, loadedProfile])
 
   // Live preview of theme changes right on the settings page!
   useEffect(() => {
@@ -129,76 +271,183 @@ export function PersonalSettingsPage() {
     return () => setActiveSpaceTheme(null)
   }, [themeCfg, setActiveSpaceTheme])
 
+  const profileSavingRef = useRef(profileSaving)
+  profileSavingRef.current = profileSaving
+  const avatarUploadingRef = useRef(avatarUploading)
+  avatarUploadingRef.current = avatarUploading
+  const isSaving = saving || profileSaving
+  const isBusy = isSaving || uploading || avatarUploading
+
   const saveAll = async (override?: { playlist?: PlaylistItem[]; bangumi?: BangumiItem[] }) => {
-    if (!ready || saving) return
-    setSaving(true)
+    if (!ready || savingRef.current || profileSavingRef.current || !loadedProfile) return
+    if (uploadingCountRef.current > 0 || avatarUploadingRef.current) {
+      setError('图片仍在上传中，请稍候完成后再保存')
+      return
+    }
+    const version = readerVersion()
+    const before = normalizeProfile(loadedProfile)
+    const submitted = normalizeProfile({
+      ...loadedProfile, nickname, site_title: siteTitle, site_subtitle: siteSubtitle,
+      bio, about_md: aboutMd, hero_cover_url: heroCover, social_links: social,
+      playlist, bangumi, ...override,
+    })
+    const patch: Partial<BlogProfile> = {}
+    for (const field of Object.keys(submitted) as (keyof typeof submitted)[]) {
+      if ((override && field in override) || JSON.stringify(before[field]) !== JSON.stringify(submitted[field])) {
+        Object.assign(patch, { [field]: submitted[field] })
+      }
+    }
+
+    const baseline = { ...defaultTheme, ...loadedProfile.theme_config }
+    const theme = themeChanges(baseline, {
+      ...themeCfg, wave_enabled: baseline.wave_enabled,
+    })
+    const reader = {
+      font_family: fontFamily, font_scale: fontScale, custom_font: sanitizeCustomFont(customFont) || null,
+      ambient_effect: ambientEffect, click_effect: clickEffect, wave_enabled: wave,
+    }
+    const baselineReader = {
+      font_family: baseline.font_family ?? 'rounded',
+      font_scale: baseline.font_scale ?? 'standard',
+      custom_font: sanitizeCustomFont(baseline.custom_font) || null,
+      ambient_effect: baseline.ambient_effect ?? (baseline.petals_enabled === false ? 'off' : 'sakura'),
+      click_effect: baseline.click_effect ?? 'sakura',
+      wave_enabled: baseline.wave_enabled ?? true,
+    }
+    const savedFields = dirtyReaderFields.filter(field =>
+      Object.hasOwn(reader, field) && reader[field] !== baselineReader[field]
+    )
+    for (const field of savedFields) Object.assign(theme, { [field]: reader[field] })
+    if (savedFields.includes('ambient_effect')) theme.petals_enabled = ambientEffect !== 'off'
+    if (Object.keys(theme).length) patch.theme_config = theme
+
+    const applyLocalForm = (updated: BlogProfile) => {
+      setLoadedProfile(updated)
+      setNickname(adoptIfUnchanged(nickname, updated.nickname || ''))
+      setSiteTitle(adoptIfUnchanged(siteTitle, updated.site_title || ''))
+      setSiteSubtitle(adoptIfUnchanged(siteSubtitle, updated.site_subtitle || ''))
+      setBio(adoptIfUnchanged(bio, updated.bio))
+      setAboutMd(adoptIfUnchanged(aboutMd, updated.about_md))
+      setHeroCover(adoptIfUnchanged(heroCover, updated.hero_cover_url || ''))
+      setSocial(adoptIfUnchanged(social, updated.social_links))
+      setPlaylist(adoptIfUnchanged(override?.playlist ?? playlist, updated.playlist))
+      setBangumi(adoptIfUnchanged(override?.bangumi ?? bangumi, updated.bangumi))
+      setThemeCfg(current => {
+        const edits = themeChanges(themeCfg, current)
+        return {
+          ...defaultTheme, ...updated.theme_config, ...edits,
+          visible_modules: { ...updated.theme_config.visible_modules, ...edits.visible_modules },
+        }
+      })
+    }
+
     setError(null)
+    if (!Object.keys(patch).length) {
+      savingRef.current = true
+      setSaving(true)
+      try {
+        const latestProfile = await commitProfilePatch({}, [], version)
+        if (!mounted.current) return
+        if (latestProfile) applyLocalForm(latestProfile)
+        setMsg('当前没有需要保存的更改')
+      } catch {
+        if (mounted.current) setMsg('当前没有需要保存的更改')
+      } finally {
+        savingRef.current = false
+        if (mounted.current) setSaving(false)
+      }
+      return
+    }
+    dirty.current = false
+    savingRef.current = true
+    setSaving(true)
     setMsg(null)
     try {
-      const updated = await api.updateMyBlogProfile({
-        nickname: nickname.trim() || null,
-        site_title: siteTitle.trim() || null,
-        site_subtitle: siteSubtitle.trim() || null,
-        bio: bio.trim(),
-        about_md: aboutMd,
-        hero_cover_url: heroCover.trim() || null,
-        social_links: Object.fromEntries(Object.entries(social).filter(([, v]) => v && v.trim())),
-        theme_config: {
-          ...themeCfg, font_family: fontFamily, font_scale: fontScale, custom_font: sanitizeCustomFont(customFont) || null,
-          ambient_effect: ambientEffect, petals_enabled: ambientEffect === 'sakura',
-          click_effect: clickEffect, wave_enabled: wave,
-        },
-        playlist: (override?.playlist ?? playlist).map(item => ({ ...item, note: item.note ?? '' })),
-        bangumi: override?.bangumi ?? bangumi,
-      })
-      setMyProfile(updated)
-      syncFromProfile(updated.theme_config, updated.updated_at)
-      setMsg('个人主页与样式配置已保存，访问你的个人主页立即生效 ✨')
+      const updated = await commitProfilePatch(patch, savedFields, version)
+      if (!mounted.current || !updated) return
+      applyLocalForm(updated)
+      setMsg(dirty.current || readerVersion() !== version ? '已保存此前提交的设置，后续更改尚未保存' : '个人主页与样式配置已保存，访问你的个人主页立即生效 ✨')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      dirty.current = true
+      if (mounted.current) setError(err instanceof Error ? err.message : '保存失败')
     } finally {
-      setSaving(false)
+      savingRef.current = false
+      if (mounted.current) setSaving(false)
     }
   }
 
   const uploadImg = async (file: File, target: 'hero' | 'bg' | 'avatar') => {
-    setUploading(true)
+    if (savingRef.current || profileSavingRef.current) return
+    if (target === 'avatar') {
+      if (avatarUploadingRef.current) return
+      setError(null)
+      setMsg(null)
+      try {
+        const updatedUser = await uploadAvatar(file)
+        if (updatedUser && mounted.current) setMsg('头像已更新')
+      } catch (err) {
+        if (mounted.current) setError(err instanceof Error ? err.message : '图片上传失败')
+      }
+      return
+    }
+    uploadingCountRef.current += 1
+    setUploadingCount(uploadingCountRef.current)
     setError(null)
+    setMsg(null)
+    const seq = target === 'hero'
+      ? ++heroSelectionSeqRef.current
+      : ++bgSelectionSeqRef.current
     try {
-      if (target === 'avatar') {
-        await api.uploadAvatar(file)
-        await refreshMe()
-        setMsg('头像已更新')
+      const res = await api.uploadImage(file)
+      if (!mounted.current) return
+      if (target === 'hero') {
+        if (seq !== heroSelectionSeqRef.current) return
+        dirty.current = true
+        setHeroCover(res.url)
       } else {
-        const res = await api.uploadImage(file)
-        if (target === 'hero') setHeroCover(res.url)
-        else setThemeCfg((prev) => ({ ...prev, bg_mode: 'wallpaper', bg_image_url: res.url }))
+        if (seq !== bgSelectionSeqRef.current) return
+        dirty.current = true
+        setThemeCfg((prev) => ({ ...prev, bg_mode: 'wallpaper', bg_image_url: res.url }))
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '图片上传失败')
+      if (mounted.current) setError(err instanceof Error ? err.message : '图片上传失败')
     } finally {
-      setUploading(false)
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1)
+      if (mounted.current) setUploadingCount(uploadingCountRef.current)
     }
   }
 
-  const submitPwd = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setPwdMsg(null)
+  const uploadMediaImage = async (file: File, target: 'song' | 'bangumi') => {
+    if (savingRef.current || profileSavingRef.current) return
+    const seq = target === 'song' ? ++songCoverSeqRef.current : ++bgCoverSeqRef.current
+    uploadingCountRef.current += 1
+    setUploadingCount(uploadingCountRef.current)
     setError(null)
+    setMsg(null)
     try {
-      await api.changePassword(curPwd, newPwd)
-      setCurPwd('')
-      setNewPwd('')
-      setPwdMsg('密码修改成功，请使用新密码登录。')
+      const res = await api.uploadImage(file)
+      if (!mounted.current) return
+      if (target === 'song') {
+        if (seq !== songCoverSeqRef.current) return
+        dirty.current = true
+        setSongCover(res.url)
+      } else {
+        if (seq !== bgCoverSeqRef.current) return
+        dirty.current = true
+        setBgCover(res.url)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '修改密码失败')
+      if (mounted.current) setError(err instanceof Error ? err.message : '图片上传失败')
+    } finally {
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1)
+      if (mounted.current) setUploadingCount(uploadingCountRef.current)
     }
   }
 
   const cover = (
-    <HeroCover coverUrl={heroCover} compact>
+    <HeroCover coverUrl={displayedCover} compact>
       <h1 className="motion-rise cover-title-shadow font-koharu-round text-3xl font-extrabold sm:text-4xl">
-        个人主页与账号设置
+        个人主页设置
       </h1>
       <p className="motion-rise shadow-text mt-2 text-sm text-white/90" style={{ '--i': 1 } as React.CSSProperties}>
         自由定制你的头图、背景壁纸、主题色、点击动效、个人歌单与追番墙
@@ -246,12 +495,11 @@ export function PersonalSettingsPage() {
     { id: 'profile', label: '个人资料与关于', icon: UserIcon },
     { id: 'music', label: '我的歌单', icon: Music },
     { id: 'bangumi', label: '我的追番', icon: Tv },
-    { id: 'account', label: '账号与密码', icon: KeyRound },
   ]
 
   return (
     <TwoColumnLayout cover={cover}>
-      <div className="mx-auto max-w-4xl space-y-6">
+      <div onChangeCapture={() => { dirty.current = true }} className="mx-auto max-w-4xl space-y-6">
         {/* Top Tabs + Save */}
         <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5">
           <div className="flex flex-wrap gap-1.5">
@@ -280,16 +528,14 @@ export function PersonalSettingsPage() {
             >
               预览我的主页 →
             </Link>
-            {tab !== 'account' && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void saveAll()}
-                className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
-              >
-                <Save className="h-3.5 w-3.5" /> {saving ? '保存中...' : '保存设置'}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void saveAll()}
+              className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
+            >
+              <Save className="h-3.5 w-3.5" /> {uploading ? '图片上传中...' : isSaving ? '保存中...' : '保存设置'}
+            </button>
           </div>
         </div>
 
@@ -311,12 +557,17 @@ export function PersonalSettingsPage() {
               <h2 className="font-koharu-round text-base font-bold">1. 主页头图（Hero Banner）</h2>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {COVER_PRESETS.map((p) => {
-                  const selected = heroCover === `preset:${p.key}`
+                  const selected = displayedCover === `preset:${p.key}`
                   return (
                     <button
                       key={p.key}
                       type="button"
-                      onClick={() => setHeroCover(`preset:${p.key}`)}
+                      onClick={() => {
+                        ++heroSelectionSeqRef.current
+                        dirty.current = true
+                        setMsg(null)
+                        setHeroCover(`preset:${p.key}`)
+                      }}
                       className={`group relative overflow-hidden rounded-xl border-2 text-left transition ${
                         selected ? 'border-[hsl(var(--primary))] shadow-md' : 'border-transparent opacity-85 hover:opacity-100'
                       }`}
@@ -334,6 +585,7 @@ export function PersonalSettingsPage() {
                 <Upload className="h-3.5 w-3.5" /> {uploading ? '上传中...' : '上传自定义头图（支持 JPG/PNG/WebP/GIF）'}
                 <input
                   type="file"
+                  disabled={isSaving}
                   accept="image/jpeg,image/png,image/webp,image/gif"
                   className="hidden"
                   onChange={(e) => {
@@ -359,7 +611,12 @@ export function PersonalSettingsPage() {
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setThemeCfg((prev) => ({ ...prev, bg_mode: m.id }))}
+                    onClick={() => {
+                      ++bgSelectionSeqRef.current
+                      dirty.current = true
+                      setMsg(null)
+                      setThemeCfg((prev) => ({ ...prev, bg_mode: m.id }))
+                    }}
                     className={`rounded-xl py-2.5 text-xs font-semibold transition ${
                       themeCfg.bg_mode === m.id ? 'btn-shoka shadow-xs' : 'bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]'
                     }`}
@@ -376,6 +633,7 @@ export function PersonalSettingsPage() {
                       <Upload className="h-3.5 w-3.5" /> 上传背景壁纸图片
                       <input
                         type="file"
+                        disabled={isSaving}
                         accept="image/jpeg,image/png,image/webp,image/gif"
                         className="hidden"
                         onChange={(e) => {
@@ -387,9 +645,12 @@ export function PersonalSettingsPage() {
                     </label>
                     <button
                       type="button"
-                      onClick={() =>
-                        setThemeCfg((prev) => ({ ...prev, bg_image_url: heroCover }))
-                      }
+                      onClick={() => {
+                        ++bgSelectionSeqRef.current
+                        dirty.current = true
+                        setMsg(null)
+                        setThemeCfg((prev) => ({ ...prev, bg_image_url: displayedCover }))
+                      }}
                       className="rounded-full bg-[hsl(var(--muted))] px-3 py-1.5 text-xs font-medium hover:text-[hsl(var(--primary))]"
                     >
                       使用当前头图作为壁纸
@@ -489,6 +750,7 @@ export function PersonalSettingsPage() {
               </label>
               <fieldset className="space-y-3">
                 <legend className="font-bold">7. 主页模块显示开关</legend>
+                <p className="text-sm">关闭后，访客在你的个人主页、社区动态和排行榜中都看不到该模块的数据，你仍可预览。</p>
                 {(Object.keys(modules) as ModuleKey[]).map(key => (
                   <label key={key} className="flex cursor-pointer items-center justify-between gap-3 text-sm">
                     {modules[key]}
@@ -513,19 +775,25 @@ export function PersonalSettingsPage() {
                   {(nickname || user.display_name).slice(0, 1)}
                 </span>
               )}
-              <label className="btn-shoka inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">
-                <Camera className="h-3.5 w-3.5" /> 更换头像
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    e.target.value = ''
-                    if (f) void uploadImg(f, 'avatar')
-                  }}
-                />
-              </label>
+              <div className="space-y-2">
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                  当前账号：<strong className="text-[hsl(var(--foreground))]">{user.display_name}</strong>（{user.student_id || user.username}）· 与 USST XCPC 共用集训队账号
+                </p>
+                <label className="btn-shoka inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold">
+                  <Camera className="h-3.5 w-3.5" /> {avatarUploading ? '头像上传中...' : '更换头像'}
+                  <input
+                    type="file"
+                    disabled={isSaving || avatarUploading}
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      e.target.value = ''
+                      if (f) void uploadImg(f, 'avatar')
+                    }}
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -614,30 +882,69 @@ export function PersonalSettingsPage() {
           <div className="koharu-surface space-y-5 rounded-2xl p-6">
             <h2 className="font-koharu-round text-base font-bold">管理我的个人歌单（同步至「歌单」页与悬浮播放器）</h2>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input value={songTitle} onChange={(e) => setSongTitle(e.target.value)} placeholder="歌名 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <input value={songArtist} onChange={(e) => setSongArtist(e.target.value)} placeholder="歌手 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <input value={songAudio} onChange={(e) => setSongAudio(e.target.value)} placeholder="音频 MP3 URL（留空使用内置氛围旋律）" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <input value={songNote} onChange={(e) => setSongNote(e.target.value)} placeholder="推荐语 / 备注" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
+              <input disabled={isSaving} value={songTitle} onChange={(e) => setSongTitle(e.target.value)} placeholder="歌名 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <input disabled={isSaving} value={songArtist} onChange={(e) => setSongArtist(e.target.value)} placeholder="歌手 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <div className="flex gap-2">
+                <input
+                  disabled={isSaving}
+                  value={songCover}
+                  onChange={(e) => {
+                    ++songCoverSeqRef.current
+                    setSongCover(e.target.value)
+                  }}
+                  placeholder="专辑封面 URL（选填）"
+                  className="min-w-0 flex-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
+                />
+                <label className={`inline-flex shrink-0 items-center gap-1 rounded-xl bg-[hsl(var(--muted))] px-3 py-2 text-xs font-semibold ${isSaving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:text-[hsl(var(--primary))]'}`}>
+                  <Upload className="h-3.5 w-3.5" /> 上传封面
+                  <input
+                    type="file"
+                    disabled={isSaving}
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      e.target.value = ''
+                      if (f) void uploadMediaImage(f, 'song')
+                    }}
+                  />
+                </label>
+              </div>
+              <input disabled={isSaving} value={songAudio} onChange={(e) => setSongAudio(e.target.value)} placeholder="音频 MP3 URL（留空使用内置氛围旋律）" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <input disabled={isSaving} value={songNote} onChange={(e) => setSongNote(e.target.value)} placeholder="推荐语 / 备注" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs sm:col-span-2 disabled:opacity-60" />
+              <textarea
+                disabled={isSaving}
+                rows={3}
+                value={songLyrics}
+                onChange={(e) => setSongLyrics(e.target.value)}
+                placeholder="歌词（选填，支持 LRC [00:12.00] 或纯文本歌词）"
+                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3 font-mono text-xs leading-5 sm:col-span-2 disabled:opacity-60"
+              />
             </div>
             <button
               type="button"
-              onClick={() => {
+              disabled={isBusy} onClick={() => {
                 if (!songTitle.trim()) return
+                ++songCoverSeqRef.current
                 const next: PlaylistItem[] = [
                   ...playlist,
                   {
                     id: String(Date.now()),
                     title: songTitle.trim(),
                     artist: songArtist.trim() || '未知歌手',
+                    cover_url: songCover.trim() || null,
                     audio_url: songAudio.trim() || null,
                     note: songNote.trim(),
+                    lyrics: songLyrics.trim() || undefined,
                   },
                 ]
                 setPlaylist(next)
                 setSongTitle('')
                 setSongArtist('')
+                setSongCover('')
                 setSongAudio('')
                 setSongNote('')
+                setSongLyrics('')
                 void saveAll({ playlist: next })
               }}
               className="btn-shoka inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-xs font-semibold"
@@ -646,25 +953,44 @@ export function PersonalSettingsPage() {
             </button>
 
             <div className="space-y-2">
-              {playlist.map((s) => (
-                <div key={s.id} className="flex items-center justify-between rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-xs">
-                  <div>
-                    <p className="font-bold">{s.title} · {s.artist}</p>
-                    {s.note && <p className="text-[hsl(var(--muted-foreground))]">{s.note}</p>}
+              {playlist.map((s) => {
+                const thumb = resolveAssetUrl(s.cover_url)
+                return (
+                  <div key={s.id} className="flex items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-xs">
+                    <div className="flex min-w-0 items-center gap-3">
+                      {thumb ? (
+                        <img src={thumb} alt={s.title} className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+                      ) : (
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]">
+                          <Music className="h-4 w-4" />
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate font-bold">{s.title} · {s.artist}</p>
+                          {s.lyrics && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--primary)/0.12)] px-2 py-0.5 text-xs font-medium text-[hsl(var(--primary))]">
+                              <FileText className="h-3 w-3" /> 含歌词
+                            </span>
+                          )}
+                        </div>
+                        {s.note && <p className="truncate text-[hsl(var(--muted-foreground))]">{s.note}</p>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy} onClick={() => {
+                        const next = playlist.filter((x) => x.id !== s.id)
+                        setPlaylist(next)
+                        void saveAll({ playlist: next })
+                      }}
+                      className="shrink-0 text-rose-500 hover:opacity-80"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = playlist.filter((x) => x.id !== s.id)
-                      setPlaylist(next)
-                      void saveAll({ playlist: next })
-                    }}
-                    className="text-rose-500 hover:opacity-80"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         )}
@@ -672,36 +998,145 @@ export function PersonalSettingsPage() {
         {/* TAB 4: Bangumi */}
         {tab === 'bangumi' && (
           <div className="koharu-surface space-y-5 rounded-2xl p-6">
-            <h2 className="font-koharu-round text-base font-bold">管理我的追番 / 书影音</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-koharu-round text-base font-bold">管理我的追番 / 书影音</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkImportOpen((v) => !v)
+                  setBulkError(null)
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] px-3.5 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))]"
+              >
+                <ChevronDown className={`h-3.5 w-3.5 transition ${bulkImportOpen ? 'rotate-180' : ''}`} />
+                批量 / JSON 导入追番
+              </button>
+            </div>
+
+            {bulkImportOpen && (
+              <div className="space-y-3 rounded-xl border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--background))] p-4 text-xs">
+                <p className="font-semibold text-[hsl(var(--foreground))]">
+                  支持 JSON 数组（<code className="font-mono">[&#123; title, status, score, progress, comment, cover_url, bangumi_url &#125;]</code>）或多行管道符格式（<code className="font-mono">葬送的芙莉莲 | watched | 10 | 28/28 | 神作</code>）
+                </p>
+                <textarea
+                  rows={5}
+                  value={bulkText}
+                  onChange={(e) => {
+                    setBulkText(e.target.value)
+                    setBulkError(null)
+                  }}
+                  placeholder={'葬送的芙莉莲 | watched | 10 | 28/28 | 神作\n孤独摇滚！ | watched | 10 | 12/12 | 音乐番神作'}
+                  className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-3 font-mono text-xs leading-5"
+                />
+                {bulkError && <p className="text-xs font-medium text-rose-500">{bulkError}</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      try {
+                        const imported = parseBulkBangumi(bulkText)
+                        const merged = [...bangumi]
+                        const byTitle = new Map<string, number>()
+                        merged.forEach((item, idx) => byTitle.set(item.title.trim().toLowerCase(), idx))
+                        for (const item of imported) {
+                          const key = item.title.trim().toLowerCase()
+                          const existingIdx = byTitle.get(key)
+                          if (existingIdx !== undefined) {
+                            merged[existingIdx] = { ...merged[existingIdx], ...item, id: merged[existingIdx].id }
+                          } else {
+                            byTitle.set(key, merged.length)
+                            merged.push(item)
+                          }
+                        }
+                        setBangumi(merged)
+                        setBulkText('')
+                        setBulkError(null)
+                        setBulkImportOpen(false)
+                        void saveAll({ bangumi: merged })
+                      } catch (err) {
+                        setBulkError(err instanceof Error ? err.message : '导入解析失败')
+                      }
+                    }}
+                    className="btn-shoka inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> 解析并导入保存
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkImportOpen(false)
+                      setBulkError(null)
+                    }}
+                    className="rounded-full border border-[hsl(var(--border))] px-3.5 py-1.5 text-xs font-semibold text-[hsl(var(--muted-foreground))]"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <input value={bgTitle} onChange={(e) => setBgTitle(e.target.value)} placeholder="番剧 / 作品名 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <select value={bgStatus} onChange={(e) => setBgStatus(e.target.value as 'watching' | 'watched' | 'wish')} className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs">
+              <input disabled={isSaving} value={bgTitle} onChange={(e) => setBgTitle(e.target.value)} placeholder="番剧 / 作品名 *" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <select disabled={isSaving} value={bgStatus} onChange={(e) => setBgStatus(e.target.value as 'watching' | 'watched' | 'wish')} className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60">
                 <option value="watching">在看</option>
                 <option value="watched">看过</option>
                 <option value="wish">想看</option>
               </select>
-              <input type="number" min={1} max={10} value={bgScore} onChange={(e) => setBgScore(Number(e.target.value))} placeholder="评分 (1-10)" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <input value={bgProgress} onChange={(e) => setBgProgress(e.target.value)} placeholder="进度如 12/12" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs" />
-              <input value={bgComment} onChange={(e) => setBgComment(e.target.value)} placeholder="一句话安利 / 短评" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs sm:col-span-2" />
+              <input disabled={isSaving} type="number" min={1} max={10} value={bgScore} onChange={(e) => setBgScore(Number(e.target.value))} placeholder="评分 (1-10)" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <input disabled={isSaving} value={bgProgress} onChange={(e) => setBgProgress(e.target.value)} placeholder="进度如 12/12" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <div className="flex gap-2 sm:col-span-2">
+                <input
+                  disabled={isSaving}
+                  value={bgCover}
+                  onChange={(e) => {
+                    ++bgCoverSeqRef.current
+                    setBgCover(e.target.value)
+                  }}
+                  placeholder="封面图 URL（选填）"
+                  className="min-w-0 flex-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
+                />
+                <label className={`inline-flex shrink-0 items-center gap-1 rounded-xl bg-[hsl(var(--muted))] px-3 py-2 text-xs font-semibold ${isSaving ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:text-[hsl(var(--primary))]'}`}>
+                  <Upload className="h-3.5 w-3.5" /> 上传封面
+                  <input
+                    type="file"
+                    disabled={isSaving}
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      e.target.value = ''
+                      if (f) void uploadMediaImage(f, 'bangumi')
+                    }}
+                  />
+                </label>
+              </div>
+              <input disabled={isSaving} value={bgUrl} onChange={(e) => setBgUrl(e.target.value)} placeholder="Bangumi.tv / 详情链接（选填）" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60" />
+              <input disabled={isSaving} value={bgComment} onChange={(e) => setBgComment(e.target.value)} placeholder="一句话安利 / 短评" className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs sm:col-span-2 disabled:opacity-60" />
             </div>
             <button
               type="button"
-              onClick={() => {
+              disabled={isBusy} onClick={() => {
                 if (!bgTitle.trim()) return
+                ++bgCoverSeqRef.current
                 const next: BangumiItem[] = [
                   ...bangumi,
                   {
                     id: String(Date.now()),
                     title: bgTitle.trim(),
+                    cover_url: bgCover.trim() || null,
                     status: bgStatus,
                     score: Math.min(10, Math.max(1, bgScore)),
                     progress: bgProgress.trim(),
                     comment: bgComment.trim(),
                     tags: [],
+                    bangumi_url: bgUrl.trim() || null,
                   },
                 ]
                 setBangumi(next)
                 setBgTitle('')
+                setBgCover('')
+                setBgUrl('')
                 setBgComment('')
                 void saveAll({ bangumi: next })
               }}
@@ -711,60 +1146,52 @@ export function PersonalSettingsPage() {
             </button>
 
             <div className="space-y-2">
-              {bangumi.map((b) => (
-                <div key={b.id} className="flex items-center justify-between rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-xs">
-                  <div>
-                    <p className="font-bold">{b.title} · ★{b.score} ({b.progress})</p>
-                    {b.comment && <p className="text-[hsl(var(--muted-foreground))]">{b.comment}</p>}
+              {bangumi.map((b) => {
+                const thumb = resolveAssetUrl(b.cover_url)
+                const safeLink = sanitizeHttpUrl(b.bangumi_url)
+                return (
+                  <div key={b.id} className="flex items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-xs">
+                    <div className="flex min-w-0 items-center gap-3">
+                      {thumb ? (
+                        <img src={thumb} alt={b.title} className="h-12 w-9 shrink-0 rounded-md object-cover" />
+                      ) : (
+                        <span className="flex h-12 w-9 shrink-0 items-center justify-center rounded-md bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]">
+                          <Tv className="h-4 w-4" />
+                        </span>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate font-bold">{b.title} · ★{b.score} ({b.progress})</p>
+                          {safeLink && (
+                            <a
+                              href={safeLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--color-blue)] hover:underline"
+                            >
+                              条目链接 <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                        {b.comment && <p className="truncate text-[hsl(var(--muted-foreground))]">{b.comment}</p>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy} onClick={() => {
+                        const next = bangumi.filter((x) => x.id !== b.id)
+                        setBangumi(next)
+                        void saveAll({ bangumi: next })
+                      }}
+                      className="shrink-0 text-rose-500 hover:opacity-80"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = bangumi.filter((x) => x.id !== b.id)
-                      setBangumi(next)
-                      void saveAll({ bangumi: next })
-                    }}
-                    className="text-rose-500 hover:opacity-80"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
-        )}
-
-        {/* TAB 5: Account Security */}
-        {tab === 'account' && (
-          <form onSubmit={submitPwd} className="koharu-surface space-y-4 rounded-2xl p-6">
-            <h2 className="font-koharu-round text-base font-bold">账号信息与密码修改</h2>
-            <p className="text-xs text-[hsl(var(--muted-foreground))]">
-              当前账号：<strong>{user.display_name}</strong>（{user.student_id || user.username}）· 与 USST XCPC Rating 共用集训队账号体系
-            </p>
-            <div className="grid max-w-md gap-3">
-              <input
-                type="password"
-                value={curPwd}
-                onChange={(e) => setCurPwd(e.target.value)}
-                required
-                placeholder="当前密码"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3.5 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                value={newPwd}
-                onChange={(e) => setNewPwd(e.target.value)}
-                required
-                minLength={6}
-                placeholder="新密码（至少 6 位）"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3.5 py-2.5 text-sm"
-              />
-            </div>
-            {pwdMsg && <p className="text-xs font-medium text-emerald-600">{pwdMsg}</p>}
-            <button type="submit" className="btn-shoka rounded-full px-5 py-2 text-xs font-semibold">
-              更新密码
-            </button>
-          </form>
         )}
       </div>
     </TwoColumnLayout>

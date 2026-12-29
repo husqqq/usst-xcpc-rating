@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { MessageSquare, Reply, Send, Trash2, X } from 'lucide-react'
+import { Lock, MessageSquare, Reply, Send, Trash2, X } from 'lucide-react'
 import { api, resolveAssetUrl } from '../api'
 import { useAuth } from '../context/AuthContext'
 import type { BlogComment } from '../types'
@@ -11,15 +11,23 @@ export function CommentsSection({
   postAuthorId,
   comments,
   isDraft,
+  unlockToken,
+  commentsDisabled = false,
+  disabledReason,
   onChange,
 }: {
   postId: number
   postAuthorId: number
   comments: BlogComment[]
   isDraft: boolean
-  onChange: (items: BlogComment[], count: number) => void
+  unlockToken?: string | null
+  commentsDisabled?: boolean
+  disabledReason?: string
+  onChange: (update: (items: BlogComment[]) => BlogComment[]) => void
 }) {
   const { user } = useAuth()
+  const requestSeq = useRef(0)
+  const busyRef = useRef(false)
   const [text, setText] = useState('')
   const [replyTo, setReplyTo] = useState<BlogComment | null>(null)
   const [busy, setBusy] = useState(false)
@@ -52,18 +60,22 @@ export function CommentsSection({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!text.trim()) return
+    if (busyRef.current || !text.trim()) return
+    const submittedText = text
+    const submittedReply = replyTo
+    busyRef.current = true
     setBusy(true)
     setError(null)
     try {
-      const created = await api.createComment(postId, text.trim(), replyTo?.id ?? null)
-      const next = [...comments, created]
-      onChange(next, next.length)
-      setText('')
-      setReplyTo(null)
+      const created = await api.createComment(postId, submittedText.trim(), submittedReply?.id ?? null, unlockToken)
+      ++requestSeq.current
+      onChange(prev => prev.some(item => item.id === created.id) ? prev : [...prev, created])
+      setText(prev => prev === submittedText ? '' : prev)
+      setReplyTo(prev => prev === submittedReply ? null : prev)
     } catch (err) {
       setError(err instanceof Error ? err.message : '发表评论失败')
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -71,9 +83,11 @@ export function CommentsSection({
   const remove = async (id: number) => {
     if (!window.confirm('确定删除这条评论吗？')) return
     try {
-      const res = await api.deleteComment(id)
-      const refreshed = await api.listComments(postId)
-      onChange(refreshed.items, res.comment_count)
+      await api.deleteComment(id)
+      const seq = ++requestSeq.current
+      onChange(prev => prev.filter(item => item.id !== id))
+      const refreshed = await api.listComments(postId, unlockToken)
+      if (seq === requestSeq.current) onChange(() => refreshed.items)
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败')
     }
@@ -126,7 +140,7 @@ export function CommentsSection({
             </div>
           </div>
           <div className="flex items-center gap-1">
-            {user && !isDraft && (
+            {user && !isDraft && !commentsDisabled && (
               <button
                 type="button"
                 onClick={() => setReplyTo(c)}
@@ -165,19 +179,25 @@ export function CommentsSection({
         <p className="rounded-xl bg-[hsl(var(--muted))] py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
           草稿状态暂不开放评论
         </p>
+      ) : commentsDisabled ? (
+        <div className="flex items-center justify-center gap-2 rounded-xl bg-[hsl(var(--muted))] px-4 py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span>{disabledReason || '本文或全站已关闭评论'}</span>
+        </div>
       ) : user ? (
-        <form onSubmit={submit} className="space-y-3">
+        <form onSubmit={submit}>
+          <fieldset disabled={busy} className="space-y-3">
           {replyTo && (
             <div className="flex items-center justify-between rounded-xl bg-[hsl(var(--primary)/0.12)] px-3.5 py-2 text-xs text-[hsl(var(--primary))]">
               <span>正在回复 @{replyTo.author.nickname || replyTo.author.display_name}</span>
-              <button type="button" onClick={() => setReplyTo(null)}>
+              <button type="button" onClick={() => { if (!busyRef.current) setReplyTo(null) }}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
           <textarea
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { if (!busyRef.current) setText(e.target.value) }}
             rows={3}
             placeholder="留下一句想法、提问或鼓励吧 ✨"
             className="w-full resize-y rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
@@ -193,6 +213,7 @@ export function CommentsSection({
               {busy ? '发送中...' : '发表评论'}
             </button>
           </div>
+          </fieldset>
         </form>
       ) : (
         <div className="rounded-xl bg-[hsl(var(--muted))] py-4 text-center text-xs text-[hsl(var(--muted-foreground))]">

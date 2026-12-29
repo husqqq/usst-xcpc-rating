@@ -161,6 +161,12 @@ export function PostCard({
                 {post.title}
               </h2>
             </Link>
+            {post.is_password_protected && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
+                <Lock className="h-3.5 w-3.5" />
+                加密
+              </span>
+            )}
             {(showVisibility || post.visibility !== 'public') && (
               <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
                 {post.visibility === 'private' && <Lock className="h-3.5 w-3.5" />}

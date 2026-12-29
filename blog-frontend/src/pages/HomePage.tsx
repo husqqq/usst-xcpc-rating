@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect } from 'react'
+import { usePage, useRequest, ErrorCard, useOverviewRequest } from '../components/Pagination'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   ChevronLeft,
@@ -16,7 +17,9 @@ import { CategoryFlipCards, PostCard } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { useKoharu } from '../context/KoharuContext'
-import type { BlogListResponse, BlogOverviewResponse, BlogSortOption } from '../types'
+import { useSiteConfig } from '../context/SiteConfigContext'
+import { usePageMeta } from '../hooks/usePageMeta'
+import type { BlogSortOption } from '../types'
 
 const SORTS: { id: BlogSortOption; label: string }[] = [
   { id: 'latest', label: '最新发布' },
@@ -28,41 +31,27 @@ const SORTS: { id: BlogSortOption; label: string }[] = [
 export function HomePage() {
   const { user, myProfile } = useAuth()
   const { setActiveSpaceTheme, setSearchOpen } = useKoharu()
+  const { siteConfig } = useSiteConfig()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [overview, setOverview] = useState<BlogOverviewResponse | null>(null)
-  const [listData, setListData] = useState<BlogListResponse | null>(null)
-  const [loading, setLoading] = useState(true)
+  usePageMeta({
+    title: siteConfig.site_title,
+    description: siteConfig.site_subtitle,
+  })
 
-  const sort = (searchParams.get('sort') as BlogSortOption) || 'latest'
+  const { data: overview, error: overviewError } = useOverviewRequest()
+  const sort = SORTS.find(option => option.id === searchParams.get('sort'))?.id ?? 'latest'
   const featured = searchParams.get('featured') === '1'
-  const page = Math.max(1, Number(searchParams.get('page') || '1') || 1)
+  const { page } = usePage()
+  const { data: listData, loading, error } = useRequest(useCallback(
+    () => api.listPosts({ sort, featured: featured || undefined, page, page_size: 10 }),
+    [sort, featured, page]
+  ))
 
   useEffect(() => {
     setActiveSpaceTheme(myProfile?.theme_config ?? null)
     return () => setActiveSpaceTheme(null)
   }, [myProfile?.theme_config, setActiveSpaceTheme])
-
-  useEffect(() => {
-    api.getOverview().then(setOverview).catch(() => {})
-  }, [user?.id])
-
-  useEffect(() => {
-    let alive = true
-    setLoading(true)
-    api
-      .listPosts({ sort, featured: featured || undefined, page, page_size: 10 })
-      .then((res) => {
-        if (alive) setListData(res)
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (alive) setLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [sort, featured, page, user?.id])
 
   const patchParams = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
@@ -75,7 +64,7 @@ export function HomePage() {
   }
 
   const cover = (
-    <HeroCover coverUrl={myProfile?.hero_cover_url}>
+    <HeroCover coverUrl={myProfile?.hero_cover_url || siteConfig.hero_cover_url || 'preset:sakura-spring'}>
       <p className="motion-rise shadow-text text-xs font-semibold tracking-[0.28em] text-white/90 uppercase">
         USST XCPC · Koharu Garden
       </p>
@@ -83,13 +72,13 @@ export function HomePage() {
         className="motion-rise cover-title-shadow font-koharu-round mt-3 text-4xl font-extrabold tracking-widest sm:text-5xl"
         style={{ '--i': 1 } as React.CSSProperties}
       >
-        集训队博客园
+        {siteConfig.site_title || 'USST XCPC 博客园'}
       </h1>
       <p
         className="motion-rise shadow-text mt-4 text-sm tracking-[0.18em] text-white/92 sm:text-base"
         style={{ '--i': 2 } as React.CSSProperties}
       >
-        = 记录每一次 AC 的灵光，每位队员的专属算法物语 =
+        = {siteConfig.site_subtitle || '记录每一道 AC 与每一次成长'} =
       </p>
       <div
         className="motion-rise mt-6 flex flex-wrap items-center justify-center gap-3"
@@ -251,7 +240,8 @@ export function HomePage() {
           </div>
         </div>
 
-        {loading ? (
+        <ErrorCard error={overviewError} />
+        {error ? <ErrorCard error={error} /> : loading ? (
           <div className="space-y-4">
             {[0, 1, 2].map((i) => (
               <div key={i} className="koharu-surface h-52 animate-pulse rounded-xl opacity-70" />

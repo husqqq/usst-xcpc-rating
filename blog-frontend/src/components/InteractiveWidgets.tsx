@@ -1,27 +1,35 @@
 import { ReaderSettings } from './ReaderSettings'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Disc3,
+  ListMusic,
   MessageSquare,
   Moon,
   Music,
   Pause,
   PenSquare,
   Play,
+  Repeat,
+  Repeat1,
   Search,
   Settings,
+  Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   Waves,
   X,
 } from 'lucide-react'
-import { api } from '../api'
+import { api, resolveAssetUrl } from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useKoharu, type MotionLevel } from '../context/KoharuContext'
 import type { BlogPostSummary, ClickEffectMode } from '../types'
@@ -329,6 +337,8 @@ export function SettingsDrawer() {
 
 /* ── 3. Cmd+K Quick Search Dialog ── */
 export function SearchDialog() {
+  const { user } = useAuth()
+  const searchSeq = useRef(0)
   const { searchOpen, setSearchOpen } = useKoharu()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<BlogPostSummary[]>([])
@@ -336,17 +346,22 @@ export function SearchDialog() {
   const navigate = useNavigate()
 
   useEffect(() => {
+    const seq = ++searchSeq.current
+    setLoading(searchOpen)
+    setResults([])
     if (!searchOpen) return
     const timer = window.setTimeout(() => {
-      setLoading(true)
       api
         .listPosts({ q: query.trim() || undefined, page_size: 8 })
-        .then((res) => setResults(res.items))
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false))
+        .then((res) => seq === searchSeq.current && setResults(res.items))
+        .catch(() => seq === searchSeq.current && setResults([]))
+        .finally(() => seq === searchSeq.current && setLoading(false))
     }, 180)
-    return () => window.clearTimeout(timer)
-  }, [query, searchOpen])
+    return () => {
+      ++searchSeq.current
+      window.clearTimeout(timer)
+    }
+  }, [query, searchOpen, user?.id])
 
   if (!searchOpen) return null
 
@@ -418,16 +433,112 @@ export function SearchDialog() {
   )
 }
 
-/* ── 4. Floating Global BGM Vinyl Player ── */
+/* ── 4. Floating Global Koharu .bgm-panel Vinyl Player ── */
+type PlayMode = 'sequential' | 'loop-one' | 'shuffle'
+
+interface ParsedLyricLine {
+  time: number | null
+  text: string
+}
+
+const LRC_TAG_RE = /^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/
+const LRC_META_RE = /^\[(ti|ar|al|by|offset):.*\]$/i
+
+function parseLyrics(raw?: string | null): { lines: ParsedLyricLine[]; timed: boolean } {
+  if (!raw || !raw.trim()) return { lines: [], timed: false }
+  const parsed: ParsedLyricLine[] = []
+  let hasTimed = false
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    if (LRC_META_RE.test(trimmed)) continue
+    let rest = trimmed
+    const timestamps: number[] = []
+    while (true) {
+      const m = LRC_TAG_RE.exec(rest)
+      if (!m) break
+      const min = Number(m[1])
+      const sec = Number(m[2])
+      const fracRaw = m[3] || '0'
+      const frac = Number(fracRaw) / Math.pow(10, fracRaw.length)
+      timestamps.push(min * 60 + sec + frac)
+      rest = rest.slice(m[0].length)
+    }
+    const text = rest.trim()
+    if (timestamps.length > 0) {
+      hasTimed = true
+      if (text) {
+        for (const t of timestamps) parsed.push({ time: t, text })
+      }
+    } else {
+      parsed.push({ time: null, text: trimmed })
+    }
+  }
+  if (hasTimed) {
+    parsed.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
+  }
+  return { lines: parsed, timed: hasTimed }
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00'
+  const whole = Math.floor(seconds)
+  const mins = Math.floor(whole / 60)
+  const secs = whole % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
 export function GlobalBGMPlayer() {
-  const { bgmOpen, setBgmOpen, activePlaylist } = useKoharu()
-  const [idx, setIdx] = useState(0)
-  const [playing, setPlaying] = useState(false)
+  const {
+    bgmOpen,
+    setBgmOpen,
+    activePlaylist,
+    currentTrackIndex: idx,
+    isPlaying: playing,
+    setPlaying,
+    setTrackIndex: setIdx,
+  } = useKoharu()
+
+  const playAttemptRef = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const synthTimerRef = useRef<number | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const lyricsContainerRef = useRef<HTMLDivElement | null>(null)
+
+  const [currentTime, setCurrentTime] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const [volume, setVolume] = useState(0.75)
+  const [muted, setMuted] = useState(false)
+  const [playMode, setPlayMode] = useState<PlayMode>('sequential')
+  const [lyricsOpen, setLyricsOpen] = useState(false)
 
   const current = activePlaylist[idx] ?? activePlaylist[0]
+  const coverSrc = resolveAssetUrl(current?.cover_url)
+  const { lines: lyricLines, timed: hasTimedLyrics } = useMemo(
+    () => parseLyrics(current?.lyrics),
+    [current?.lyrics]
+  )
+
+  const activeLyricIndex = useMemo(() => {
+    if (!hasTimedLyrics || lyricLines.length === 0) return -1
+    let active = -1
+    for (let i = 0; i < lyricLines.length; i++) {
+      const t = lyricLines[i].time
+      if (t !== null && t <= currentTime + 0.15) active = i
+      else break
+    }
+    return active
+  }, [hasTimedLyrics, lyricLines, currentTime])
+
+  useEffect(() => {
+    if (!lyricsOpen || activeLyricIndex < 0) return
+    const container = lyricsContainerRef.current
+    if (!container) return
+    const activeEl = container.children[activeLyricIndex] as HTMLElement | undefined
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [activeLyricIndex, lyricsOpen])
 
   const stopSynth = () => {
     if (synthTimerRef.current !== null) {
@@ -436,13 +547,17 @@ export function GlobalBGMPlayer() {
     }
   }
 
-  const startGentleChime = () => {
+  const startGentleChime = async (attempt: number) => {
     stopSynth()
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!AudioCtx) return
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx) throw new Error('音频不可用')
     if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx()
     const ctx = audioCtxRef.current
-    if (ctx.state === 'suspended') void ctx.resume()
+    if (ctx.state !== 'running') await ctx.resume()
+    if (attempt !== playAttemptRef.current) return
+    if (ctx.state !== 'running') throw new Error('音频不可用')
 
     const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5]
     let step = 0
@@ -451,8 +566,9 @@ export function GlobalBGMPlayer() {
       const gain = ctx.createGain()
       osc.type = 'sine'
       osc.frequency.value = notes[(step * 2 + idx) % notes.length]
+      const peak = muted ? 0.0001 : Math.max(0.001, volume * 0.045)
       gain.gain.setValueAtTime(0.001, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.035, ctx.currentTime + 0.08)
+      gain.gain.exponentialRampToValueAtTime(peak, ctx.currentTime + 0.08)
       gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.35)
       osc.connect(gain)
       gain.connect(ctx.destination)
@@ -465,112 +581,353 @@ export function GlobalBGMPlayer() {
   }
 
   useEffect(() => {
-    if (!playing) {
-      audioRef.current?.pause()
-      stopSynth()
-      return
+    if (audioRef.current) {
+      audioRef.current.volume = volume
+      audioRef.current.muted = muted
     }
-    if (current?.audio_url) {
-      stopSynth()
-      if (!audioRef.current) audioRef.current = new Audio()
-      audioRef.current.src = current.audio_url
-      audioRef.current.play().catch(() => startGentleChime())
-    } else {
-      audioRef.current?.pause()
-      startGentleChime()
-    }
-    return () => {
-      stopSynth()
-    }
-  }, [playing, idx, current?.audio_url])
+  }, [volume, muted])
 
   useEffect(() => {
-    return () => {
+    setCurrentTime(0)
+    setDuration(0)
+  }, [idx, current?.id, current?.audio_url])
+
+  const playModeRef = useRef<PlayMode>(playMode)
+  playModeRef.current = playMode
+
+  useEffect(() => {
+    const attempt = ++playAttemptRef.current
+    if (!playing || !current) return
+    let resumeTimeout: number | undefined
+    let fallbackStarted = false
+    const audio = audioRef.current
+    const fallback = () => {
+      if (attempt !== playAttemptRef.current || fallbackStarted) return
+      fallbackStarted = true
       audioRef.current?.pause()
-      stopSynth()
+      const stopIfCurrent = () => {
+        if (attempt === playAttemptRef.current) setPlaying(false)
+      }
+      // Browsers can leave resume() pending until another user gesture.
+      resumeTimeout = window.setTimeout(stopIfCurrent, 3000)
+      void startGentleChime(attempt)
+        .catch(stopIfCurrent)
+        .finally(() => window.clearTimeout(resumeTimeout))
     }
-  }, [])
+
+    const onTimeUpdate = () => {
+      if (audioRef.current) setCurrentTime(audioRef.current.currentTime || 0)
+    }
+    const onLoadedMeta = () => {
+      if (audioRef.current) {
+        const d = audioRef.current.duration
+        setDuration(Number.isFinite(d) ? d : 0)
+      }
+    }
+
+    if (current.audio_url) {
+      const targetAudio = (audioRef.current ??= new Audio())
+      targetAudio.volume = volume
+      targetAudio.muted = muted
+      targetAudio.addEventListener('error', fallback)
+      targetAudio.addEventListener('timeupdate', onTimeUpdate)
+      targetAudio.addEventListener('loadedmetadata', onLoadedMeta)
+      targetAudio.addEventListener('durationchange', onLoadedMeta)
+      if (targetAudio.getAttribute('src') !== current.audio_url || targetAudio.error) {
+        targetAudio.src = current.audio_url
+      }
+      targetAudio.onended = () => {
+        if (attempt !== playAttemptRef.current || fallbackStarted) return
+        const mode = playModeRef.current
+        if (mode === 'loop-one') {
+          targetAudio.currentTime = 0
+          setCurrentTime(0)
+          void targetAudio.play().catch(fallback)
+          return
+        }
+        if (mode === 'shuffle' && activePlaylist.length > 1) {
+          let nextIdx = idx
+          while (nextIdx === idx) {
+            nextIdx = Math.floor(Math.random() * activePlaylist.length)
+          }
+          setIdx(nextIdx)
+          return
+        }
+        if (activePlaylist.length <= 1) setPlaying(false)
+        else setIdx((i) => (i + 1) % activePlaylist.length)
+      }
+      void targetAudio.play().catch(fallback)
+      return () => {
+        ++playAttemptRef.current
+        window.clearTimeout(resumeTimeout)
+        targetAudio.removeEventListener('error', fallback)
+        targetAudio.removeEventListener('timeupdate', onTimeUpdate)
+        targetAudio.removeEventListener('loadedmetadata', onLoadedMeta)
+        targetAudio.removeEventListener('durationchange', onLoadedMeta)
+        targetAudio.onended = null
+        targetAudio.pause()
+        stopSynth()
+      }
+    } else {
+      void audio
+      fallback()
+      return () => {
+        ++playAttemptRef.current
+        window.clearTimeout(resumeTimeout)
+        if (audioRef.current) {
+          audioRef.current.removeEventListener('error', fallback)
+          audioRef.current.onended = null
+          audioRef.current.pause()
+        }
+        stopSynth()
+      }
+    }
+  }, [playing, idx, current?.audio_url, current?.id, activePlaylist.length])
+
+  const handleSeek = (nextTime: number) => {
+    setCurrentTime(nextTime)
+    if (audioRef.current && current?.audio_url) {
+      audioRef.current.currentTime = nextTime
+    }
+  }
+
+  const stepTrack = (delta: number) => {
+    if (activePlaylist.length <= 1) return
+    if (playMode === 'shuffle') {
+      let nextIdx = idx
+      while (nextIdx === idx) {
+        nextIdx = Math.floor(Math.random() * activePlaylist.length)
+      }
+      setIdx(nextIdx)
+      return
+    }
+    setIdx((i) => (i + delta + activePlaylist.length) % activePlaylist.length)
+  }
+
+  const cyclePlayMode = () => {
+    setPlayMode((prev) =>
+      prev === 'sequential' ? 'loop-one' : prev === 'loop-one' ? 'shuffle' : 'sequential'
+    )
+  }
+
+  const playModeLabel =
+    playMode === 'sequential' ? '列表顺序' : playMode === 'loop-one' ? '单曲循环' : '随机播放'
 
   if (!bgmOpen) return null
 
   return (
-    <div className="nav-popover fixed bottom-5 left-4 z-40 w-76 p-4 sm:left-6">
-      <div className="flex items-center justify-between gap-2 pb-2.5">
-        <span className="flex items-center gap-1.5 text-xs font-bold text-[hsl(var(--primary))]">
-          <Disc3 className={`h-4 w-4 ${playing ? 'animate-vinyl' : ''}`} />
-          Koharu BGM 播放器
-        </span>
-        <button
-          type="button"
-          onClick={() => setBgmOpen(false)}
-          className="rounded-full p-1 hover:bg-[hsl(var(--muted))]"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {current && (
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md ${
-              playing ? 'animate-vinyl' : ''
-            }`}
-          >
-            <Music className="h-5 w-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold">{current.title}</p>
-            <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{current.artist}</p>
+    <div className="bgm-panel nav-popover fixed bottom-5 left-4 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col rounded-2xl shadow-xl sm:left-6">
+      <div className="bgm-panel-player audio-player flex h-full flex-col p-4">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 pb-2.5">
+          <span className="flex items-center gap-1.5 text-xs font-bold text-[hsl(var(--primary))]">
+            <Disc3 className={`h-4 w-4 ${playing ? 'animate-vinyl' : ''}`} />
+            Koharu BGM 播放器
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={cyclePlayMode}
+              title={`播放模式：${playModeLabel}`}
+              aria-label={`播放模式：${playModeLabel}`}
+              className="flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--primary))]"
+            >
+              {playMode === 'sequential' && <Repeat className="h-3.5 w-3.5" />}
+              {playMode === 'loop-one' && <Repeat1 className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />}
+              {playMode === 'shuffle' && <Shuffle className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />}
+              <span>{playModeLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBgmOpen(false)}
+              aria-label="关闭播放器"
+              className="rounded-full p-1 hover:bg-[hsl(var(--muted))]"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         </div>
-      )}
 
-      <div className="mt-3 flex items-center justify-center gap-3">
-        <button
-          type="button"
-          onClick={() => setIdx((i) => (i - 1 + activePlaylist.length) % activePlaylist.length)}
-          className="rounded-full p-2 hover:bg-[hsl(var(--muted))]"
-          aria-label="上一首"
-        >
-          <SkipBack className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setPlaying((p) => !p)}
-          className="btn-shoka flex h-9 w-9 items-center justify-center rounded-full shadow-sm"
-          aria-label={playing ? '暂停' : '播放'}
-        >
-          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-0.5" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => setIdx((i) => (i + 1) % activePlaylist.length)}
-          className="rounded-full p-2 hover:bg-[hsl(var(--muted))]"
-          aria-label="下一首"
-        >
-          <SkipForward className="h-4 w-4" />
-        </button>
-      </div>
+        {/* Koharu Vinyl Disc + Track Meta */}
+        {current && (
+          <div className="flex items-center gap-3.5 py-1">
+            <div className="relative h-16 w-16 shrink-0">
+              <div
+                className={`relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-4 border-zinc-900/85 bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md dark:border-zinc-700 ${
+                  playing ? 'animate-vinyl' : ''
+                }`}
+              >
+                {coverSrc ? (
+                  <img src={coverSrc} alt={current.title} className="h-full w-full object-cover" />
+                ) : (
+                  <Music className="h-6 w-6" />
+                )}
+                <span className="pointer-events-none absolute h-3.5 w-3.5 rounded-full border-2 border-white/80 bg-zinc-900/90" />
+              </div>
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute -top-1 -right-1 h-6 w-1.5 origin-top rounded-full bg-gradient-to-b from-zinc-400 to-zinc-600 shadow transition-transform duration-300 ${
+                  playing ? 'rotate-[22deg]' : 'rotate-0'
+                }`}
+              />
+            </div>
 
-      <div className="mt-3 max-h-32 space-y-1 overflow-y-auto border-t border-[hsl(var(--border))] pt-2">
-        {activePlaylist.map((track, i) => (
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-bold text-[hsl(var(--foreground))]">{current.title}</p>
+              <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">
+                {current.artist || 'USST XCPC'}
+              </p>
+              {current.note && (
+                <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary)/0.85)]">{current.note}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Seekable Progress Bar */}
+        <div className="mt-2.5 space-y-1">
+          <input
+            type="range"
+            min={0}
+            max={duration > 0 ? duration : 100}
+            step={0.5}
+            value={duration > 0 ? Math.min(currentTime, duration) : 0}
+            disabled={!current?.audio_url || duration <= 0}
+            onChange={(e) => handleSeek(Number(e.target.value))}
+            aria-label="播放进度"
+            className="h-1.5 w-full cursor-pointer accent-[#e9546b] disabled:cursor-not-allowed disabled:opacity-50"
+          />
+          <div className="flex items-center justify-between font-mono text-xs text-[hsl(var(--muted-foreground))]">
+            <span>{current?.audio_url ? formatTime(currentTime) : 'Synth'}</span>
+            <span>{current?.audio_url && duration > 0 ? formatTime(duration) : '--:--'}</span>
+          </div>
+        </div>
+
+        {/* Transport & Volume Controls */}
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!current}
+              onClick={() => stepTrack(-1)}
+              className="rounded-full p-1.5 hover:bg-[hsl(var(--muted))] disabled:opacity-40"
+              aria-label="上一首"
+            >
+              <SkipBack className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!current}
+              onClick={() => setPlaying((p) => !p)}
+              className="btn-shoka flex h-9 w-9 items-center justify-center rounded-full shadow-sm disabled:opacity-40"
+              aria-label={playing ? '暂停' : '播放'}
+            >
+              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-0.5" />}
+            </button>
+            <button
+              type="button"
+              disabled={!current}
+              onClick={() => stepTrack(1)}
+              className="rounded-full p-1.5 hover:bg-[hsl(var(--muted))] disabled:opacity-40"
+              aria-label="下一首"
+            >
+              <SkipForward className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMuted((m) => !m)}
+              aria-label={muted ? '取消静音' : '静音'}
+              className="rounded-full p-1.5 text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+            >
+              {muted || volume === 0 ? (
+                <VolumeX className="h-4 w-4 text-rose-500" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const next = Number(e.target.value)
+                setVolume(next)
+                if (next > 0 && muted) setMuted(false)
+              }}
+              aria-label="音量"
+              className="h-1.5 w-16 cursor-pointer accent-[#e9546b]"
+            />
+          </div>
+        </div>
+
+        {/* Collapsible LRC / Plain Lyrics Viewer */}
+        <div className="mt-2.5 border-t border-[hsl(var(--border))] pt-2">
           <button
-            key={track.id || i}
             type="button"
-            onClick={() => {
-              setIdx(i)
-              setPlaying(true)
-            }}
-            className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-xs transition ${
-              i === idx
-                ? 'bg-[hsl(var(--primary)/0.14)] font-semibold text-[hsl(var(--primary))]'
-                : 'text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]'
-            }`}
+            onClick={() => setLyricsOpen((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
           >
-            <span className="truncate">{track.title}</span>
-            <span className="ml-2 shrink-0 text-xs opacity-75">{track.artist}</span>
+            <span className="flex items-center gap-1.5">
+              <ListMusic className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+              歌词 {lyricLines.length > 0 ? `(${lyricLines.length})` : ''}
+            </span>
+            {lyricsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
-        ))}
+
+          {lyricsOpen && (
+            <div
+              ref={lyricsContainerRef}
+              className="mt-1.5 max-h-28 space-y-1 overflow-y-auto rounded-xl bg-[hsl(var(--muted)/0.55)] px-3 py-2 text-center text-xs leading-relaxed"
+            >
+              {lyricLines.length > 0 ? (
+                lyricLines.map((line, i) => {
+                  const isActive = hasTimedLyrics && i === activeLyricIndex
+                  return (
+                    <p
+                      key={`${i}-${line.time ?? 'p'}`}
+                      className={`transition-colors ${
+                        isActive
+                          ? 'font-bold text-[hsl(var(--primary))]'
+                          : 'text-[hsl(var(--muted-foreground))]'
+                      }`}
+                    >
+                      {line.text}
+                    </p>
+                  )
+                })
+              ) : (
+                <p className="py-2 text-xs text-[hsl(var(--muted-foreground))]">当前曲目暂无歌词</p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Playlist */}
+        <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto border-t border-[hsl(var(--border))] pt-2">
+          {activePlaylist.map((track, i) => (
+            <button
+              key={track.id || i}
+              type="button"
+              onClick={() => {
+                setIdx(i)
+                setPlaying(true)
+              }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                i === idx
+                  ? 'bg-[hsl(var(--primary)/0.14)] font-semibold text-[hsl(var(--primary))]'
+                  : 'text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--muted))]'
+              }`}
+            >
+              <span className="truncate">{track.title}</span>
+              <span className="ml-2 shrink-0 text-xs opacity-75">{track.artist}</span>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   )

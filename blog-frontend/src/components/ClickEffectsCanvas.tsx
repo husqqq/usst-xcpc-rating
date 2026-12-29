@@ -25,19 +25,11 @@ export function ClickEffectsCanvas() {
   const particlesRef = useRef<Particle[]>([])
   const rafRef = useRef<number | null>(null)
 
-  const effectRef = useRef(clickEffect)
-  const motionRef = useRef(motionLevel)
-  useEffect(() => {
-    effectRef.current = clickEffect
-    motionRef.current = motionLevel
-    if (clickEffect === 'off' || motionLevel === 'reduced') particlesRef.current.length = 0
-  }, [clickEffect, motionLevel])
-
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    if (!ctx || clickEffect === 'off' || motionLevel === 'reduced') return
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -48,86 +40,94 @@ export function ClickEffectsCanvas() {
     resize()
     window.addEventListener('resize', resize)
 
-    const tick = () => {
+    let lastTime = 0
+    const tick = (now: number) => {
+      rafRef.current = null
+      const dt = Math.max(0, Math.min((now - lastTime) / 16.667, 3))
+      lastTime = now
       const list = particlesRef.current
-      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight)
+      try {
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight)
 
-      for (let i = list.length - 1; i >= 0; i -= 1) {
-        const p = list[i]
-        p.life += 1
-        if (p.life >= p.maxLife) {
-          list.splice(i, 1)
-          continue
-        }
-        const progress = p.life / p.maxLife
-        p.alpha = 1 - progress
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          const p = list[i]
+          p.life += dt
+          if (p.life < 0) continue
+          if (p.life >= p.maxLife) {
+            list.splice(i, 1)
+            continue
+          }
+          const progress = p.life / p.maxLife
+          p.alpha = Math.min(1, Math.max(0, 1 - progress))
 
-        if (p.kind === 'ring') {
-          const radius = p.size + progress * 44
+          if (p.kind === 'ring') {
+            const radius = Math.max(0.5, p.size + progress * 44)
+            ctx.save()
+            ctx.beginPath()
+            ctx.arc(p.x, p.y, radius, 0, Math.PI * 2)
+            ctx.strokeStyle = p.color
+            ctx.globalAlpha = p.alpha * 0.65
+            ctx.lineWidth = Math.max(1, 2.4 * (1 - progress))
+            ctx.stroke()
+            ctx.restore()
+            continue
+          }
+
+          const drag = 0.985 ** dt
+          const gravity = p.kind === 'heart' ? -0.015 : p.kind === 'petal' ? 0.065 : 0.09
+          p.x += p.vx * (1 - drag) / 0.015
+          p.y += p.vy * dt + gravity * dt * (dt - 1) / 2
+          p.vy += gravity * dt
+          p.vx *= drag
+          p.rotation += p.vr * dt
+
           ctx.save()
-          ctx.beginPath()
-          ctx.arc(p.x, p.y, radius, 0, Math.PI * 2)
-          ctx.strokeStyle = p.color
-          ctx.globalAlpha = p.alpha * 0.65
-          ctx.lineWidth = Math.max(1, 2.4 * (1 - progress))
-          ctx.stroke()
+          ctx.translate(p.x, p.y)
+          ctx.rotate(p.rotation)
+          ctx.globalAlpha = p.alpha
+          ctx.fillStyle = p.color
+
+          if (p.kind === 'heart') {
+            ctx.scale(p.size, p.size)
+            ctx.beginPath()
+            ctx.moveTo(0, 1)
+            ctx.bezierCurveTo(-2, -0.4, -0.6, -1.6, 0, -0.65)
+            ctx.bezierCurveTo(0.6, -1.6, 2, -0.4, 0, 1)
+            ctx.fill()
+          } else if (p.kind === 'petal') {
+            ctx.beginPath()
+            ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2)
+            ctx.fill()
+          } else {
+            // 4-point star sparkle
+            const s = p.size
+            ctx.beginPath()
+            ctx.moveTo(0, -s)
+            ctx.quadraticCurveTo(0, 0, s, 0)
+            ctx.quadraticCurveTo(0, 0, 0, s)
+            ctx.quadraticCurveTo(0, 0, -s, 0)
+            ctx.quadraticCurveTo(0, 0, 0, -s)
+            ctx.fill()
+          }
           ctx.restore()
-          continue
         }
-
-        p.x += p.vx
-        p.y += p.vy
-        p.vy += p.kind === 'heart' ? -0.015 : p.kind === 'petal' ? 0.065 : 0.09
-        p.vx *= 0.985
-        p.rotation += p.vr
-
-        ctx.save()
-        ctx.translate(p.x, p.y)
-        ctx.rotate(p.rotation)
-        ctx.globalAlpha = p.alpha
-        ctx.fillStyle = p.color
-
-        if (p.kind === 'heart') {
-          ctx.scale(p.size, p.size)
-          ctx.beginPath()
-          ctx.moveTo(0, 1)
-          ctx.bezierCurveTo(-2, -0.4, -0.6, -1.6, 0, -0.65)
-          ctx.bezierCurveTo(0.6, -1.6, 2, -0.4, 0, 1)
-          ctx.fill()
-        } else if (p.kind === 'petal') {
-          ctx.beginPath()
-          ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2)
-          ctx.fill()
-        } else {
-          // 4-point star sparkle
-          const s = p.size
-          ctx.beginPath()
-          ctx.moveTo(0, -s)
-          ctx.quadraticCurveTo(0, 0, s, 0)
-          ctx.quadraticCurveTo(0, 0, 0, s)
-          ctx.quadraticCurveTo(0, 0, -s, 0)
-          ctx.quadraticCurveTo(0, 0, 0, -s)
-          ctx.fill()
-        }
-        ctx.restore()
+      } catch {
+        list.length = 0
+        resize()
       }
-
       if (list.length > 0) {
         rafRef.current = requestAnimationFrame(tick)
-      } else {
-        rafRef.current = null
       }
     }
 
     const spawn = (e: PointerEvent) => {
-      const clickEffect = effectRef.current
-      if (clickEffect === 'off' || motionRef.current === 'reduced') return
+      const subtle = motionLevel === 'subtle'
       const x = e.clientX
       const y = e.clientY
       const list = particlesRef.current
 
       if (clickEffect === 'hearts') {
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < (subtle ? 4 : 8); i++) {
           list.push({
             x, y, vx: Math.random() * 4 - 2, vy: -1 - Math.random() * 2,
             size: 4 + Math.random() * 5, alpha: 1, life: 0, maxLife: 55,
@@ -137,15 +137,18 @@ export function ClickEffectsCanvas() {
         }
       } else if (clickEffect === 'ripple') {
         list.push(
-          { x, y, vx: 0, vy: 0, size: 6, alpha: 1, life: 0, maxLife: 34, rotation: 0, vr: 0, color: '#ed6ea0', kind: 'ring' },
+          { x, y, vx: 0, vy: 0, size: 6, alpha: 1, life: 0, maxLife: 34, rotation: 0, vr: 0, color: '#ed6ea0', kind: 'ring' }
+        )
+        if (!subtle) list.push(
           { x, y, vx: 0, vy: 0, size: 1, alpha: 0.9, life: -4, maxLife: 42, rotation: 0, vr: 0, color: '#38a1db', kind: 'ring' }
         )
       } else if (clickEffect === 'sakura') {
         list.push({
           x, y, vx: 0, vy: 0, size: 4, alpha: 0.85, life: 0, maxLife: 28, rotation: 0, vr: 0, color: '#ed6ea0', kind: 'ring',
         })
-        for (let i = 0; i < 11; i += 1) {
-          const angle = (Math.PI * 2 * i) / 11 + (Math.random() - 0.5) * 0.45
+        const count = subtle ? 5 : 11
+        for (let i = 0; i < count; i += 1) {
+          const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45
           const speed = 1.6 + Math.random() * 2.8
           list.push({
             x,
@@ -166,7 +169,7 @@ export function ClickEffectsCanvas() {
         list.push({
           x, y, vx: 0, vy: 0, size: 5, alpha: 0.8, life: 0, maxLife: 24, rotation: 0, vr: 0, color: '#c084fc', kind: 'ring',
         })
-        for (let i = 0; i < 14; i += 1) {
+        for (let i = 0; i < (subtle ? 7 : 14); i += 1) {
           const angle = Math.random() * Math.PI * 2
           const speed = 1.8 + Math.random() * 3.4
           list.push({
@@ -187,6 +190,7 @@ export function ClickEffectsCanvas() {
       }
 
       if (rafRef.current === null) {
+        lastTime = performance.now()
         rafRef.current = requestAnimationFrame(tick)
       }
     }
@@ -198,8 +202,9 @@ export function ClickEffectsCanvas() {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
       rafRef.current = null
       particlesRef.current.length = 0
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
     }
-  }, [])
+  }, [clickEffect, motionLevel])
 
   return (
     <canvas

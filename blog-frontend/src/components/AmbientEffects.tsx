@@ -18,11 +18,11 @@ export function AmbientEffects() {
     window.addEventListener('resize', resize)
     const fire = ambientEffect === 'firefly'
     const petals = ambientEffect === 'sakura'
-    const dots = Array.from({ length: motionLevel === 'subtle' ? 16 : petals ? 35 : 70 }, () => ({
+    const dots = Array.from({ length: Math.round((petals ? 35 : 70) * (motionLevel === 'subtle' ? 0.5 : 1)) }, () => ({
       x: Math.random(), y: Math.random(), phase: Math.random() * 6.28, size: 1 + Math.random() * 2,
     }))
     let frame = 0
-    const draw = (ms: number) => {
+    const paint = (ms: number) => {
       const t = ms / 1000
       ctx.clearRect(0, 0, innerWidth, innerHeight)
       for (const p of dots) {
@@ -42,6 +42,9 @@ export function AmbientEffects() {
         ctx.fill()
         ctx.restore()
       }
+    }
+    const draw = (ms: number) => {
+      try { paint(ms) } catch { resize() }
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)

@@ -1,5 +1,6 @@
+import { useKoharu } from '../context/KoharuContext'
 import { ArticleTools, Discovery } from '../components/ArticleTools'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -29,14 +30,75 @@ import { extractTocHeadings, MarkdownRenderer } from '../components/MarkdownRend
 import { formatDateTime, visibilityLabel } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
+import { useSiteConfig } from '../context/SiteConfigContext'
+import { usePageMeta } from '../hooks/usePageMeta'
 import type { BlogAuthorSpaceResponse, BlogComment, BlogPostDetail } from '../types'
+
+function getStoredUnlockToken(slug?: string, postId?: number): string | null {
+  try {
+    if (slug) {
+      const bySlug = sessionStorage.getItem(`koharu_unlock_${slug}`)
+      if (bySlug) return bySlug
+    }
+    if (postId !== undefined) {
+      const byId = sessionStorage.getItem(`koharu_unlock_id_${postId}`)
+      if (byId) return byId
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function storeUnlockToken(token: string, slug?: string, postId?: number): void {
+  try {
+    if (slug) sessionStorage.setItem(`koharu_unlock_${slug}`, token)
+    if (postId !== undefined) sessionStorage.setItem(`koharu_unlock_id_${postId}`, token)
+  } catch {
+    // ignore
+  }
+}
+
+function clearStoredUnlockToken(slug?: string, postId?: number): void {
+  try {
+    if (slug) sessionStorage.removeItem(`koharu_unlock_${slug}`)
+    if (postId !== undefined) sessionStorage.removeItem(`koharu_unlock_id_${postId}`)
+  } catch {
+    // ignore
+  }
+}
 
 export function PostDetailPage() {
   const { slug } = useParams<{ slug: string }>()
+  const { user, loading: authLoading } = useAuth()
+  const viewedRef = useRef(new Set<string>())
+  return <PostContent key={JSON.stringify([slug, user?.id])} viewedRef={viewedRef} authLoading={authLoading} />
+}
+
+function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Set<string>>; authLoading: boolean }) {
+  const { slug } = useParams()
   const { user } = useAuth()
+  const { siteConfig } = useSiteConfig()
+  const currentPostIdRef = useRef<number | null>(null)
+  const { setActiveSpaceTheme } = useKoharu()
   const navigate = useNavigate()
 
   const [post, setPost] = useState<BlogPostDetail | null>(null)
+  const [unlockToken, setUnlockToken] = useState<string | null>(() => getStoredUnlockToken(slug))
+  const [unlockPassword, setUnlockPassword] = useState('')
+  const [unlocking, setUnlocking] = useState(false)
+  const [unlockError, setUnlockError] = useState<string | null>(null)
+
+  const isLocked = Boolean(post?.is_password_protected && !post?.is_unlocked)
+
+  usePageMeta({
+    title: post ? `${post.title} · ${siteConfig.site_title}` : undefined,
+    description: isLocked
+      ? (post?.summary || '该文章已开启密码保护')
+      : (post?.summary || undefined),
+    image: post ? resolveAssetUrl(post.cover_url) : undefined,
+    type: 'article',
+  })
   const authorKey = post?.author.student_id || post?.author.username || ''
   const [space, setSpace] = useState<BlogAuthorSpaceResponse>()
   const authorSpace = space?.author.id === post?.author.id ? space : undefined
@@ -50,6 +112,12 @@ export function PostDetailPage() {
     return () => { alive = false }
   }, [authorKey])
 
+  const theme = authorSpace?.profile.theme_config
+  useEffect(() => {
+    setActiveSpaceTheme(theme ?? null)
+    return () => setActiveSpaceTheme(null)
+  }, [theme, setActiveSpaceTheme])
+
   const [comments, setComments] = useState<BlogComment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -57,21 +125,47 @@ export function PostDetailPage() {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (!slug) return
+    if (!slug || authLoading) return
     window.scrollTo({ top: 0, behavior: 'instant' })
     let alive = true
+    const storedToken = getStoredUnlockToken(slug)
+    setUnlockToken(storedToken)
+    setUnlockPassword('')
+    setUnlockError(null)
     setLoading(true)
     setError(null)
     api
-      .getPost(slug, true)
+      .getPost(slug, false, storedToken)
       .then(async (detail) => {
         if (!alive) return
+        const resolvedToken = storedToken || getStoredUnlockToken(detail.slug, detail.id)
+        if (detail.is_password_protected && !detail.is_unlocked && resolvedToken) {
+          clearStoredUnlockToken(slug, detail.id)
+          setUnlockToken(null)
+        } else if (resolvedToken) {
+          storeUnlockToken(resolvedToken, detail.slug, detail.id)
+          setUnlockToken(resolvedToken)
+        }
+        currentPostIdRef.current = detail.id
         setPost(detail)
+        const key = slug + ':' + detail.id
+        if (!viewedRef.current.has(key)) {
+          viewedRef.current.add(key)
+          void api.trackPostView(detail.id).then(({ view_count }) => {
+            if (alive && currentPostIdRef.current === detail.id) {
+              setPost(prev => prev && { ...prev, view_count })
+            }
+          }).catch(() => { /* Reading remains available if counting fails. */ })
+        }
+        if (detail.is_password_protected && !detail.is_unlocked) {
+          setComments([])
+          return
+        }
         try {
-          const c = await api.listComments(detail.id)
-          if (alive) setComments(c.items)
+          const c = await api.listComments(detail.id, resolvedToken)
+          if (alive && currentPostIdRef.current === detail.id) setComments(c.items)
         } catch {
-          if (alive) setComments([])
+          if (alive && currentPostIdRef.current === detail.id) setComments([])
         }
       })
       .catch((err) => {
@@ -82,8 +176,42 @@ export function PostDetailPage() {
       })
     return () => {
       alive = false
+      currentPostIdRef.current = null
     }
-  }, [slug, user?.id])
+  }, [slug, user?.id, authLoading, viewedRef])
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!slug || !post || unlocking) return
+    if (!unlockPassword.trim()) {
+      setUnlockError('请输入访问密码')
+      return
+    }
+    setUnlocking(true)
+    setUnlockError(null)
+    try {
+      const res = await api.unlockPost(slug, unlockPassword)
+      if (!res.unlock_token) {
+        setUnlockError('解锁失败，请重试')
+        return
+      }
+      storeUnlockToken(res.unlock_token, slug, post.id)
+      if (post.slug !== slug) storeUnlockToken(res.unlock_token, post.slug, post.id)
+      setUnlockToken(res.unlock_token)
+      const [detail, c] = await Promise.all([
+        api.getPost(slug, false, res.unlock_token),
+        api.listComments(post.id, res.unlock_token).catch(() => ({ items: [] as BlogComment[], total: 0 })),
+      ])
+      if (currentPostIdRef.current !== detail.id) return
+      setPost(detail)
+      setComments(c.items)
+      setUnlockPassword('')
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : '密码错误，请重试')
+    } finally {
+      setUnlocking(false)
+    }
+  }
 
   const headings = useMemo(() => (post ? extractTocHeadings(post.content_md) : []), [post])
 
@@ -93,9 +221,10 @@ export function PostDetailPage() {
     setBusy(true)
     try {
       const res = await api.toggleLike(post.id)
+      if (currentPostIdRef.current !== post.id) return
       setPost((p) => (p ? { ...p, viewer_has_liked: res.liked, like_count: res.like_count } : p))
     } finally {
-      setBusy(false)
+      if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
@@ -105,11 +234,12 @@ export function PostDetailPage() {
     setBusy(true)
     try {
       const res = await api.toggleBookmark(post.id)
+      if (currentPostIdRef.current !== post.id) return
       setPost((p) =>
         p ? { ...p, viewer_has_bookmarked: res.bookmarked, bookmark_count: res.bookmark_count } : p
       )
     } finally {
-      setBusy(false)
+      if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
@@ -117,9 +247,10 @@ export function PostDetailPage() {
     if (!post) return
     setBusy(true)
     try {
-      setPost(await api.moderatePost(post.id, patch))
+      const updated = await api.moderatePost(post.id, patch)
+      if (currentPostIdRef.current === post.id) setPost(updated)
     } finally {
-      setBusy(false)
+      if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
@@ -128,9 +259,10 @@ export function PostDetailPage() {
     setBusy(true)
     try {
       await api.deletePost(post.id)
+      if (currentPostIdRef.current !== post.id) return
       navigate('/')
     } finally {
-      setBusy(false)
+      if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
@@ -183,6 +315,14 @@ export function PostDetailPage() {
 
   const authorAvatar = resolveAssetUrl(post.author.avatar_url)
   const vis = visibilityLabel(post.visibility)
+  const commentsDisabled = !siteConfig.comments_enabled || post.comments_enabled === false || isLocked
+  const commentsDisabledReason = isLocked
+    ? '解锁文章后即可查看与发表评论'
+    : !siteConfig.comments_enabled
+      ? '全站评论功能已关闭'
+      : post.comments_enabled === false
+        ? '作者已关闭本文评论'
+        : undefined
 
   const cover = (
     <HeroCover coverUrl={post.cover_url}>
@@ -269,25 +409,60 @@ export function PostDetailPage() {
   )
 
   return (
-    <TwoColumnLayout cover={cover} sider={sider} showCommentsJump>
+    <TwoColumnLayout cover={cover} sider={sider}>
       <article className="koharu-surface rounded-2xl p-6 sm:p-10">
         <h1 className="print-title hidden text-3xl font-bold print:block">{post.title}</h1>
-        <ArticleTools key={post.slug} post={post} />
-        {post.related_problem_url && (
-          <div className="mb-6 flex items-center justify-between gap-2 rounded-xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.07)] px-4 py-2.5 text-xs">
-            <span className="font-semibold text-[hsl(var(--primary))]">关联题目 / 比赛链接</span>
-            <a
-              href={post.related_problem_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-[var(--color-blue)] hover:underline"
-            >
-              打开原题 <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+        {isLocked ? (
+          <div className="mx-auto my-6 max-w-md rounded-2xl border border-[hsl(var(--primary)/0.25)] bg-[hsl(var(--card)/0.72)] p-8 text-center shadow-lg backdrop-blur-md">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[hsl(var(--primary)/0.14)] text-[hsl(var(--primary))]">
+              <Lock className="h-7 w-7" />
+            </div>
+            <h2 className="mt-4 font-koharu-round text-xl font-bold">本文受访问密码保护</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+              作者为《{post.title}》设置了阅读密码，输入正确密码后即可解锁完整正文与评论区。
+            </p>
+            <form onSubmit={(e) => void handleUnlock(e)} className="mt-6 space-y-3 text-left">
+              <input
+                type="password"
+                value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)}
+                disabled={unlocking}
+                placeholder="请输入文章访问密码"
+                autoFocus
+                className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
+              />
+              {unlockError && (
+                <p className="text-xs font-medium text-rose-500">{unlockError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={unlocking || !unlockPassword.trim()}
+                className="btn-shoka w-full rounded-full py-2.5 text-sm font-semibold shadow-sm disabled:opacity-50"
+              >
+                {unlocking ? '验证解锁中...' : '解锁阅读'}
+              </button>
+            </form>
           </div>
-        )}
+        ) : (
+          <>
+            <ArticleTools key={post.slug} post={post} />
+            {post.related_problem_url && (
+              <div className="mb-6 flex items-center justify-between gap-2 rounded-xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.07)] px-4 py-2.5 text-xs">
+                <span className="font-semibold text-[hsl(var(--primary))]">关联题目 / 比赛链接</span>
+                <a
+                  href={post.related_problem_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-[var(--color-blue)] hover:underline"
+                >
+                  打开原题 <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            )}
 
-        <MarkdownRenderer content={post.content_md || '*（正文为空）*'} />
+            <MarkdownRenderer content={post.content_md || '*（正文为空）*'} />
+          </>
+        )}
 
         {post.tags.length > 0 && (
           <div className="mt-8 flex flex-wrap gap-2 border-t border-[hsl(var(--border))] pt-5">
@@ -418,16 +593,18 @@ export function PostDetailPage() {
           </div>
         )}
       </article>
-      <Discovery key={post.slug} post={post} />
+      {!isLocked && <Discovery key={post.slug} post={post} />}
 
       <CommentsSection
         postId={post.id}
         postAuthorId={post.author.id}
         comments={comments}
         isDraft={post.visibility === 'draft'}
-        onChange={(items, count) => {
-          setComments(items)
-          setPost((p) => (p ? { ...p, comment_count: count } : p))
+        unlockToken={unlockToken}
+        commentsDisabled={commentsDisabled}
+        disabledReason={commentsDisabledReason}
+        onChange={update => {
+          if (currentPostIdRef.current === post.id) setComments(update)
         }}
       />
     </TwoColumnLayout>

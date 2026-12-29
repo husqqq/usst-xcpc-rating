@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   Archive,
   ArrowUpRight,
+  Bell,
+  CheckCheck,
   ChevronDown,
   FolderOpen,
   Home,
+  Image as ImageIcon,
+  Languages,
   LogIn,
   LogOut,
   Menu,
@@ -14,17 +18,20 @@ import {
   PenSquare,
   Search,
   Settings,
+  Shield,
   SlidersHorizontal,
   Sun,
   Tag,
   Trophy,
   User as UserIcon,
   Users,
-  X,
 } from 'lucide-react'
-import { PORTAL_URL, RATING_URL, resolveAssetUrl } from '../api'
+import { api, PORTAL_URL, RATING_URL, resolveAssetUrl } from '../api'
 import { useAuth } from '../context/AuthContext'
+import { useI18n } from '../context/I18nContext'
 import { useKoharu } from '../context/KoharuContext'
+import { useSiteConfig } from '../context/SiteConfigContext'
+import type { BlogNotificationItem } from '../types'
 
 interface SiteHeaderProps {
   onOpenMobileDrawer?: () => void
@@ -34,11 +41,13 @@ interface SiteHeaderProps {
 
 export function SiteHeader({
   onOpenMobileDrawer,
-  siteTitle = 'USST XCPC 博客园',
+  siteTitle,
   siteSub = 'Koharu Garden',
 }: SiteHeaderProps) {
-  const { user, myProfile, logout } = useAuth()
+  const { user, myProfile, logout, sessionVersion, getSessionVersion } = useAuth()
   const { dark, toggleDark, setSearchOpen, setSettingsOpen } = useKoharu()
+  const { locale, toggleLocale, t } = useI18n()
+  const { siteConfig } = useSiteConfig()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -46,7 +55,60 @@ export function SiteHeader({
   const [hidden, setHidden] = useState(false)
   const [articlesOpen, setArticlesOpen] = useState(false)
   const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const [notifOpen, setNotifOpen] = useState(false)
+  const [notifications, setNotifications] = useState<BlogNotificationItem[]>([])
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [notifLoading, setNotifLoading] = useState(false)
   const lastYRef = useRef(0)
+  const mountedRef = useRef(true)
+  const notifReqSeqRef = useRef(0)
+  const userId = user?.id ?? null
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const fetchNotifications = useCallback(async () => {
+    if (!userId) {
+      ++notifReqSeqRef.current
+      setNotifications([])
+      setUnreadCount(0)
+      setNotifLoading(false)
+      return
+    }
+    const seq = ++notifReqSeqRef.current
+    const startSession = getSessionVersion()
+    setNotifLoading(true)
+    try {
+      const res = await api.listNotifications(1, 15)
+      if (!mountedRef.current || seq !== notifReqSeqRef.current || startSession !== getSessionVersion()) return
+      setNotifications(res.items)
+      setUnreadCount(res.unread_count)
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (mountedRef.current && seq === notifReqSeqRef.current && startSession === getSessionVersion()) {
+        setNotifLoading(false)
+      }
+    }
+  }, [userId, getSessionVersion])
+
+  useEffect(() => {
+    ++notifReqSeqRef.current
+    setNotifications([])
+    setUnreadCount(0)
+    setNotifOpen(false)
+    setNotifLoading(false)
+    if (!userId) return
+    void fetchNotifications()
+    const timer = window.setInterval(() => {
+      void fetchNotifications()
+    }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [userId, sessionVersion, fetchNotifications])
 
   useEffect(() => {
     const onScroll = () => {
@@ -56,6 +118,7 @@ export function SiteHeader({
         setHidden(true)
         setArticlesOpen(false)
         setUserMenuOpen(false)
+        setNotifOpen(false)
       } else if (lastYRef.current - y > 6 || y < 120) {
         setHidden(false)
       }
@@ -69,6 +132,7 @@ export function SiteHeader({
   useEffect(() => {
     setArticlesOpen(false)
     setUserMenuOpen(false)
+    setNotifOpen(false)
   }, [location.pathname])
 
   const isActive = (path: string) =>
@@ -85,8 +149,54 @@ export function SiteHeader({
           : 'text-white/95 hover:bg-white/16 hover:text-white'
     }`
 
+  const resolvedTitle = siteTitle || siteConfig.site_title || 'USST XCPC 博客园'
   const myKey = user ? user.student_id || user.username : ''
   const avatarSrc = resolveAssetUrl(user?.avatar_url)
+
+  const handleOpenNotif = () => {
+    const next = !notifOpen
+    setNotifOpen(next)
+    setUserMenuOpen(false)
+    if (next) void fetchNotifications()
+  }
+
+  const handleNotifClick = async (item: BlogNotificationItem) => {
+    setNotifOpen(false)
+    if (!item.is_read) {
+      const seq = ++notifReqSeqRef.current
+      const startSession = getSessionVersion()
+      try {
+        await api.markNotificationRead(item.id)
+        if (!mountedRef.current || startSession !== getSessionVersion()) return
+        if (seq === notifReqSeqRef.current) {
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n))
+          )
+          setUnreadCount((c) => Math.max(0, c - 1))
+        }
+      } catch {
+        if (!mountedRef.current || startSession !== getSessionVersion()) return
+        if (seq === notifReqSeqRef.current) {
+          void fetchNotifications()
+        }
+      }
+    }
+    navigate(`/post/${encodeURIComponent(item.post_slug)}`)
+  }
+
+  const handleMarkAllRead = async () => {
+    const seq = ++notifReqSeqRef.current
+    const startSession = getSessionVersion()
+    try {
+      await api.markAllNotificationsRead()
+      if (!mountedRef.current || seq !== notifReqSeqRef.current || startSession !== getSessionVersion()) return
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })))
+      setUnreadCount(0)
+    } catch {
+      if (!mountedRef.current || seq !== notifReqSeqRef.current || startSession !== getSessionVersion()) return
+      void fetchNotifications()
+    }
+  }
 
   return (
     <header
@@ -97,19 +207,19 @@ export function SiteHeader({
         <div className="header-capsule" aria-hidden="true" />
         <div className="flex items-center justify-between gap-3">
           {/* Left: Mobile drawer button + Koharu Moon-Star Brand Lockup */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             {onOpenMobileDrawer && (
               <button
                 type="button"
                 onClick={onOpenMobileDrawer}
-                aria-label="打开侧边栏"
-                className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 lg:hidden"
+                aria-label={t('openSidebar')}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 lg:hidden"
               >
                 <Menu className="h-5 w-5" />
               </button>
             )}
-            <Link to="/" className="group flex items-center gap-2.5 whitespace-nowrap">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-6">
+            <Link to="/" className="group flex min-w-0 items-center gap-2.5 whitespace-nowrap">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-6">
                 <svg viewBox="0 0 28 28" className="h-5 w-5" fill="none" aria-hidden="true">
                   <path
                     d="M19.8 17.6A8.6 8.6 0 0 1 10.4 8.2a8.6 8.6 0 0 1 1.15-4.3A9.2 9.2 0 1 0 24.1 16.45a8.6 8.6 0 0 1-4.3 1.15Z"
@@ -119,11 +229,11 @@ export function SiteHeader({
                   <circle cx="22.8" cy="11.2" r="1.05" fill="currentColor" />
                 </svg>
               </span>
-              <span className="flex flex-col leading-tight">
-                <span className="font-koharu-round text-lg font-bold tracking-wide">
-                  {siteTitle}
+              <span className="flex min-w-0 flex-col leading-tight">
+                <span className="min-w-0 max-w-[160px] sm:max-w-[240px] truncate font-koharu-round text-lg font-bold tracking-wide">
+                  {resolvedTitle}
                 </span>
-                <span className="text-xs tracking-[0.14em] opacity-80 uppercase">
+                <span className="truncate text-xs tracking-[0.14em] opacity-80 uppercase">
                   {siteSub}
                 </span>
               </span>
@@ -134,11 +244,11 @@ export function SiteHeader({
           <nav className="hidden items-center gap-1 lg:flex" aria-label="主导航">
             <Link to="/" className={navBtnClass(isActive('/'))}>
               <Home className="h-4 w-4" />
-              首页
+              {t('home')}
             </Link>
             <Link to="/moments" className={navBtnClass(isActive('/moments'))}>
               <MessageSquareHeart className="h-4 w-4" />
-              杂谈
+              {t('moments')}
             </Link>
 
             {/* Articles Dropdown */}
@@ -155,7 +265,7 @@ export function SiteHeader({
                 )}
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                文章
+                {t('articles')}
                 <ChevronDown
                   className={`h-3.5 w-3.5 transition-transform duration-200 ${
                     articlesOpen ? 'rotate-180' : ''
@@ -170,21 +280,21 @@ export function SiteHeader({
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <Archive className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      归档
+                      {t('archives')}
                     </Link>
                     <Link
                       to="/categories"
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <FolderOpen className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      分类
+                      {t('categories')}
                     </Link>
                     <Link
                       to="/tags"
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <Tag className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      标签
+                      {t('tags')}
                     </Link>
                   </div>
                 </div>
@@ -193,43 +303,45 @@ export function SiteHeader({
 
             <Link to="/bloggers" className={navBtnClass(isActive('/bloggers'))}>
               <Users className="h-3.5 w-3.5" />
-              博主
+              {t('authors')}
             </Link>
 
             <Link to="/studio" className={navBtnClass(isActive('/studio') || isActive('/write'))}>
               <PenSquare className="h-3.5 w-3.5" />
-              写作室
+              {t('studio')}
             </Link>
 
             {/* Cross-site jump back to USST XCPC & Rating */}
-            <a
-              href={RATING_URL}
-              className={navBtnClass(false)}
-              title="前往 USST XCPC Rating 系统"
-            >
-              <Trophy className="h-3.5 w-3.5" />
-              Rating
-              <ArrowUpRight className="h-3 w-3 opacity-70" />
-            </a>
+            {RATING_URL && (
+              <a
+                href={RATING_URL}
+                className={navBtnClass(false)}
+                title={t('rating')}
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                {t('rating')}
+                <ArrowUpRight className="h-3 w-3 opacity-70" />
+              </a>
+            )}
             {PORTAL_URL && (
               <a
                 href={PORTAL_URL}
                 className={navBtnClass(false)}
-                title="返回 USST XCPC 主站"
+                title={t('portal')}
               >
-                USST XCPC
+                {t('portal')}
                 <ArrowUpRight className="h-3 w-3 opacity-70" />
               </a>
             )}
           </nav>
 
-          {/* Right: Search, Theme Ripple Toggle, Settings, Account */}
+          {/* Right: Search, Locale, Notifications, Theme Ripple Toggle, Settings, Account */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              title="全站搜索 (⌘K)"
-              aria-label="全站搜索"
+              title={`${t('search')} (⌘K)`}
+              aria-label={t('search')}
               className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
             >
               <Search className="h-4 w-4" />
@@ -237,9 +349,118 @@ export function SiteHeader({
 
             <button
               type="button"
+              onClick={toggleLocale}
+              title={t('language')}
+              aria-label={t('language')}
+              className="flex h-9 items-center gap-1 rounded-full px-2 text-xs font-bold transition hover:bg-white/15 active:scale-90"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              <span>{locale === 'zh-CN' ? '中/EN' : 'EN/中'}</span>
+            </button>
+
+            {user && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={handleOpenNotif}
+                  title={t('notifications')}
+                  aria-label={t('notifications')}
+                  className="relative flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
+                >
+                  <Bell className="h-4 w-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute top-1 right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-xs font-bold leading-none text-white shadow">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="nav-popover absolute top-full right-0 mt-2 w-80 max-w-[90vw] overflow-hidden p-2 text-[hsl(var(--foreground))]">
+                    <div className="flex items-center justify-between border-b border-[hsl(var(--border))] px-2.5 py-2">
+                      <span className="text-sm font-bold">
+                        {t('notifications')}
+                        {unreadCount > 0 ? ` (${unreadCount})` : ''}
+                      </span>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllRead}
+                          className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.1)]"
+                        >
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          {t('markAllRead')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="max-h-80 space-y-1 overflow-y-auto pt-1.5">
+                      {notifLoading && notifications.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                          加载中...
+                        </p>
+                      ) : notifications.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-[hsl(var(--muted-foreground))]">
+                          {t('noNotifications')}
+                        </p>
+                      ) : (
+                        notifications.map((item) => {
+                          const actorAvatar = resolveAssetUrl(item.actor.avatar_url)
+                          const actorName = item.actor.nickname || item.actor.display_name
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => void handleNotifClick(item)}
+                              className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-[hsl(var(--primary)/0.1)] ${
+                                item.is_read ? 'opacity-70' : 'bg-[hsl(var(--primary)/0.06)]'
+                              }`}
+                            >
+                              {actorAvatar ? (
+                                <img
+                                  src={actorAvatar}
+                                  alt=""
+                                  className="mt-0.5 h-7 w-7 shrink-0 rounded-full object-cover"
+                                />
+                              ) : (
+                                <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
+                                  {actorName.slice(0, 1)}
+                                </span>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="line-clamp-1 text-xs font-semibold">
+                                  <span>{actorName}</span>{' '}
+                                  <span className="font-normal text-[hsl(var(--muted-foreground))]">
+                                    {item.kind === 'reply' ? t('repliedOn') : t('commentedOn')}
+                                  </span>
+                                </p>
+                                <p className="line-clamp-1 text-xs font-medium text-[hsl(var(--primary))]">
+                                  {item.post_title}
+                                </p>
+                                {item.excerpt && (
+                                  <p className="line-clamp-1 text-xs text-[hsl(var(--muted-foreground))]">
+                                    {item.excerpt}
+                                  </p>
+                                )}
+                              </div>
+                              {!item.is_read && (
+                                <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-[hsl(var(--primary))]" />
+                              )}
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
               onClick={(e) => toggleDark({ x: e.clientX, y: e.clientY })}
-              title={dark ? '切换春樱浅色' : '切换夜樱暗色'}
-              aria-label="切换昼夜主题"
+              title={dark ? t('toggleLight') : t('toggleDark')}
+              aria-label={dark ? t('toggleLight') : t('toggleDark')}
               className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
             >
               {dark ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
@@ -248,8 +469,8 @@ export function SiteHeader({
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              title="视觉与动效设置"
-              aria-label="视觉与动效设置"
+              title={t('visualSettings')}
+              aria-label={t('visualSettings')}
               className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
             >
               <SlidersHorizontal className="h-4 w-4" />
@@ -259,7 +480,10 @@ export function SiteHeader({
               <div className="relative">
                 <button
                   type="button"
-                  onClick={() => setUserMenuOpen((v) => !v)}
+                  onClick={() => {
+                    setUserMenuOpen((v) => !v)
+                    setNotifOpen(false)
+                  }}
                   className="flex items-center gap-2 rounded-full border border-white/25 bg-white/15 py-1.5 pr-4 pl-1.5 text-sm font-semibold backdrop-blur-md transition hover:bg-white/25"
                 >
                   {avatarSrc ? (
@@ -275,35 +499,51 @@ export function SiteHeader({
                 </button>
 
                 {userMenuOpen && (
-                  <div className="nav-popover absolute top-full right-0 mt-2 flex w-48 flex-col gap-0.5 p-1.5 text-[hsl(var(--foreground))]">
+                  <div className="nav-popover absolute top-full right-0 mt-2 flex w-52 flex-col gap-0.5 p-1.5 text-[hsl(var(--foreground))]">
                     <Link
                       to={`/u/${encodeURIComponent(myKey)}`}
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <UserIcon className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      我的个人主页
+                      {t('myProfile')}
                     </Link>
                     <Link
                       to="/write"
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <PenSquare className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      写新博客
+                      {t('write')}
                     </Link>
                     <Link
                       to="/studio"
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <FolderOpen className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      写作室 & 私密/草稿
+                      {t('myStudioDrafts')}
+                    </Link>
+                    <Link
+                      to="/media"
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
+                    >
+                      <ImageIcon className="h-4 w-4 text-[hsl(var(--primary))]" />
+                      {t('media')}
                     </Link>
                     <Link
                       to="/settings"
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
                     >
                       <Settings className="h-4 w-4 text-[hsl(var(--primary))]" />
-                      主页与账号设置
+                      {t('accountSettings')}
                     </Link>
+                    {user.role === 'admin' && (
+                      <Link
+                        to="/admin"
+                        className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
+                      >
+                        <Shield className="h-4 w-4 text-[hsl(var(--primary))]" />
+                        {t('admin')}
+                      </Link>
+                    )}
                     <div className="my-1 h-px bg-[hsl(var(--border))]" />
                     <button
                       type="button"
@@ -314,7 +554,7 @@ export function SiteHeader({
                       className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-rose-500 transition hover:bg-rose-500/10"
                     >
                       <LogOut className="h-4 w-4" />
-                      退出登录
+                      {t('logout')}
                     </button>
                   </div>
                 )}
@@ -325,7 +565,7 @@ export function SiteHeader({
                 className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-semibold shadow-sm"
               >
                 <LogIn className="h-4 w-4" />
-                登录
+                {t('login')}
               </Link>
             )}
           </div>

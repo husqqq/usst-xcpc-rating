@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -568,6 +569,7 @@ class BlogPost(Base):
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(256))
     summary: Mapped[str] = mapped_column(String(600), default="", server_default="")
+    summary_is_auto: Mapped[bool] = mapped_column(default=False, server_default="false")
     content_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     cover_url: Mapped[str | None] = mapped_column(String(512))
     category: Mapped[str] = mapped_column(String(64), default="算法笔记", server_default="算法笔记", index=True)
@@ -576,6 +578,8 @@ class BlogPost(Base):
     visibility: Mapped[str] = mapped_column(String(16), default="public", server_default="public")
     is_pinned: Mapped[bool] = mapped_column(default=False, server_default="false")
     is_featured: Mapped[bool] = mapped_column(default=False, server_default="false")
+    comments_enabled: Mapped[bool] = mapped_column(default=True, server_default="true")
+    password_hash: Mapped[str | None] = mapped_column(String(255))
     related_contest_slug: Mapped[str | None] = mapped_column(String(128))
     related_problem_url: Mapped[str | None] = mapped_column(String(512))
     word_count: Mapped[int] = mapped_column(default=0, server_default="0")
@@ -670,3 +674,71 @@ class BlogMomentLike(Base):
     moment_id: Mapped[int] = mapped_column(ForeignKey("blog_moments.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogSiteSettings(Base):
+    __tablename__ = "blog_site_settings"
+    __table_args__ = (
+        CheckConstraint("broadcast_level IN ('info','tip','warning')", name="chk_blog_site_broadcast_level"),
+        CheckConstraint("festival_mode IN ('none','christmas','spring','sakura-fest')", name="chk_blog_site_festival_mode"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    site_title: Mapped[str] = mapped_column(String(128), default="USST XCPC 博客园", server_default="USST XCPC 博客园")
+    site_subtitle: Mapped[str] = mapped_column(
+        String(256), default="记录每一道 AC 与每一次成长", server_default="记录每一道 AC 与每一次成长"
+    )
+    hero_cover_url: Mapped[str | None] = mapped_column(String(512))
+    footer_copyright: Mapped[str] = mapped_column(String(160), default="© USST XCPC", server_default="© USST XCPC")
+    footer_note: Mapped[str] = mapped_column(
+        String(256), default="USST XCPC Blog Garden · Koharu Style", server_default="USST XCPC Blog Garden · Koharu Style"
+    )
+    broadcast_enabled: Mapped[bool] = mapped_column(default=False, server_default="false")
+    broadcast_title: Mapped[str] = mapped_column(String(128), default="", server_default="")
+    broadcast_content: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    broadcast_level: Mapped[str] = mapped_column(String(16), default="info", server_default="info")
+    broadcast_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    broadcast_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    comments_enabled: Mapped[bool] = mapped_column(default=True, server_default="true")
+    festival_mode: Mapped[str] = mapped_column(String(32), default="none", server_default="none")
+    analytics_enabled: Mapped[bool] = mapped_column(default=True, server_default="true")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogCategory(Base):
+    __tablename__ = "blog_categories"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    description: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    color: Mapped[str] = mapped_column(String(16), default="#e9546b", server_default="#e9546b")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_enabled: Mapped[bool] = mapped_column(default=True, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogNotification(Base):
+    __tablename__ = "blog_notifications"
+    __table_args__ = (
+        Index("ix_blog_notifications_recipient_unread", "recipient_id", "is_read", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    recipient_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    post_id: Mapped[int] = mapped_column(ForeignKey("blog_posts.id", ondelete="CASCADE"))
+    comment_id: Mapped[int | None] = mapped_column(ForeignKey("blog_comments.id", ondelete="CASCADE"))
+    excerpt: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    is_read: Mapped[bool] = mapped_column(default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogDailyAnalytics(Base):
+    __tablename__ = "blog_daily_analytics"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    path_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    hits: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

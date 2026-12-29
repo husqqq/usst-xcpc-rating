@@ -1,14 +1,24 @@
 import type {
+  BlogAdminCommentListResponse,
+  BlogAnalyticsSummary,
+  BlogAuthorListResponse,
   BlogAuthorSpaceResponse,
+  BlogCategoryItem,
+  BlogCategoryListResponse,
+  BlogCategoryPayload,
   BlogComment,
   BlogListResponse,
+  BlogMediaListResponse,
   BlogMoment,
   BlogMomentListResponse,
+  BlogNotificationListResponse,
   BlogOverviewResponse,
   BlogPostDetail,
   BlogPostPayload,
   BlogPostSummary,
   BlogProfile,
+  BlogSiteConfig,
+  BlogSiteConfigPatch,
   BlogSortOption,
   BlogVisibility,
   MomentVisibility,
@@ -18,8 +28,29 @@ import type {
 const TOKEN_KEY = 'usst_rating_token'
 const BASE_PREFIX = import.meta.env.BASE_URL.replace(/\/+$/, '')
 
+const RAW_API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '').trim().replace(/\/+$/, '')
+const API_BASE = RAW_API_BASE || BASE_PREFIX
+
+function apiUrl(path: string) {
+  return path.startsWith('/api/') && API_BASE && !path.startsWith(`${API_BASE}/`) ? API_BASE + path : path
+}
+
+export function rssUrl(authorKey?: string): string {
+  if (authorKey) {
+    return `${API_BASE}/api/blogs/authors/${encodeURIComponent(authorKey)}/rss.xml`
+  }
+  return `${API_BASE}/api/blogs/rss.xml`
+}
+
+export function sitemapUrl(): string {
+  return `${API_BASE}/api/blogs/sitemap.xml`
+}
+
 export const PORTAL_URL = (import.meta.env.VITE_PORTAL_URL as string | undefined)?.trim() || ''
-export const RATING_URL = (import.meta.env.VITE_RATING_URL as string | undefined)?.trim() || 'http://127.0.0.1:5173/'
+const rawRatingUrl = import.meta.env.VITE_RATING_URL as string | undefined
+export const RATING_URL = rawRatingUrl !== undefined
+  ? rawRatingUrl.trim()
+  : import.meta.env.DEV ? 'http://127.0.0.1:5173/' : ''
 
 export function getStoredToken(): string | null {
   try {
@@ -45,7 +76,7 @@ export function resolveAssetUrl(url: string | null | undefined): string | null {
     const key = url.slice('preset:'.length)
     return resolvePresetCoverUrl(key)
   }
-  if (url.startsWith('/api/')) return url
+  if (url.startsWith('/api/')) return apiUrl(url)
   if (url.startsWith('/') && BASE_PREFIX && !url.startsWith(`${BASE_PREFIX}/`)) {
     return `${BASE_PREFIX}${url}`
   }
@@ -91,7 +122,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const res = await fetch(path, { ...options, headers })
+  const res = await fetch(apiUrl(path), { ...options, headers })
   if (!res.ok) {
     let message = `HTTP ${res.status}`
     try {
@@ -103,7 +134,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: res.status })
   }
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
@@ -125,6 +156,10 @@ export interface ListPostsParams {
   page_size?: number
 }
 
+function unlockHeaders(unlockToken?: string | null): HeadersInit | undefined {
+  return unlockToken ? { 'X-Post-Unlock-Token': unlockToken } : undefined
+}
+
 export const api = {
   randomPosts(slug: string) {
     return request<{ items: BlogPostSummary[] }>(`/api/blogs/random?exclude_slug=${encodeURIComponent(slug)}&limit=3`)
@@ -132,6 +167,40 @@ export const api = {
   activity(author?: string) {
     const query = author ? '?author=' + encodeURIComponent(author) : ''
     return request<{ days: { date: string; count: number }[]; total: number }>('/api/blogs/activity' + query)
+  },
+
+  // Site Config & Categories
+  getSiteConfig(): Promise<BlogSiteConfig> {
+    return request('/api/blogs/site-config')
+  },
+
+  updateSiteConfig(patch: BlogSiteConfigPatch): Promise<BlogSiteConfig> {
+    return request('/api/blogs/admin/site-config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
+  listCategories(includeDisabled = false): Promise<BlogCategoryListResponse> {
+    return request(`/api/blogs/categories${includeDisabled ? '?include_disabled=true' : ''}`)
+  },
+
+  createCategory(body: BlogCategoryPayload): Promise<BlogCategoryItem> {
+    return request('/api/blogs/admin/categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  },
+
+  updateCategory(id: number, patch: Partial<BlogCategoryPayload>): Promise<BlogCategoryItem> {
+    return request(`/api/blogs/admin/categories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
+  deleteCategory(id: number): Promise<{ deleted: boolean; id: number }> {
+    return request(`/api/blogs/admin/categories/${id}`, { method: 'DELETE' })
   },
 
   // Auth & Account (shared with USST XCPC backend)
@@ -144,13 +213,6 @@ export const api = {
 
   getMe(): Promise<UserSummary> {
     return request('/api/auth/me')
-  },
-
-  changePassword(current_password: string, new_password: string): Promise<void> {
-    return request('/api/profile/password', {
-      method: 'PUT',
-      body: JSON.stringify({ current_password, new_password }),
-    })
   },
 
   uploadAvatar(file: File): Promise<UserSummary> {
@@ -183,6 +245,17 @@ export const api = {
     return request(`/api/blogs/authors/${encodeURIComponent(authorKey)}`)
   },
 
+  listAuthors(page = 1, page_size = 24, q?: string): Promise<BlogAuthorListResponse> {
+    const qs = new URLSearchParams({
+      page: String(page),
+      page_size: String(page_size),
+    })
+    if (q && q.trim()) {
+      qs.set('q', q.trim())
+    }
+    return request(`/api/blogs/authors?${qs.toString()}`)
+  },
+
   listPosts(params: ListPostsParams = {}): Promise<BlogListResponse> {
     const qs = new URLSearchParams()
     Object.entries(params).forEach(([k, v]) => {
@@ -194,8 +267,22 @@ export const api = {
     return request(`/api/blogs${query ? `?${query}` : ''}`)
   },
 
-  getPost(slugOrId: string | number, trackView = true): Promise<BlogPostDetail> {
-    return request(`/api/blogs/${encodeURIComponent(String(slugOrId))}${trackView ? '' : '?track_view=false'}`)
+  unlockPost(slugOrId: string | number, password: string): Promise<{ unlocked: boolean; unlock_token: string }> {
+    return request(`/api/blogs/${encodeURIComponent(String(slugOrId))}/unlock`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    })
+  },
+
+  getPost(slugOrId: string | number, trackView = true, unlockToken?: string | null): Promise<BlogPostDetail> {
+    return request(
+      `/api/blogs/${encodeURIComponent(String(slugOrId))}${trackView ? '' : '?track_view=false'}`,
+      { headers: unlockHeaders(unlockToken) }
+    )
+  },
+
+  trackPostView(id: number) {
+    return request<{ view_count: number }>(`/api/blogs/${id}/view`, { method: 'POST' })
   },
 
   createPost(payload: BlogPostPayload): Promise<BlogPostDetail> {
@@ -222,19 +309,31 @@ export const api = {
     return request(`/api/blogs/${postId}/bookmark`, { method: 'POST' })
   },
 
-  listComments(postId: number): Promise<{ items: BlogComment[]; total: number }> {
-    return request(`/api/blogs/${postId}/comments`)
+  listComments(postId: number, unlockToken?: string | null): Promise<{ items: BlogComment[]; total: number; locked?: boolean }> {
+    return request(`/api/blogs/${postId}/comments`, {
+      headers: unlockHeaders(unlockToken),
+    })
   },
 
-  createComment(postId: number, content: string, parent_id?: number | null): Promise<BlogComment> {
+  createComment(
+    postId: number,
+    content: string,
+    parentId?: number | null,
+    unlockToken?: string | null
+  ): Promise<BlogComment> {
     return request(`/api/blogs/${postId}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ content, parent_id: parent_id ?? null }),
+      headers: unlockHeaders(unlockToken),
+      body: JSON.stringify({ content, parent_id: parentId ?? null }),
     })
   },
 
   deleteComment(commentId: number): Promise<{ deleted: boolean; comment_count: number }> {
     return request(`/api/blogs/comments/${commentId}`, { method: 'DELETE' })
+  },
+
+  listAdminComments(page = 1, pageSize = 20): Promise<BlogAdminCommentListResponse> {
+    return request(`/api/blogs/admin/comments?page=${page}&page_size=${pageSize}`)
   },
 
   listMoments(params: {
@@ -276,5 +375,37 @@ export const api = {
     const form = new FormData()
     form.append('file', file)
     return request('/api/blogs/images', { method: 'POST', body: form })
+  },
+
+  listMyMedia(page = 1, pageSize = 20): Promise<BlogMediaListResponse> {
+    return request(`/api/blogs/images/mine?page=${page}&page_size=${pageSize}`)
+  },
+
+  deleteMedia(imageId: string): Promise<{ deleted: boolean; id: string }> {
+    return request(`/api/blogs/images/${encodeURIComponent(imageId)}`, { method: 'DELETE' })
+  },
+
+  listNotifications(page = 1, pageSize = 20): Promise<BlogNotificationListResponse> {
+    return request(`/api/blogs/notifications?page=${page}&page_size=${pageSize}`)
+  },
+
+  markNotificationRead(id: number): Promise<{ id: number; is_read: boolean }> {
+    return request(`/api/blogs/notifications/${id}/read`, { method: 'POST' })
+  },
+
+  markAllNotificationsRead(): Promise<{ ok: boolean }> {
+    return request('/api/blogs/notifications/read-all', { method: 'POST' })
+  },
+
+  recordAnalyticsHit(path: string): Promise<{ ok: boolean }> {
+    return request('/api/blogs/analytics/hit', {
+      method: 'POST',
+      referrerPolicy: 'no-referrer',
+      body: JSON.stringify({ path }),
+    })
+  },
+
+  getAnalyticsSummary(): Promise<BlogAnalyticsSummary> {
+    return request('/api/blogs/analytics/summary')
   },
 }

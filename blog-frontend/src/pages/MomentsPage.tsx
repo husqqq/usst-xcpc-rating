@@ -1,5 +1,6 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePage, useRequest, Pagination, ErrorCard, useOverviewRequest } from '../components/Pagination'
 import { ImageLightbox } from '../components/ImageLightbox'
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Globe,
@@ -18,90 +19,100 @@ import { HomeSider } from '../components/HomeSider'
 import { formatDateTime } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
-import type { BlogMoment, BlogOverviewResponse, MomentVisibility } from '../types'
+import type { BlogMoment, MomentVisibility } from '../types'
 
 const MOODS = ['✨ 元气满满', '🎯 补题中', '🎉 AC 开心', '🌙 深夜思考', '🍵 摸鱼喝茶']
 
 export function MomentsPage() {
   const { user } = useAuth()
-  const [overview, setOverview] = useState<BlogOverviewResponse | null>(null)
-  const [moments, setMoments] = useState<BlogMoment[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data: overview, error: overviewError } = useOverviewRequest()
+  const { page, go } = usePage()
   const [mineOnly, setMineOnly] = useState(false)
 
   const [content, setContent] = useState('')
   const [mood, setMood] = useState('')
   const [images, setImages] = useState<string[]>([])
   const [visibility, setVisibility] = useState<MomentVisibility>('public')
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const busyRef = useRef(false)
   const [busy, setBusy] = useState(false)
-  const [uploading, setUploading] = useState(false)
+  const uploadingCountRef = useRef(0)
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const uploading = uploadingCount > 0
   const [error, setError] = useState<string | null>(null)
 
-  const load = () => {
-    setLoading(true)
-    api
-      .listMoments({ mine: mineOnly && Boolean(user), page_size: 30 })
-      .then((res) => setMoments(res.items))
-      .catch(() => setMoments([]))
-      .finally(() => setLoading(false))
-  }
-
-  useEffect(() => {
-    api.getOverview().then(setOverview).catch(() => {})
-  }, [user?.id])
-
-  useEffect(() => {
-    load()
-  }, [mineOnly, user?.id])
+  const mine = mineOnly && !!user
+  const { data, loading, error: listError, update, refresh } = useRequest(useCallback(
+    () => api.listMoments({ mine, page, page_size: 30 }), [mine, page]
+  ))
+  const moments = data?.items ?? []
 
   const uploadImg = async (file: File) => {
-    setUploading(true)
+    if (busyRef.current) return
+    uploadingCountRef.current += 1
+    setUploadingCount(uploadingCountRef.current)
     setError(null)
     try {
       const res = await api.uploadImage(file)
-      setImages((prev) => [...prev.slice(0, 8), res.url])
+      if (mounted.current) setImages((prev) => [...prev.slice(0, 8), res.url])
     } catch (err) {
-      setError(err instanceof Error ? err.message : '图片上传失败')
+      if (mounted.current) setError(err instanceof Error ? err.message : '图片上传失败')
     } finally {
-      setUploading(false)
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1)
+      if (mounted.current) setUploadingCount(uploadingCountRef.current)
     }
   }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!content.trim()) return
+    if (busyRef.current || !content.trim()) return
+    if (uploadingCountRef.current > 0) {
+      setError('图片仍在上传中，请稍候完成后再发布')
+      return
+    }
+    const submittedContent = content
+    const submittedMood = mood
+    const submittedImages = images
+    busyRef.current = true
     setBusy(true)
     setError(null)
     try {
-      const created = await api.createMoment({
-        content: content.trim(),
-        images,
-        mood: mood || null,
+      await api.createMoment({
+        content: submittedContent.trim(),
+        images: submittedImages,
+        mood: submittedMood || null,
         visibility,
       })
-      setMoments((prev) => [created, ...prev])
-      setContent('')
-      setImages([])
-      setMood('')
+      if (!mounted.current) return
+      if (page === 1) refresh()
+      else go(1)
+      setContent(prev => prev === submittedContent ? '' : prev)
+      setImages(prev => prev === submittedImages ? [] : prev)
+      setMood(prev => prev === submittedMood ? '' : prev)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '发布失败')
+      if (mounted.current) setError(err instanceof Error ? err.message : '发布失败')
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mounted.current) setBusy(false)
     }
   }
 
   const toggleLike = async (m: BlogMoment) => {
     if (!user) return
     const res = await api.toggleMomentLike(m.id)
-    setMoments((prev) =>
-      prev.map((x) => (x.id === m.id ? { ...x, viewer_has_liked: res.liked, like_count: res.like_count } : x))
-    )
+    update(prev => ({ ...prev, items: prev.items.map(x => x.id === m.id
+      ? { ...x, viewer_has_liked: res.liked, like_count: res.like_count } : x) }))
   }
 
   const del = async (id: number) => {
     if (!window.confirm('确定删除这条杂谈吗？')) return
     await api.deleteMoment(id)
-    setMoments((prev) => prev.filter((x) => x.id !== id))
+    if (page > 1 && moments.length === 1) go(page - 1)
+    else refresh()
   }
 
   const cover = (
@@ -132,7 +143,8 @@ export function MomentsPage() {
   return (
     <TwoColumnLayout cover={cover} sider={sider}>
       {user && (
-        <form onSubmit={submit} className="koharu-surface space-y-4 rounded-2xl p-5 sm:p-6">
+        <form onSubmit={submit} className="koharu-surface rounded-2xl p-5 sm:p-6">
+          <fieldset disabled={busy} className="space-y-4">
           <div className="flex items-center justify-between">
             <span className="font-koharu-round flex items-center gap-1.5 text-sm font-bold">
               <MessageSquareHeart className="h-4 w-4 text-[hsl(var(--primary))]" />
@@ -151,7 +163,7 @@ export function MomentsPage() {
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => setVisibility(v.id)}
+                    onClick={() => { if (!busyRef.current) setVisibility(v.id) }}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
                       visibility === v.id
                         ? 'btn-shoka'
@@ -167,7 +179,7 @@ export function MomentsPage() {
 
           <textarea
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => { if (!busyRef.current) setContent(e.target.value) }}
             rows={3}
             maxLength={2000}
             placeholder="今天切了什么题、遇到了什么趣事？支持选择心情与配图..."
@@ -179,7 +191,7 @@ export function MomentsPage() {
               <button
                 key={m}
                 type="button"
-                onClick={() => setMood(mood === m ? '' : m)}
+                onClick={() => { if (!busyRef.current) setMood(mood === m ? '' : m) }}
                 className={`rounded-full px-2.5 py-1 text-xs transition ${
                   mood === m
                     ? 'bg-[hsl(var(--primary)/0.16)] font-semibold text-[hsl(var(--primary))]'
@@ -198,7 +210,7 @@ export function MomentsPage() {
                   <ImageLightbox src={resolveAssetUrl(url) || url} alt="" className="h-full w-full object-cover" />
                   <button
                     type="button"
-                    onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+                    onClick={() => { if (!busyRef.current) setImages((prev) => prev.filter((_, i) => i !== idx)) }}
                     className="absolute top-1 right-1 rounded-full bg-black/60 p-0.5 text-white"
                   >
                     <X className="h-3 w-3" />
@@ -218,7 +230,7 @@ export function MomentsPage() {
                 type="file"
                 accept="image/jpeg,image/png,image/webp,image/gif"
                 className="hidden"
-                disabled={uploading}
+                disabled={busy || uploading}
                 onChange={(e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
@@ -229,13 +241,14 @@ export function MomentsPage() {
 
             <button
               type="submit"
-              disabled={busy || !content.trim()}
+              disabled={busy || uploading || !content.trim()}
               className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
-              发布杂谈
+              {uploading ? '配图上传中...' : '发布杂谈'}
             </button>
           </div>
+          </fieldset>
         </form>
       )}
 
@@ -243,14 +256,14 @@ export function MomentsPage() {
         <div className="flex items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => setMineOnly(false)}
+            onClick={() => { setMineOnly(false); go(1) }}
             className={`rounded-full px-3.5 py-1.5 font-semibold ${!mineOnly ? 'btn-shoka' : 'bg-[hsl(var(--muted))]'}`}
           >
             全站杂谈
           </button>
           <button
             type="button"
-            onClick={() => setMineOnly(true)}
+            onClick={() => { setMineOnly(true); go(1) }}
             className={`rounded-full px-3.5 py-1.5 font-semibold ${mineOnly ? 'btn-shoka' : 'bg-[hsl(var(--muted))]'}`}
           >
             只看我的（含仅自己可见）
@@ -259,7 +272,8 @@ export function MomentsPage() {
       )}
 
       <div className="space-y-4">
-        {loading ? (
+        <ErrorCard error={overviewError} />
+        {listError ? <ErrorCard error={listError} /> : loading ? (
           <div className="koharu-surface h-40 animate-pulse rounded-2xl opacity-70" />
         ) : moments.length > 0 ? (
           moments.map((m, i) => {
@@ -350,6 +364,7 @@ export function MomentsPage() {
           </div>
         )}
       </div>
+      <Pagination data={data} />
     </TwoColumnLayout>
   )
 }

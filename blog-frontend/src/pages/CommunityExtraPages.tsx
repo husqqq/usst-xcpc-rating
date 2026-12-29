@@ -66,7 +66,7 @@ export function AboutSitePage() {
 export function MusicHubPage() {
   const overview = useOverview()
   const { user, myProfile } = useAuth()
-  const { setBgmOpen, setActivePlaylist } = useKoharu()
+  const { playTrack } = useKoharu()
   const songs = myProfile?.playlist?.length ? myProfile.playlist : DEFAULT_PLAYLIST
 
   return (
@@ -100,10 +100,7 @@ export function MusicHubPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setActivePlaylist(songs)
-                setBgmOpen(true)
-              }}
+              onClick={() => playTrack(songs, 0)}
               className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
             >
               <Play className="h-3.5 w-3.5" /> 播放全部
@@ -117,13 +114,10 @@ export function MusicHubPage() {
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {songs.map((s) => (
-            <div
+          {songs.map((s, i) => (
+            <button type="button"
               key={s.id}
-              onClick={() => {
-                setActivePlaylist(songs)
-                setBgmOpen(true)
-              }}
+              onClick={() => playTrack(songs, i)}
               className="flex cursor-pointer items-center gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
             >
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white">
@@ -134,7 +128,7 @@ export function MusicHubPage() {
                 <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">{s.artist}</p>
                 {s.note && <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{s.note}</p>}
               </div>
-            </div>
+            </button>
           ))}
         </div>
       </div>

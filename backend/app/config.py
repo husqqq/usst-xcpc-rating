@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     manual_sync_cooldown_seconds: int = 600
     outbound_proxy: str | None = None
     atcoder_revel_session: str | None = None
+    blog_public_url: str = ""
 
     cors_origins: str = "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5174,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8080"
 
