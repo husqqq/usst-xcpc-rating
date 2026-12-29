@@ -1,7 +1,10 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Award, BookOpen, Globe, LogIn, LogOut, Medal, Settings, Shield, Trophy } from 'lucide-react'
+import { ArrowUpRight, Award, BookOpen, Globe, Home, LogIn, LogOut, Medal, NotebookPen, Settings, Shield, Trophy } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { UserAvatar } from './UserAvatar'
+
+const PORTAL_URL = (import.meta.env.VITE_PORTAL_URL as string | undefined)?.trim() || ''
+const BLOG_URL = (import.meta.env.VITE_BLOG_URL as string | undefined)?.trim() || ''
 
 export function Navbar() {
   const { user, logout } = useAuth()
@@ -57,6 +60,26 @@ export function Navbar() {
               <Medal className="h-4 w-4" />
               荣誉
             </Link>
+            {BLOG_URL && (
+              <a
+                href={BLOG_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 rounded-full px-2.5 py-2 text-base font-medium whitespace-nowrap text-[#424245] transition-all duration-200 hover:bg-black/[0.05] hover:text-[#1D1D1F] max-[400px]:[&>svg]:hidden sm:gap-2 sm:px-4 xl:px-2.5"
+              >
+                <NotebookPen className="h-4 w-4" />
+                博客园
+                <ArrowUpRight className="h-3.5 w-3.5 opacity-60" />
+              </a>
+            )}
+            <a
+              href={PORTAL_URL || '/'}
+              className="flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-black/[0.03] px-2.5 py-1.5 text-sm font-medium whitespace-nowrap text-[#424245] transition-all duration-200 hover:bg-black/[0.07] hover:text-[#1D1D1F] sm:px-3.5"
+              title="返回 USST XCPC 主站"
+            >
+              <Home className="h-3.5 w-3.5" />
+              返回 USST XCPC
+            </a>
             {user?.role === 'admin' && (
               <Link to="/admin" className={navLinkClass('/admin')}>
                 <Shield className="h-4 w-4" />

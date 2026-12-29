@@ -553,3 +553,120 @@ class ProblemSheetItem(Base):
     section_name: Mapped[str] = mapped_column(String(128), default="", server_default="")
     sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     note: Mapped[str] = mapped_column(String(512), default="", server_default="")
+
+
+class BlogPost(Base):
+    __tablename__ = "blog_posts"
+    __table_args__ = (
+        CheckConstraint("visibility IN ('public','team','private','draft')", name="chk_blog_post_visibility"),
+        Index("ix_blog_posts_feed", "visibility", "is_pinned", "published_at"),
+        Index("ix_blog_posts_author_visibility", "author_id", "visibility", "updated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(160), unique=True, index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(256))
+    summary: Mapped[str] = mapped_column(String(600), default="", server_default="")
+    content_md: Mapped[str] = mapped_column(Text, default="", server_default="")
+    cover_url: Mapped[str | None] = mapped_column(String(512))
+    category: Mapped[str] = mapped_column(String(64), default="算法笔记", server_default="算法笔记", index=True)
+    series_name: Mapped[str | None] = mapped_column(String(128), index=True)
+    tags_json: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    visibility: Mapped[str] = mapped_column(String(16), default="public", server_default="public")
+    is_pinned: Mapped[bool] = mapped_column(default=False, server_default="false")
+    is_featured: Mapped[bool] = mapped_column(default=False, server_default="false")
+    related_contest_slug: Mapped[str | None] = mapped_column(String(128))
+    related_problem_url: Mapped[str | None] = mapped_column(String(512))
+    word_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    reading_minutes: Mapped[int] = mapped_column(default=1, server_default="1")
+    view_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    like_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    comment_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    bookmark_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogPostLike(Base):
+    __tablename__ = "blog_post_likes"
+
+    post_id: Mapped[int] = mapped_column(ForeignKey("blog_posts.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogPostBookmark(Base):
+    __tablename__ = "blog_post_bookmarks"
+
+    post_id: Mapped[int] = mapped_column(ForeignKey("blog_posts.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogComment(Base):
+    __tablename__ = "blog_comments"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("blog_posts.id", ondelete="CASCADE"), index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("blog_comments.id", ondelete="CASCADE"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogImage(Base):
+    __tablename__ = "blog_images"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    uploader_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    content_type: Mapped[str] = mapped_column(String(32))
+    filename: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int]
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogProfile(Base):
+    __tablename__ = "blog_profiles"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    nickname: Mapped[str | None] = mapped_column(String(64))
+    site_title: Mapped[str | None] = mapped_column(String(128))
+    site_subtitle: Mapped[str | None] = mapped_column(String(256))
+    bio: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    about_md: Mapped[str] = mapped_column(Text, default="", server_default="")
+    hero_cover_url: Mapped[str | None] = mapped_column(String(512))
+    social_links_json: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    theme_config_json: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    playlist_json: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    bangumi_json: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogMoment(Base):
+    __tablename__ = "blog_moments"
+    __table_args__ = (
+        CheckConstraint("visibility IN ('public','team','private')", name="chk_blog_moment_visibility"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    images_json: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    tags_json: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    mood: Mapped[str | None] = mapped_column(String(32))
+    visibility: Mapped[str] = mapped_column(String(16), default="public", server_default="public")
+    like_count: Mapped[int] = mapped_column(default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BlogMomentLike(Base):
+    __tablename__ = "blog_moment_likes"
+
+    moment_id: Mapped[int] = mapped_column(ForeignKey("blog_moments.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

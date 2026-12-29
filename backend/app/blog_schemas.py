@@ -1,0 +1,148 @@
+"""Request validation for Blog Garden."""
+import re
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator
+
+Visibility = Literal["public", "team", "private", "draft"]
+MomentVisibility = Literal["public", "team", "private"]
+Reserved = set("overview new mine u images authors comments moments profile archives categories tags about music bangumi settings studio login".split())
+Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+def url(value: str) -> str:
+    if re.fullmatch(r"/api/blogs/images/[a-zA-Z0-9_-]{1,36}", value):
+        return value
+    if not re.fullmatch(r"https?://[^\s\\\x00-\x1f]+", value, re.I):
+        raise ValueError("Invalid HTTP(S) URL")
+    HttpUrl(value)
+    return value
+
+
+def cover(value: str) -> str:
+    return value if re.fullmatch(r"preset:[a-zA-Z0-9_-]+", value) else url(value)
+
+
+Url = Annotated[str, Field(max_length=512), AfterValidator(url)]
+Cover = Annotated[str, Field(max_length=512), AfterValidator(cover)]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Theme(Input):
+    bg_mode: Literal["default", "wallpaper", "dots", "sakura-mesh"] = "default"
+    bg_image_url: Cover | None = None
+    bg_blur: int = Field(0, ge=0, le=24)
+    bg_opacity: float = Field(1, ge=0, le=1)
+    accent_color: str = Field("#ff91af", pattern=r"^#(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{6})$")
+    default_mode: Literal["light", "dark"] = "light"
+    click_effect: Literal["sakura", "sparkle", "ripple", "off"] = "sakura"
+    petals_enabled: bool = True
+    wave_enabled: bool = True
+
+
+class Media(Input):
+    id: str | int
+    title: Title
+    cover_url: Cover | None = None
+
+
+class Track(Media):
+    artist: str = ""
+    audio_url: Url | None = None
+    note: str = ""
+
+
+class Bangumi(Media):
+    status: Literal["watching", "watched", "wish"] = "watching"
+    score: int = Field(0, ge=0, le=10)
+    progress: str = ""
+    comment: str = ""
+    tags: list[Tag] = []
+
+
+SocialKey = Literal["github", "bilibili", "netease", "codeforces", "atcoder", "email", "website"]
+
+
+class ProfilePatch(Input):
+    nickname: str | None = Field(None, max_length=64)
+    site_title: str | None = Field(None, max_length=128)
+    site_subtitle: str | None = Field(None, max_length=256)
+    bio: str = Field("", max_length=300)
+    about_md: str = ""
+    hero_cover_url: Cover | None = None
+    social_links: dict[SocialKey, str] = {}
+    theme_config: Theme = Field(default_factory=Theme)
+    playlist: list[Track] = Field(default_factory=list, max_length=50)
+    bangumi: list[Bangumi] = Field(default_factory=list, max_length=100)
+
+    @field_validator("social_links")
+    @classmethod
+    def validate_links(cls, links):
+        for key, value in links.items():
+            if key == "email":
+                if not re.fullmatch(r"(?:mailto:)?[\w.+%-]+@[\w.-]+\.[a-zA-Z]+", value):
+                    raise ValueError("Invalid email")
+            else:
+                url(value)
+        return links
+
+
+class Tagged(Input):
+    @field_validator("tags", check_fields=False)
+    @classmethod
+    def unique_tags(cls, tags):
+        return list(dict.fromkeys(tags))
+
+
+class MomentCreate(Tagged):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    images: list[Url] = Field(default_factory=list, max_length=9)
+    tags: list[Tag] = Field(default_factory=list, max_length=6)
+    mood: str | None = Field(None, max_length=32)
+    visibility: MomentVisibility = "public"
+
+
+class PostPatch(Tagged):
+    slug: str | None = Field(None, pattern=r"^[\w-]+$", max_length=160)
+    title: Title | None = None
+    summary: str = Field("", max_length=600)
+    content_md: str = ""
+    cover_url: Cover | None = None
+    category: Tag = "算法笔记"
+    series_name: str | None = Field(None, max_length=128)
+    tags: list[Tag] = []
+    visibility: Visibility = "public"
+    related_contest_slug: str | None = Field(None, max_length=128)
+    related_problem_url: Url | None = None
+
+    @field_validator("slug")
+    @classmethod
+    def valid_slug(cls, value):
+        if value and (value.lower() in Reserved or value.isdecimal()):
+            raise ValueError("Reserved or numeric slug")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def valid_title(cls, value):
+        if value is None:
+            raise ValueError("Title required")
+        return value
+
+
+class PostCreate(PostPatch):
+    title: Title
+
+
+class Moderate(Input):
+    is_pinned: bool = False
+    is_featured: bool = False
+
+
+class CommentCreate(Input):
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
+    parent_id: int | None = Field(None, gt=0, le=2**63 - 1)

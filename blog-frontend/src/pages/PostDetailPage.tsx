@@ -1,0 +1,411 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  Calendar,
+  Check,
+  Clock,
+  Edit3,
+  ExternalLink,
+  Eye,
+  Flag,
+  Heart,
+  Link2,
+  Lock,
+  PenTool,
+  Pin,
+  Sparkles,
+  Tag,
+  Trash2,
+} from 'lucide-react'
+import { api, resolveAssetUrl } from '../api'
+import { CommentsSection } from '../components/CommentsSection'
+import { HeroCover } from '../components/HeroCover'
+import { HomeSider } from '../components/HomeSider'
+import { extractTocHeadings, MarkdownRenderer } from '../components/MarkdownRenderer'
+import { formatDateTime, visibilityLabel } from '../components/PostCard'
+import { TwoColumnLayout } from '../components/TwoColumnLayout'
+import { useAuth } from '../context/AuthContext'
+import type { BlogComment, BlogPostDetail } from '../types'
+
+export function PostDetailPage() {
+  const { slug } = useParams<{ slug: string }>()
+  const { user } = useAuth()
+  const navigate = useNavigate()
+
+  const [post, setPost] = useState<BlogPostDetail | null>(null)
+  const [comments, setComments] = useState<BlogComment[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!slug) return
+    let alive = true
+    setLoading(true)
+    setError(null)
+    api
+      .getPost(slug, true)
+      .then(async (detail) => {
+        if (!alive) return
+        setPost(detail)
+        try {
+          const c = await api.listComments(detail.id)
+          if (alive) setComments(c.items)
+        } catch {
+          if (alive) setComments([])
+        }
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : '文章不存在或无权查看')
+      })
+      .finally(() => {
+        if (alive) setLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [slug, user?.id])
+
+  const headings = useMemo(() => (post ? extractTocHeadings(post.content_md) : []), [post])
+
+  const toggleLike = async () => {
+    if (!post) return
+    if (!user) return navigate('/login')
+    setBusy(true)
+    try {
+      const res = await api.toggleLike(post.id)
+      setPost((p) => (p ? { ...p, viewer_has_liked: res.liked, like_count: res.like_count } : p))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleBookmark = async () => {
+    if (!post) return
+    if (!user) return navigate('/login')
+    setBusy(true)
+    try {
+      const res = await api.toggleBookmark(post.id)
+      setPost((p) =>
+        p ? { ...p, viewer_has_bookmarked: res.bookmarked, bookmark_count: res.bookmark_count } : p
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const moderate = async (patch: { is_pinned?: boolean; is_featured?: boolean }) => {
+    if (!post) return
+    setBusy(true)
+    try {
+      setPost(await api.moderatePost(post.id, patch))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const del = async () => {
+    if (!post || !window.confirm(`确定要删除《${post.title}》吗？`)) return
+    setBusy(true)
+    try {
+      await api.deletePost(post.id)
+      navigate('/')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore
+    }
+  }
+
+  if (loading) {
+    return (
+      <TwoColumnLayout
+        cover={
+          <HeroCover compact>
+            <p className="shadow-text text-lg font-medium">正在展开文章...</p>
+          </HeroCover>
+        }
+      >
+        <div className="koharu-surface h-96 animate-pulse rounded-2xl opacity-70" />
+      </TwoColumnLayout>
+    )
+  }
+
+  if (error || !post) {
+    return (
+      <TwoColumnLayout
+        cover={
+          <HeroCover compact>
+            <h1 className="cover-title-shadow font-koharu-round text-3xl font-bold">无法访问该文章</h1>
+          </HeroCover>
+        }
+      >
+        <div className="koharu-surface mx-auto max-w-lg rounded-2xl p-10 text-center">
+          <Lock className="mx-auto h-10 w-10 text-[hsl(var(--primary))]" />
+          <p className="mt-3 text-sm text-[hsl(var(--muted-foreground))]">
+            {error || '文章不存在、已删除，或作者设为仅队内 / 仅自己可见'}
+          </p>
+          <Link to="/" className="btn-shoka mt-5 inline-flex rounded-full px-5 py-2 text-xs font-semibold">
+            返回博客园首页
+          </Link>
+        </div>
+      </TwoColumnLayout>
+    )
+  }
+
+  const authorKey = post.author.student_id || post.author.username
+  const authorAvatar = resolveAssetUrl(post.author.avatar_url)
+  const vis = visibilityLabel(post.visibility)
+
+  const cover = (
+    <HeroCover coverUrl={post.cover_url}>
+      <div className="motion-rise mb-3 flex flex-wrap items-center justify-center gap-2">
+        <Link
+          to={`/categories?name=${encodeURIComponent(post.category)}`}
+          className="inline-flex items-center gap-1 rounded-full border border-white/30 bg-white/18 px-3 py-1 text-xs font-semibold backdrop-blur-sm"
+        >
+          <Flag className="h-3 w-3" /> {post.category}
+        </Link>
+        {post.visibility !== 'public' && (
+          <span className="rounded-full bg-black/45 px-3 py-1 text-xs font-semibold backdrop-blur-sm">
+            {vis.label}
+          </span>
+        )}
+        {post.is_pinned && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#e9546b]/90 px-3 py-1 text-xs font-semibold">
+            <Pin className="h-3 w-3" /> 置顶
+          </span>
+        )}
+        {post.is_featured && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-3 py-1 text-xs font-semibold">
+            <Sparkles className="h-3 w-3" /> 精华
+          </span>
+        )}
+      </div>
+
+      <h1
+        className="motion-rise cover-title-shadow font-koharu-round max-w-4xl text-3xl font-extrabold leading-snug sm:text-4xl"
+        style={{ '--i': 1 } as React.CSSProperties}
+      >
+        {post.title}
+      </h1>
+
+      <div
+        className="motion-rise shadow-text mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-white/92 sm:text-sm"
+        style={{ '--i': 2 } as React.CSSProperties}
+      >
+        <Link
+          to={`/u/${encodeURIComponent(authorKey)}`}
+          className="inline-flex items-center gap-2 rounded-full bg-white/16 py-1 pr-3 pl-1.5 font-semibold backdrop-blur-sm transition hover:bg-white/26"
+        >
+          {authorAvatar ? (
+            <img src={authorAvatar} alt="" className="h-5 w-5 rounded-full object-cover" />
+          ) : (
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#ed6ea0] text-[10px] font-bold">
+              {(post.author.nickname || post.author.display_name).slice(0, 1)}
+            </span>
+          )}
+          {post.author.nickname || post.author.display_name}
+        </Link>
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Calendar className="h-3.5 w-3.5" /> {formatDateTime(post.published_at || post.created_at)}
+        </span>
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <PenTool className="h-3.5 w-3.5" /> {post.word_count} 字
+        </span>
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Clock className="h-3.5 w-3.5" /> {post.reading_minutes} 分钟
+        </span>
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Eye className="h-3.5 w-3.5" /> {post.view_count} 阅读
+        </span>
+      </div>
+    </HeroCover>
+  )
+
+  const sider = (
+    <HomeSider
+      mode="post"
+      author={post.author}
+      spaceBase={`/u/${encodeURIComponent(authorKey)}`}
+      headings={headings}
+      seriesName={post.series_name}
+      seriesPosts={post.series_posts}
+      currentSlug={post.slug}
+    />
+  )
+
+  return (
+    <TwoColumnLayout cover={cover} sider={sider} showCommentsJump>
+      <article className="koharu-surface rounded-2xl p-6 sm:p-10">
+        {post.related_problem_url && (
+          <div className="mb-6 flex items-center justify-between gap-2 rounded-xl border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--primary)/0.07)] px-4 py-2.5 text-xs">
+            <span className="font-semibold text-[hsl(var(--primary))]">关联题目 / 比赛链接</span>
+            <a
+              href={post.related_problem_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[var(--color-blue)] hover:underline"
+            >
+              打开原题 <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        )}
+
+        <MarkdownRenderer content={post.content_md || '*（正文为空）*'} />
+
+        {post.tags.length > 0 && (
+          <div className="mt-8 flex flex-wrap gap-2 border-t border-[hsl(var(--border))] pt-5">
+            {post.tags.map((t) => (
+              <Link
+                key={t}
+                to={`/tags?name=${encodeURIComponent(t)}`}
+                className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-3 py-1 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--primary)/0.12)] hover:text-[hsl(var(--primary))]"
+              >
+                <Tag className="h-3 w-3 text-[hsl(var(--primary))]" /> {t}
+              </Link>
+            ))}
+          </div>
+        )}
+
+        {/* Action Bar */}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-5">
+          <div className="flex flex-wrap items-center gap-2">
+            {post.visibility !== 'draft' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void toggleLike()}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
+                  post.viewer_has_liked
+                    ? 'btn-shoka shadow-sm'
+                    : 'border border-[hsl(var(--border))] hover:border-[hsl(var(--primary)/0.45)] hover:text-[hsl(var(--primary))]'
+                }`}
+              >
+                <Heart className={`h-4 w-4 ${post.viewer_has_liked ? 'fill-current' : ''}`} />
+                点赞 · {post.like_count}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void toggleBookmark()}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
+                post.viewer_has_bookmarked
+                  ? 'bg-amber-500 text-white'
+                  : 'border border-[hsl(var(--border))] hover:border-amber-400 hover:text-amber-500'
+              }`}
+            >
+              <Bookmark className={`h-4 w-4 ${post.viewer_has_bookmarked ? 'fill-current' : ''}`} />
+              收藏 · {post.bookmark_count}
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyLink()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-4 py-2 text-xs font-semibold transition hover:border-[var(--color-blue)] hover:text-[var(--color-blue)]"
+            >
+              {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Link2 className="h-4 w-4" />}
+              {copied ? '已复制' : '分享链接'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {post.can_moderate && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void moderate({ is_pinned: !post.is_pinned })}
+                  className="rounded-full border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))]"
+                >
+                  {post.is_pinned ? '取消置顶' : '置顶'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void moderate({ is_featured: !post.is_featured })}
+                  className="rounded-full border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-semibold hover:text-amber-500"
+                >
+                  {post.is_featured ? '取消精华' : '设为精华'}
+                </button>
+              </>
+            )}
+            {post.can_edit && (
+              <Link
+                to={`/write/${post.id}`}
+                className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] px-3.5 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))]"
+              >
+                <Edit3 className="h-3.5 w-3.5" /> 编辑
+              </Link>
+            )}
+            {post.can_delete && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void del()}
+                className="inline-flex items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/10 px-3.5 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-500/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> 删除
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Silk-Thread Prev / Next Pagination */}
+        {(post.prev_post || post.next_post) && (
+          <div className="post-pagination">
+            {post.prev_post ? (
+              <Link
+                to={`/post/${encodeURIComponent(post.prev_post.slug)}`}
+                className="flex flex-col gap-1 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] p-4 transition hover:border-[hsl(var(--primary)/0.38)] hover:bg-[hsl(var(--primary)/0.07)]"
+              >
+                <span className="inline-flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  <ArrowLeft className="h-3.5 w-3.5 text-[hsl(var(--primary))]" /> 上一篇
+                </span>
+                <span className="line-clamp-2 text-sm font-semibold">{post.prev_post.title}</span>
+              </Link>
+            ) : (
+              <span />
+            )}
+            {post.next_post ? (
+              <Link
+                to={`/post/${encodeURIComponent(post.next_post.slug)}`}
+                className="flex flex-col items-end gap-1 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] p-4 text-right transition hover:border-[hsl(var(--primary)/0.38)] hover:bg-[hsl(var(--primary)/0.07)]"
+              >
+                <span className="inline-flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]">
+                  下一篇 <ArrowRight className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+                </span>
+                <span className="line-clamp-2 text-sm font-semibold">{post.next_post.title}</span>
+              </Link>
+            ) : (
+              <span />
+            )}
+          </div>
+        )}
+      </article>
+
+      <CommentsSection
+        postId={post.id}
+        postAuthorId={post.author.id}
+        comments={comments}
+        isDraft={post.visibility === 'draft'}
+        onChange={(items, count) => {
+          setComments(items)
+          setPost((p) => (p ? { ...p, comment_count: count } : p))
+        }}
+      />
+    </TwoColumnLayout>
+  )
+}

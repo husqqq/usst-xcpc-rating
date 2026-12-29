@@ -22,7 +22,7 @@ from app.platforms.sync_service import sync_all_bound_users
 from app.platforms.season_practice_backfill import season_backfill_manager
 from app.platforms.user_practice_backfill import practice_backfill_manager
 from app.rating.replay_worker import replay_manager
-from app.routers import admin, auth, honors_admin, profile, public, sheets
+from app.routers import admin, auth, blogs, honors_admin, profile, public, sheets
 from app.security import hash_password
 
 logger = logging.getLogger(__name__)
@@ -159,6 +159,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     application.include_router(auth.router)
+    application.include_router(blogs.router)
     application.include_router(public.router)
     application.include_router(sheets.router)
     application.include_router(profile.router)

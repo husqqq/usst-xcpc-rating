@@ -1,0 +1,271 @@
+import type {
+  BlogAuthorSpaceResponse,
+  BlogComment,
+  BlogListResponse,
+  BlogMoment,
+  BlogMomentListResponse,
+  BlogOverviewResponse,
+  BlogPostDetail,
+  BlogPostPayload,
+  BlogProfile,
+  BlogSortOption,
+  BlogVisibility,
+  MomentVisibility,
+  UserSummary,
+} from './types'
+
+const TOKEN_KEY = 'usst_rating_token'
+const BASE_PREFIX = import.meta.env.BASE_URL.replace(/\/+$/, '')
+
+export const PORTAL_URL = (import.meta.env.VITE_PORTAL_URL as string | undefined)?.trim() || ''
+export const RATING_URL = (import.meta.env.VITE_RATING_URL as string | undefined)?.trim() || 'http://127.0.0.1:5173/'
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveAssetUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  if (url.startsWith('http://') || url.startsWith('https://')) return url
+  if (url.startsWith('preset:')) {
+    const key = url.slice('preset:'.length)
+    return resolvePresetCoverUrl(key)
+  }
+  if (url.startsWith('/api/')) return url
+  if (url.startsWith('/') && BASE_PREFIX && !url.startsWith(`${BASE_PREFIX}/`)) {
+    return `${BASE_PREFIX}${url}`
+  }
+  return url
+}
+
+export const COVER_PRESETS = [
+  {
+    key: 'sakura-spring',
+    name: '春樱晴空',
+    url: `${BASE_PREFIX}/covers/sakura-spring.jpg`,
+    tag: '樱花 · 日系晴空',
+  },
+  {
+    key: 'starry-night',
+    name: '夜樱星河',
+    url: `${BASE_PREFIX}/covers/starry-night.jpg`,
+    tag: '夜樱 · 星空湖畔',
+  },
+  {
+    key: 'sunset-campus',
+    name: '暮色天台',
+    url: `${BASE_PREFIX}/covers/sunset-campus.jpg`,
+    tag: '黄昏 · 橘粉晚霞',
+  },
+  {
+    key: 'misty-sky',
+    name: '夏海云轨',
+    url: `${BASE_PREFIX}/covers/misty-sky.jpg`,
+    tag: '海蓝 · 积雨云',
+  },
+] as const
+
+export function resolvePresetCoverUrl(key: string): string {
+  const found = COVER_PRESETS.find((c) => c.key === key)
+  return found ? found.url : COVER_PRESETS[0].url
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken()
+  const headers = new Headers(options.headers || {})
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const res = await fetch(path, { ...options, headers })
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`
+    try {
+      const err = await res.json()
+      if (typeof err.detail === 'string') message = err.detail
+      else if (Array.isArray(err.detail) && err.detail.length > 0) {
+        message = err.detail.map((i: { msg?: string }) => i.msg || JSON.stringify(i)).join('; ')
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(message)
+  }
+  if (res.status === 204) return undefined as T
+  return (await res.json()) as T
+}
+
+export interface ListPostsParams {
+  q?: string
+  category?: string
+  tag?: string
+  series?: string
+  author?: string
+  visibility?: BlogVisibility
+  mine?: boolean
+  bookmarked?: boolean
+  featured?: boolean
+  include_private?: boolean
+  sort?: BlogSortOption
+  page?: number
+  page_size?: number
+}
+
+export const api = {
+  // Auth & Account (shared with USST XCPC backend)
+  login(username: string, password: string): Promise<{ access_token: string; user: UserSummary }> {
+    return request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    })
+  },
+
+  getMe(): Promise<UserSummary> {
+    return request('/api/auth/me')
+  },
+
+  changePassword(current_password: string, new_password: string): Promise<void> {
+    return request('/api/profile/password', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password, new_password }),
+    })
+  },
+
+  uploadAvatar(file: File): Promise<UserSummary> {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/profile/avatar', { method: 'POST', body: form })
+  },
+
+  deleteAvatar(): Promise<UserSummary> {
+    return request('/api/profile/avatar', { method: 'DELETE' })
+  },
+
+  // Blog Garden APIs
+  getOverview(): Promise<BlogOverviewResponse> {
+    return request('/api/blogs/overview')
+  },
+
+  getMyBlogProfile(): Promise<BlogProfile> {
+    return request('/api/blogs/profile/me')
+  },
+
+  updateMyBlogProfile(patch: Partial<BlogProfile>): Promise<BlogProfile> {
+    return request('/api/blogs/profile/me', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
+  getAuthorSpace(authorKey: string): Promise<BlogAuthorSpaceResponse> {
+    return request(`/api/blogs/authors/${encodeURIComponent(authorKey)}`)
+  },
+
+  listPosts(params: ListPostsParams = {}): Promise<BlogListResponse> {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) {
+        qs.set(k, String(v))
+      }
+    })
+    const query = qs.toString()
+    return request(`/api/blogs${query ? `?${query}` : ''}`)
+  },
+
+  getPost(slugOrId: string | number, trackView = true): Promise<BlogPostDetail> {
+    return request(`/api/blogs/${encodeURIComponent(String(slugOrId))}${trackView ? '' : '?track_view=false'}`)
+  },
+
+  createPost(payload: BlogPostPayload): Promise<BlogPostDetail> {
+    return request('/api/blogs', { method: 'POST', body: JSON.stringify(payload) })
+  },
+
+  updatePost(postId: number, payload: Partial<BlogPostPayload>): Promise<BlogPostDetail> {
+    return request(`/api/blogs/${postId}`, { method: 'PATCH', body: JSON.stringify(payload) })
+  },
+
+  deletePost(postId: number): Promise<{ deleted: boolean; id: number }> {
+    return request(`/api/blogs/${postId}`, { method: 'DELETE' })
+  },
+
+  moderatePost(postId: number, patch: { is_pinned?: boolean; is_featured?: boolean }): Promise<BlogPostDetail> {
+    return request(`/api/blogs/${postId}/moderate`, { method: 'PATCH', body: JSON.stringify(patch) })
+  },
+
+  toggleLike(postId: number): Promise<{ liked: boolean; like_count: number }> {
+    return request(`/api/blogs/${postId}/like`, { method: 'POST' })
+  },
+
+  toggleBookmark(postId: number): Promise<{ bookmarked: boolean; bookmark_count: number }> {
+    return request(`/api/blogs/${postId}/bookmark`, { method: 'POST' })
+  },
+
+  listComments(postId: number): Promise<{ items: BlogComment[]; total: number }> {
+    return request(`/api/blogs/${postId}/comments`)
+  },
+
+  createComment(postId: number, content: string, parent_id?: number | null): Promise<BlogComment> {
+    return request(`/api/blogs/${postId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ content, parent_id: parent_id ?? null }),
+    })
+  },
+
+  deleteComment(commentId: number): Promise<{ deleted: boolean; comment_count: number }> {
+    return request(`/api/blogs/comments/${commentId}`, { method: 'DELETE' })
+  },
+
+  listMoments(params: {
+    author?: string
+    tag?: string
+    visibility?: MomentVisibility
+    mine?: boolean
+    include_private?: boolean
+    page?: number
+    page_size?: number
+  } = {}): Promise<BlogMomentListResponse> {
+    const qs = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== false) qs.set(k, String(v))
+    })
+    const query = qs.toString()
+    return request(`/api/blogs/moments${query ? `?${query}` : ''}`)
+  },
+
+  createMoment(payload: {
+    content: string
+    images?: string[]
+    tags?: string[]
+    mood?: string | null
+    visibility: MomentVisibility
+  }): Promise<BlogMoment> {
+    return request('/api/blogs/moments', { method: 'POST', body: JSON.stringify(payload) })
+  },
+
+  toggleMomentLike(momentId: number): Promise<{ liked: boolean; like_count: number }> {
+    return request(`/api/blogs/moments/${momentId}/like`, { method: 'POST' })
+  },
+
+  deleteMoment(momentId: number): Promise<{ deleted: boolean; id: number }> {
+    return request(`/api/blogs/moments/${momentId}`, { method: 'DELETE' })
+  },
+
+  uploadImage(file: File): Promise<{ id: string; url: string; content_type: string; size_bytes: number }> {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/blogs/images', { method: 'POST', body: form })
+  },
+}

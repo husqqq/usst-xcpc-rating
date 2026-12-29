@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     outbound_proxy: str | None = None
     atcoder_revel_session: str | None = None
 
-    cors_origins: str = "http://localhost:5173,http://localhost:3000,http://localhost:8080"
+    cors_origins: str = "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5174,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8080"
 
     @property
     def cors_origin_list(self) -> list[str]:
