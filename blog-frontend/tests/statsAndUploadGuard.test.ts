@@ -69,13 +69,13 @@ describe('statsAndUploadGuard', () => {
     assert.equal(tracker.totalCount(), 0)
   })
 
-  it('distinguishes 5 MiB limit, 50 MiB quota, session mismatch, and auth errors', () => {
+  it('distinguishes 10 MiB limit, 100 MiB quota, session mismatch, and auth errors', () => {
     assert.equal(
-      classifyUploadError(Object.assign(new Error('图片不能超过 5 MiB'), { code: 'SIZE_LIMIT_EXCEEDED' })).kind,
+      classifyUploadError(Object.assign(new Error('图片不能超过 10 MiB'), { code: 'SIZE_LIMIT_EXCEEDED' })).kind,
       'size_limit'
     )
     assert.equal(
-      classifyUploadError(Object.assign(new Error('个人媒体库配额已满（50 MiB）'), { status: 413 })).kind,
+      classifyUploadError(Object.assign(new Error('个人媒体库配额已满（100 MiB）'), { status: 413 })).kind,
       'quota_exceeded'
     )
     assert.equal(

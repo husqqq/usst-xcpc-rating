@@ -189,7 +189,7 @@ function MediaLibraryContent() {
   }
 
   const totalBytes = data?.total_bytes ?? 0
-  const quotaBytes = data?.quota_bytes || 50 * 1024 * 1024
+  const quotaBytes = data?.quota_bytes || 100 * 1024 * 1024
   const pct = Math.min(100, Math.round((totalBytes / Math.max(1, quotaBytes)) * 100))
   const barColor =
     pct >= 95

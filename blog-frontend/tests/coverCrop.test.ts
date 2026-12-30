@@ -94,7 +94,7 @@ describe('coverCrop & assetUrl', () => {
     assert.ok(fourMp.outW * fourMp.outH <= MAX_COVER_OUTPUT_PIXELS)
   })
 
-  it('handles encoder failures, null blob, unsupported MIME, JPEG quality ladder, and 5 MiB cap', async () => {
+  it('handles encoder failures, null blob, unsupported MIME, JPEG quality ladder, and 10 MiB cap', async () => {
     const crop = { x: 0, y: 0, width: 1, height: 1 }
 
     // 1. Canvas encoding throws
@@ -126,7 +126,7 @@ describe('coverCrop & assetUrl', () => {
       (err: unknown) => err instanceof CoverCropError && err.code === 'UNSUPPORTED_MIME'
     )
 
-    // 4. PNG > 5 MiB falls back to JPEG quality ladder with #1e1742 background
+    // 4. PNG > 10 MiB falls back to JPEG quality ladder with #1e1742 background
     const requests: EncodeRequest[] = []
     const fallbackRes = await exportCroppedCover(
       { naturalWidth: 1600, naturalHeight: 900, preferredMime: 'image/png', filenameBase: 'banner.png' },
@@ -151,7 +151,7 @@ describe('coverCrop & assetUrl', () => {
     assert.equal(fallbackRes.mimeType, 'image/jpeg')
     assert.equal(fallbackRes.filename, 'banner.jpg')
 
-    // 5. All quality levels exceed 5 MiB
+    // 5. All quality levels exceed 10 MiB
     await assert.rejects(
       () =>
         exportCroppedCover({ naturalWidth: 1600, naturalHeight: 900 }, crop, {

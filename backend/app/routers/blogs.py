@@ -22,7 +22,7 @@ from app.models import (
 )
 from app.security import verify_password
 
-IMAGE_QUOTA_BYTES = 50 * 1024 * 1024
+IMAGE_QUOTA_BYTES = 100 * 1024 * 1024
 _FORWARDED_PREFIX_RE = re.compile(r"^/[a-zA-Z0-9_/-]*$")
 _STATIC_ANALYTICS_PATHS = frozenset({
     "/", "/archives", "/categories", "/tags", "/bloggers", "/moments",
@@ -403,17 +403,17 @@ def delete_moment(moment_id: int, db: DB, user: Member):
 
 @router.post("/images", status_code=201)
 def upload_image(file: UploadFile, db: DB, user: Member):
-    limit = 5 * 1024 * 1024
+    limit = 10 * 1024 * 1024
     data = file.file.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(413, "图片不能超过 5 MiB")
+        raise HTTPException(413, "图片不能超过 10 MiB")
     content_type = detect_image_content_type(data)
     if not content_type:
         raise HTTPException(400, "仅支持 JPG、PNG、WebP 或 GIF")
     db.scalar(select(User.id).where(User.id == user.id).with_for_update())
     used = db.scalar(select(func.coalesce(func.sum(BlogImage.size_bytes), 0)).where(BlogImage.uploader_id == user.id))
     if used + len(data) > IMAGE_QUOTA_BYTES:
-        raise HTTPException(413, "个人图床配额已满（上限 50 MiB）")
+        raise HTTPException(413, "个人图床配额已满（上限 100 MiB）")
     image = BlogImage(id=str(uuid4()), uploader_id=user.id, content_type=content_type,
                       filename=(file.filename or "image")[:255], size_bytes=len(data), data=data)
     db.add(image)

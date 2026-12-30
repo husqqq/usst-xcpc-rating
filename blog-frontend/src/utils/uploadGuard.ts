@@ -144,9 +144,9 @@ export function classifyUploadError(err: unknown): { kind: UploadErrorKind; mess
   }
   if (
     code === 'SIZE_LIMIT_EXCEEDED' ||
-    lower.includes('5 mib') ||
-    lower.includes('5mb') ||
-    lower.includes('5 mb') ||
+    lower.includes('10 mib') ||
+    lower.includes('10mb') ||
+    lower.includes('10 mb') ||
     lower.includes('单图')
   ) {
     return { kind: 'size_limit', message: rawMessage }
@@ -155,8 +155,9 @@ export function classifyUploadError(err: unknown): { kind: UploadErrorKind; mess
     status === 413 ||
     lower.includes('配额') ||
     lower.includes('quota') ||
-    lower.includes('50 mib') ||
-    lower.includes('50mb')
+    lower.includes('100 mib') ||
+    lower.includes('100mb') ||
+    lower.includes('100 mb')
   ) {
     return { kind: 'quota_exceeded', message: rawMessage }
   }

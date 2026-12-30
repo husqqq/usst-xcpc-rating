@@ -259,7 +259,7 @@ export function CoverCropModal({
           if (gif) {
             setCanCrop(false)
             if (file.size > MAX_COVER_UPLOAD_BYTES) {
-              setError('GIF 动图超过 5 MiB 单图上限，无法上传原图，请压缩后再试')
+              setError('GIF 动图超过 10 MiB 单图上限，无法上传原图，请压缩后再试')
             } else {
               setPreviewNotice('已识别 GIF 动图：将保留原始动效上传，不进行静态裁剪。')
             }
@@ -528,7 +528,7 @@ export function CoverCropModal({
         return
       }
       if (source.file.size > MAX_COVER_UPLOAD_BYTES) {
-        setError('GIF 原图超过 5 MiB 单图上限，请压缩后再上传')
+        setError('GIF 原图超过 10 MiB 单图上限，请压缩后再上传')
         return
       }
       setSubmitting(true)

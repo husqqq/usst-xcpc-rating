@@ -3,7 +3,7 @@ import { isSameOriginAssetUrl, resolveAssetUrlWithEnv, type AssetUrlEnv } from '
 export { isSameOriginAssetUrl, resolveAssetUrlWithEnv }
 export type { AssetUrlEnv }
 
-export const MAX_COVER_UPLOAD_BYTES = 5 * 1024 * 1024
+export const MAX_COVER_UPLOAD_BYTES = 10 * 1024 * 1024
 export const MAX_COVER_OUTPUT_DIM = 2400
 export const MAX_COVER_OUTPUT_PIXELS = 4_000_000
 export const COVER_FALLBACK_BG = '#1e1742'
@@ -417,6 +417,6 @@ export async function exportCroppedCover(
 
   throw new CoverCropError(
     'SIZE_LIMIT_EXCEEDED',
-    '裁剪导出图片仍超过 5 MiB 上限，请缩小框选范围或更换图片'
+    '裁剪导出图片仍超过 10 MiB 上限，请缩小框选范围或更换图片'
   )
 }

@@ -135,7 +135,7 @@ def test_images_and_validation(client, actors):
         image = client.get(response.json()["url"])
         assert image.content == data and image.headers["x-content-type-options"] == "nosniff"
         assert "immutable" in image.headers["cache-control"]
-    for data, status in ((b"<svg></svg>", 400), (b"x" * (5 * 1024**2 + 1), 413)):
+    for data, status in ((b"<svg></svg>", 400), (b"x" * (10 * 1024**2 + 1), 413)):
         assert client.post(ROOT + "/images", headers=me, files={"file": ("x", data)}).status_code == status
 
 
@@ -753,7 +753,7 @@ def test_media_library_and_quota(client, actors):
 
     mine = client.get(ROOT + "/images/mine", headers=me).json()
     assert mine["total"] == 2 and mine["total_bytes"] == 2 * len(png)
-    assert mine["quota_bytes"] == 50 * 1024 * 1024
+    assert mine["quota_bytes"] == 100 * 1024 * 1024
     refs = {item["id"]: item["ref_count"] for item in mine["items"]}
     assert refs == {img1["id"]: 3, img2["id"]: 0}
 
@@ -766,7 +766,7 @@ def test_media_library_and_quota(client, actors):
         me_user = db.scalar(select(User).where(User.username == "1001"))
         db.add(BlogImage(
             id="quota-filler", uploader_id=me_user.id, content_type="image/png",
-            filename="big.png", size_bytes=50 * 1024 * 1024 - 10, data=b"x",
+            filename="big.png", size_bytes=100 * 1024 * 1024 - 10, data=b"x",
         ))
         db.commit()
     assert client.post(ROOT + "/images", headers=me, files={"file": ("over.png", png)}).status_code == 413
