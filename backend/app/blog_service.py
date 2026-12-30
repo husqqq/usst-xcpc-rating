@@ -1,6 +1,6 @@
 """Shared blog permissions, presentation, discovery and transactional writes."""
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 import hashlib
 import hmac
@@ -56,7 +56,11 @@ def lookup(db, model, key, viewer, lock=True):
             raise HTTPException(404)
         condition = model.id == int(key)
     stmt = select(model).where(condition, visible(model, viewer, True))
-    item = db.scalar(stmt.with_for_update() if lock else stmt)
+    if lock == "share":
+        stmt = stmt.with_for_update(read=True)
+    elif lock:
+        stmt = stmt.with_for_update()
+    item = db.scalar(stmt)
     if not item:
         raise HTTPException(404)
     return item
@@ -156,7 +160,7 @@ def summary(post, people, viewer=None):
                 tags=post.tags_json, author=people[post.author_id],
                 is_password_protected=bool(post.password_hash))
     is_author = bool(viewer and viewer.id == post.author_id)
-    if post.password_hash and not is_author and post.summary_is_auto:
+    if post.password_hash and not is_author and (post.summary_is_auto or not post.summary_confirmed):
         data["summary"] = ""
     return data
 
@@ -206,6 +210,8 @@ def detail(db, post, viewer, unlock_token=None):
     result = summary(post, authors(db, [post.author_id]), viewer=viewer)
     result.update(
         summary=post.summary if unlocked else result["summary"],
+        summary_is_auto=bool(post.summary_is_auto) if own else None,
+        summary_confirmed=bool(post.summary_confirmed) if own else None,
         content_md=post.content_md if unlocked else "",
         is_unlocked=unlocked,
         can_edit=own, can_delete=can_delete(post, viewer),
@@ -256,6 +262,12 @@ def save_post(db, post, payload, viewer):
     is_new = post.id is None
     old_summary = (post.summary or "").strip()
     values = payload.model_dump(exclude_unset=True)
+    expected = values.pop("expected_updated_at", None)
+    current = None if is_new else post.updated_at
+    if current is not None:
+        current = current.replace(tzinfo=timezone.utc) if current.tzinfo is None else current.astimezone(timezone.utc)
+    if not is_new and expected is not None and current != expected:
+        raise HTTPException(409, "文章已被其他标签页或设备更新，请刷新并合并后再保存")
     clear_password = bool(values.pop("clear_password", False))
     raw_password = values.pop("password", None)
     if "tags" in values:
@@ -269,12 +281,17 @@ def save_post(db, post, payload, viewer):
     elif raw_password is not None:
         post.password_hash = hash_password(raw_password)
     post.slug = post.slug or f"post-{uuid4().hex}"
-    post.updated_at = utcnow()
+    now = utcnow()
+    if current is not None and now <= current:
+        now = current + timedelta(microseconds=1)
+    post.updated_at = now
     if post.visibility not in COMMUNITY:
         post.is_pinned = post.is_featured = False
         post.published_at = None
     elif not post.published_at:
         post.published_at = post.updated_at
+    if is_new or has_summary:
+        post.summary_confirmed = True
     if is_new:
         if has_summary and incoming_summary:
             post.summary = incoming_summary
@@ -452,12 +469,14 @@ _IMAGE_REF_RE = re.compile(r"/api/blogs/images/([a-zA-Z0-9_-]{1,36})")
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
-def get_or_create_site_settings(db) -> BlogSiteSettings:
+def get_or_create_site_settings(db, *, commit: bool = False) -> BlogSiteSettings:
     row = db.get(BlogSiteSettings, 1)
     if not row:
         db.execute(insert(BlogSiteSettings).values(id=1).on_conflict_do_nothing(index_elements=[BlogSiteSettings.id]))
-        db.commit()
+        db.flush()
         row = db.get(BlogSiteSettings, 1)
+        if commit:
+            db.commit()
     return row
 
 
@@ -486,7 +505,7 @@ def mark_categories_seeded(db) -> None:
     )
 
 
-def seed_default_categories(db) -> None:
+def seed_default_categories(db, *, commit: bool = False) -> None:
     # Claim a persistent one-time initialization marker atomically so deleting all
     # categories never resurrects defaults on subsequent reads or writes.
     claimed = db.scalar(
@@ -503,7 +522,10 @@ def seed_default_categories(db) -> None:
             for name, slug, desc, color, order in DEFAULT_CATEGORIES
         ]
         db.execute(insert(BlogCategory).values(rows).on_conflict_do_nothing())
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def category_out(row: BlogCategory) -> dict:
@@ -541,20 +563,22 @@ def image_ref_counts(db, image_ids: list[str]) -> dict[str, int]:
     profile_rows = db.execute(
         select(
             BlogProfile.hero_cover_url,
+            BlogProfile.about_md,
             cast(BlogProfile.theme_config_json, Text),
             cast(BlogProfile.playlist_json, Text),
             cast(BlogProfile.bangumi_json, Text),
         ).where(
             or_(
                 BlogProfile.hero_cover_url.contains(prefix),
+                BlogProfile.about_md.contains(prefix),
                 cast(BlogProfile.theme_config_json, Text).contains(prefix),
                 cast(BlogProfile.playlist_json, Text).contains(prefix),
                 cast(BlogProfile.bangumi_json, Text).contains(prefix),
             )
         )
     ).all()
-    for hero, theme_txt, playlist_txt, bangumi_txt in profile_rows:
-        tally(f"{hero or ''}\n{theme_txt or ''}\n{playlist_txt or ''}\n{bangumi_txt or ''}")
+    for hero, about_md, theme_txt, playlist_txt, bangumi_txt in profile_rows:
+        tally(f"{hero or ''}\n{about_md or ''}\n{theme_txt or ''}\n{playlist_txt or ''}\n{bangumi_txt or ''}")
 
     site_hero_urls = db.scalars(
         select(BlogSiteSettings.hero_cover_url).where(BlogSiteSettings.hero_cover_url.contains(prefix))

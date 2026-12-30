@@ -569,6 +569,7 @@ class BlogPost(Base):
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(256))
     summary: Mapped[str] = mapped_column(String(600), default="", server_default="")
+    summary_confirmed: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
     summary_is_auto: Mapped[bool] = mapped_column(default=False, server_default="false")
     content_md: Mapped[str] = mapped_column(Text, default="", server_default="")
     cover_url: Mapped[str | None] = mapped_column(String(512))

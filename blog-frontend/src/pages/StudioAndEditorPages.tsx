@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { usePage, useRequest, Pagination, ErrorCard, useOverviewRequest } from '../components/Pagination'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Bold,
@@ -49,6 +49,15 @@ import { useAuth } from '../context/AuthContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import type { BlogPostPayload, BlogPostSummary, BlogVisibility } from '../types'
 
+interface RetiredDraftSource {
+  storageKey: string
+  rev: string | null
+  savedAt: string
+  ownerId?: string
+}
+
+type DraftOwnerStatus = 'live' | 'abandoned' | 'uncertain'
+
 interface LocalDraftSnapshot {
   title: string
   summary: string
@@ -61,6 +70,198 @@ interface LocalDraftSnapshot {
   relatedUrl: string
   commentsEnabled: boolean
   savedAt: string
+  rev?: string
+  ownerId?: string
+  draftSubject?: string
+  summaryTouched?: boolean
+  baseUpdatedAt?: string | null
+  retiredSources?: RetiredDraftSource[]
+  storageKey?: string
+  ownerStatus?: DraftOwnerStatus
+  isOutdated?: boolean
+  legacySummaryCandidate?: string
+}
+
+const DRAFT_V2_PREFIX = 'koharu_draft_v2:'
+const EDITOR_LEASE_PREFIX = 'koharu_editor_lease_'
+const EDITOR_LEASE_TTL_MS = 10 * 60 * 1000
+const EDITOR_LEASE_INTERVAL_MS = 15_000
+const EDITOR_LEASE_STALE_GC_MS = 30 * 60 * 1000
+const EDITOR_PRESENCE_CHANNEL = 'koharu_editor_presence'
+const EDITOR_PRESENCE_PROBE_MS = 200
+
+function makeDraftRev(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function makeEditorInstanceId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch {
+    // fallback below
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function touchEditorLease(instanceId: string): void {
+  try {
+    localStorage.setItem(`${EDITOR_LEASE_PREFIX}${instanceId}`, String(Date.now()))
+  } catch {
+    // ignore
+  }
+}
+
+function clearEditorLease(instanceId: string): void {
+  try {
+    localStorage.removeItem(`${EDITOR_LEASE_PREFIX}${instanceId}`)
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Conservatively classify a draft owner's status:
+ * - 'abandoned': legacy draft without ownerId, OR owner explicitly released its lease on clean unmount/close.
+ * - 'live': own instance, OR lease timestamp refreshed within the 10-minute grace window.
+ * - 'uncertain': lease key still exists in storage (tab never cleanly closed), but heartbeat is stale (>= 10 min),
+ *   e.g. background-throttled or suspended tab. Must NOT be destructively deleted without liveness proof.
+ */
+function classifyDraftOwnerSync(ownerId: string | undefined, selfInstanceId: string): DraftOwnerStatus {
+  if (!ownerId) return 'abandoned'
+  if (ownerId === selfInstanceId) return 'live'
+  try {
+    const raw = localStorage.getItem(`${EDITOR_LEASE_PREFIX}${ownerId}`)
+    if (raw === null) return 'abandoned'
+    const ts = Number(raw)
+    if (!Number.isFinite(ts)) return 'uncertain'
+    return Date.now() - ts < EDITOR_LEASE_TTL_MS ? 'live' : 'uncertain'
+  } catch {
+    return 'uncertain'
+  }
+}
+
+function probeDraftOwnerStatus(
+  ownerId: string | undefined,
+  selfInstanceId: string,
+  timeoutMs = EDITOR_PRESENCE_PROBE_MS
+): Promise<DraftOwnerStatus> {
+  const initial = classifyDraftOwnerSync(ownerId, selfInstanceId)
+  if (initial !== 'uncertain' || !ownerId) {
+    return Promise.resolve(initial)
+  }
+  if (typeof BroadcastChannel !== 'function') {
+    return Promise.resolve('uncertain')
+  }
+  return new Promise<DraftOwnerStatus>((resolve) => {
+    let settled = false
+    let channel: BroadcastChannel | null = null
+    let timer: number | null = null
+    const finish = (status: DraftOwnerStatus) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) window.clearTimeout(timer)
+      try { channel?.close() } catch { /* ignore */ }
+      resolve(status)
+    }
+    try {
+      channel = new BroadcastChannel(EDITOR_PRESENCE_CHANNEL)
+      channel.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data as { type?: string; ownerId?: string } | null
+        if (msg?.type === 'pong' && msg.ownerId === ownerId) {
+          finish('live')
+        }
+      }
+      timer = window.setTimeout(() => {
+        // Re-check storage after probe window in case the owner refreshed its lease.
+        finish(classifyDraftOwnerSync(ownerId, selfInstanceId))
+      }, timeoutMs)
+      channel.postMessage({ type: 'ping', ownerId })
+    } catch {
+      finish('uncertain')
+    }
+  })
+}
+
+function cleanupExpiredEditorLeases(): void {
+  try {
+    // Collect ownerIds still referenced by any draft so a suspended tab's lease is never GC'd prematurely.
+    const referencedOwners = new Set<string>()
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i)
+      if (!k || (!k.startsWith(DRAFT_V2_PREFIX) && !k.startsWith('koharu_draft_'))) continue
+      try {
+        const raw = localStorage.getItem(k)
+        if (!raw) continue
+        const parsed = JSON.parse(raw) as Partial<LocalDraftSnapshot>
+        if (typeof parsed.ownerId === 'string' && parsed.ownerId) {
+          referencedOwners.add(parsed.ownerId)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const expired: string[] = []
+    const now = Date.now()
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i)
+      if (!k || !k.startsWith(EDITOR_LEASE_PREFIX)) continue
+      const ownerId = k.slice(EDITOR_LEASE_PREFIX.length)
+      if (referencedOwners.has(ownerId)) continue
+      const ts = Number(localStorage.getItem(k))
+      if (Number.isFinite(ts) && now - ts > EDITOR_LEASE_STALE_GC_MS) {
+        expired.push(k)
+      }
+    }
+    for (const k of expired) localStorage.removeItem(k)
+  } catch {
+    // ignore
+  }
+}
+
+function sanitizeRetiredSources(raw: unknown): RetiredDraftSource[] {
+  if (!Array.isArray(raw)) return []
+  const out: RetiredDraftSource[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<RetiredDraftSource>
+    if (typeof rec.storageKey !== 'string' || !rec.storageKey) continue
+    const rev = typeof rec.rev === 'string' ? rec.rev : null
+    const savedAt = typeof rec.savedAt === 'string' ? rec.savedAt : ''
+    const ownerId = typeof rec.ownerId === 'string' ? rec.ownerId : undefined
+    const dedupe = `${rec.storageKey}|${rev ?? ''}|${savedAt}`
+    if (seen.has(dedupe)) continue
+    seen.add(dedupe)
+    out.push({ storageKey: rec.storageKey, rev, savedAt, ownerId })
+  }
+  return out
+}
+
+function mergeRetiredSources(existing: RetiredDraftSource[], incoming: RetiredDraftSource[]): RetiredDraftSource[] {
+  return sanitizeRetiredSources([...existing, ...incoming])
+}
+
+function isKeyInDraftNamespace(
+  key: string,
+  ownerId: string | undefined,
+  draftV2Prefix: string | null,
+  legacyExactSet: ReadonlySet<string>
+): boolean {
+  if (!key) return false
+  if (draftV2Prefix && key.startsWith(draftV2Prefix)) {
+    return Boolean(ownerId) && key === `${draftV2Prefix}${ownerId}`
+  }
+  if (legacyExactSet.has(key)) return true
+  if (ownerId) {
+    const suffix = `_${ownerId}`
+    if (key.endsWith(suffix)) {
+      const baseKey = key.slice(0, -suffix.length)
+      return legacyExactSet.has(baseKey)
+    }
+  }
+  return false
 }
 
 function formatHms(iso: string): string {
@@ -112,43 +313,105 @@ const VISIBILITY_CARDS: {
 ]
 
 export function StudioPage() {
-  const { user } = useAuth()
+  const { sessionVersion } = useAuth()
+  return <StudioContent key={sessionVersion} />
+}
+
+function StudioContent() {
+  const { user, sessionVersion, getSessionVersion } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = (searchParams.get('tab') || 'all') as 'all' | BlogVisibility | 'bookmarked'
-  const { page } = usePage()
-  const { data: overview, error: overviewError } = useOverviewRequest()
+  const { page, go } = usePage()
+  const { data: overview, error: overviewError, refresh: refreshOverview } = useOverviewRequest()
   const [busyId, setBusyId] = useState<number | null>(null)
-  const [actionError, setActionError] = useState('')
+  const [actionErrorState, setActionErrorState] = useState<{ context: string; message: string } | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const activeContext = `${sessionVersion}:${tab}:${page}`
+  const activeContextRef = useRef(activeContext)
+  activeContextRef.current = activeContext
+  const visibleActionError = actionErrorState?.context === activeContext ? actionErrorState.message : ''
   const { data, error, loading, refresh } = useRequest(useCallback(() => api.listPosts(
     tab === 'bookmarked' ? { bookmarked: true, page, page_size: 40 } : {
       mine: true, visibility: tab === 'all' ? undefined : tab, sort: 'updated', page, page_size: 40,
     }
-  ), [tab, page]), !!user)
+  ), [tab, page, sessionVersion]), !!user)
+
+  useEffect(() => {
+    if (!data) return
+    const maxPage = Math.max(1, Math.ceil(data.total / (data.page_size || 40)))
+    if (page > maxPage) go(maxPage, true)
+  }, [data, page, go])
 
   const changeVis = async (post: BlogPostSummary, v: BlogVisibility) => {
-    setActionError('')
+    const startSession = getSessionVersion()
+    const startContext = activeContextRef.current
+    setActionErrorState(null)
     setBusyId(post.id)
     try {
-      await api.updatePost(post.id, { visibility: v })
-      refresh()
+      await api.updatePost(post.id, { visibility: v, expected_updated_at: post.updated_at })
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        refresh()
+        refreshOverview()
+      }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '操作失败')
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        if (activeContextRef.current === startContext) {
+          setActionErrorState({
+            context: startContext,
+            message: '文章已在其他标签页或设备被更新，列表已刷新，请重新核对内容与可见性后再修改',
+          })
+        }
+        refresh()
+        refreshOverview()
+      } else if (activeContextRef.current === startContext) {
+        setActionErrorState({
+          context: startContext,
+          message: err instanceof Error ? err.message : '操作失败',
+        })
+      }
     } finally {
-      setBusyId(null)
+      if (mountedRef.current && startSession === getSessionVersion()) setBusyId(null)
     }
   }
 
   const del = async (post: BlogPostSummary) => {
     if (!window.confirm(`确定删除《${post.title}》吗？`)) return
-    setActionError('')
+    const startSession = getSessionVersion()
+    const startContext = activeContextRef.current
+    setActionErrorState(null)
     setBusyId(post.id)
     try {
-      await api.deletePost(post.id)
-      refresh()
+      await api.deletePost(post.id, post.updated_at)
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        refresh()
+        refreshOverview()
+      }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '操作失败')
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        if (activeContextRef.current === startContext) {
+          setActionErrorState({
+            context: startContext,
+            message: '文章已在其他标签页或设备被更新，列表已刷新，请重新核对最新内容后再决定是否删除',
+          })
+        }
+        refresh()
+        refreshOverview()
+      } else if (activeContextRef.current === startContext) {
+        setActionErrorState({
+          context: startContext,
+          message: err instanceof Error ? err.message : '操作失败',
+        })
+      }
     } finally {
-      setBusyId(null)
+      if (mountedRef.current && startSession === getSessionVersion()) setBusyId(null)
     }
   }
 
@@ -230,7 +493,7 @@ export function StudioPage() {
         })}
       </div>
 
-      <ErrorCard error={overviewError || actionError} />
+      <ErrorCard error={overviewError || visibleActionError} />
       {error ? <ErrorCard error={error} /> : loading ? (
         <div className="koharu-surface h-40 animate-pulse rounded-2xl opacity-70" />
       ) : data && data.items.length > 0 ? (
@@ -309,19 +572,37 @@ export function StudioPage() {
   )
 }
 
+function DataRouterExitBlocker({ shouldBlock }: { shouldBlock: () => boolean }) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname === nextLocation.pathname && currentLocation.search === nextLocation.search) {
+      return false
+    }
+    return shouldBlock()
+  })
+  useEffect(() => {
+    if (blocker.state === 'blocked') {
+      blocker.reset()
+    }
+  }, [blocker])
+  return null
+}
+
 export function WritePostPage() {
   const { id } = useParams()
-  const { user, loading } = useAuth()
+  const { sessionVersion, loading } = useAuth()
   if (loading) return <TwoColumnLayout cover={null}><p className="pt-24">加载中…</p></TwoColumnLayout>
-  return <PostEditor key={JSON.stringify([id, user?.id])} />
+  return <PostEditor key={JSON.stringify([id, sessionVersion])} />
 }
 
 function PostEditor() {
   const { id } = useParams<{ id: string }>()
+  const location = useLocation()
+  const legacyNavAlias = (location.state as { legacyDraftAlias?: string } | null)?.legacyDraftAlias
   const isEdit = Boolean(id)
-  const { user } = useAuth()
+  const { user, verifyActiveSession, refreshMe } = useAuth()
   const { categories: siteCategories, categoriesLoaded, loading: siteConfigLoading } = useSiteConfig()
   const navigate = useNavigate()
+  const inDataRouter = useContext(UNSAFE_DataRouterContext) !== null
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -343,6 +624,8 @@ function PostEditor() {
 
   const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>('split')
   const [ready, setReady] = useState(!isEdit)
+  const [resolvedPostId, setResolvedPostId] = useState<number | null>(null)
+  const [resolvedSlug, setResolvedSlug] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [summary, setSummary] = useState('')
   const [contentMd, setContentMd] = useState('')
@@ -360,7 +643,14 @@ function PostEditor() {
 
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
-  const initialPostRef = useRef<(BlogPostPayload & { slug: string }) | null>(null)
+  const initialPostRef = useRef<(BlogPostPayload & {
+    id: number
+    slug: string
+    updated_at: string
+    summary_is_auto: boolean
+    summary_confirmed: boolean
+    is_password_protected: boolean
+  }) | null>(null)
   const baselineDraftRef = useRef<Omit<LocalDraftSnapshot, 'savedAt'>>({
     title: '',
     summary: '',
@@ -374,17 +664,43 @@ function PostEditor() {
     commentsEnabled: true,
   })
   const categoryTouchedRef = useRef(false)
+  const [summaryTouched, setSummaryTouched] = useState(false)
+  const summaryTouchedRef = useRef(false)
+  summaryTouchedRef.current = summaryTouched
   const [draftChecked, setDraftChecked] = useState(false)
   const skipBeforeUnloadRef = useRef(false)
   const [pendingDraft, setPendingDraft] = useState<LocalDraftSnapshot | null>(null)
+  const [restoreLegacySummary, setRestoreLegacySummary] = useState(false)
   const [localSavedAt, setLocalSavedAt] = useState<string | null>(null)
+  const [draftPersistFailed, setDraftPersistFailed] = useState(false)
+  const draftPersistFailedRef = useRef(false)
+  const [staleDraftNeedsConfirm, setStaleDraftNeedsConfirm] = useState(false)
+  const [staleDraftConfirmed, setStaleDraftConfirmed] = useState(false)
+  const draftBaseUpdatedAtRef = useRef<string | null>(null)
+  const recoveredSourcesRef = useRef<RetiredDraftSource[]>([])
 
   const uploadingCountRef = useRef(0)
   const [uploadingCount, setUploadingCount] = useState(0)
   const coverSelectionSeqRef = useRef(0)
   const [error, setError] = useState<string | null>(null)
 
-  const draftKey = user ? `koharu_draft_${user.id}_${id ?? 'new'}` : null
+  const instanceIdRef = useRef<string | null>(null)
+  if (instanceIdRef.current === null) instanceIdRef.current = makeEditorInstanceId()
+  const instanceId = instanceIdRef.current
+
+  const draftSubject = isEdit ? (resolvedPostId !== null ? String(resolvedPostId) : null) : 'new'
+  const draftV2Prefix = user && draftSubject ? `${DRAFT_V2_PREFIX}${user.id}:${draftSubject}:` : null
+  const legacyExactKeys = useMemo(() => {
+    if (!user || !draftSubject) return [] as string[]
+    const keys = new Set<string>([`koharu_draft_${user.id}_${draftSubject}`])
+    if (isEdit) {
+      if (legacyNavAlias && legacyNavAlias !== draftSubject) keys.add(`koharu_draft_${user.id}_${legacyNavAlias}`)
+      if (id && id !== draftSubject) keys.add(`koharu_draft_${user.id}_${id}`)
+      if (resolvedSlug && resolvedSlug !== draftSubject) keys.add(`koharu_draft_${user.id}_${resolvedSlug}`)
+    }
+    return [...keys]
+  }, [user?.id, isEdit, draftSubject, legacyNavAlias, id, resolvedSlug])
+  const draftKey = draftV2Prefix ? `${draftV2Prefix}${instanceId}` : null
 
   const categoryOptions = useMemo(() => {
     if (!isEdit) {
@@ -424,10 +740,18 @@ function PostEditor() {
         if (!p.can_edit) return setError('你没有权限编辑这篇文章')
         const loadedCategory = p.category || DEFAULT_CATEGORIES[0]
         const loadedCommentsEnabled = p.comments_enabled ?? true
+        const loadedSummaryIsAuto = Boolean(p.summary_is_auto)
+        const loadedSummaryConfirmed = p.summary_confirmed !== false
+        const editorSummary = loadedSummaryIsAuto ? '' : (p.summary || '')
         initialPostRef.current = {
+          id: p.id,
           slug: p.slug,
+          updated_at: p.updated_at,
+          summary_is_auto: loadedSummaryIsAuto,
+          summary_confirmed: loadedSummaryConfirmed,
+          is_password_protected: Boolean(p.is_password_protected),
           title: p.title.trim(),
-          summary: p.summary?.trim() || '',
+          summary: editorSummary.trim(),
           content_md: p.content_md || '',
           cover_url: p.cover_url?.trim() || null,
           category: p.category?.trim() || DEFAULT_CATEGORIES[0],
@@ -437,9 +761,15 @@ function PostEditor() {
           related_problem_url: p.related_problem_url?.trim() || null,
           comments_enabled: loadedCommentsEnabled,
         }
+        setResolvedPostId(p.id)
+        setResolvedSlug(p.slug)
+        draftBaseUpdatedAtRef.current = p.updated_at
+        if (String(p.id) !== id) {
+          navigate(`/write/${p.id}`, { replace: true, state: { legacyDraftAlias: id } })
+        }
         baselineDraftRef.current = {
           title: p.title,
-          summary: p.summary || '',
+          summary: editorSummary,
           contentMd: p.content_md || '',
           coverUrl: p.cover_url || '',
           category: loadedCategory,
@@ -449,9 +779,10 @@ function PostEditor() {
           relatedUrl: p.related_problem_url || '',
           commentsEnabled: loadedCommentsEnabled,
         }
+        setSummaryTouched(false)
         setReady(true)
         setTitle(p.title)
-        setSummary(p.summary || '')
+        setSummary(editorSummary)
         setContentMd(p.content_md || '')
         setCoverUrl(p.cover_url || '')
         setCategory(loadedCategory)
@@ -468,37 +799,106 @@ function PostEditor() {
     return () => { alive = false }
   }, [id, isEdit, user?.id])
 
-  // Check for existing local draft once ready (and after site categories settle for new posts)
+  // Check for existing local draft once ready:
+  // - v2 keys require exact namespace + matching ownerId suffix + matching canonical draftSubject
+  // - legacy keys match exact alias key OR exact `<alias>_<ownerId>` when parsed.ownerId matches the complete suffix
+  //   (preventing slug prefix collisions such as `hello` matching `hello_world`).
   useEffect(() => {
-    if (!ready || (!isEdit && siteConfigLoading) || !draftKey || draftChecked) return
+    if (!ready || (!isEdit && siteConfigLoading) || !draftV2Prefix || !draftSubject || !draftKey || draftChecked) return
     setDraftChecked(true)
+    cleanupExpiredEditorLeases()
     try {
-      const raw = localStorage.getItem(draftKey)
-      if (!raw) return
-      const parsed = JSON.parse(raw) as Partial<LocalDraftSnapshot>
-      if (!parsed || typeof parsed !== 'object') return
-      const normalized: LocalDraftSnapshot = {
-        title: typeof parsed.title === 'string' ? parsed.title : '',
-        summary: typeof parsed.summary === 'string' ? parsed.summary : '',
-        contentMd: typeof parsed.contentMd === 'string' ? parsed.contentMd : '',
-        coverUrl: typeof parsed.coverUrl === 'string' ? parsed.coverUrl : '',
-        category: typeof parsed.category === 'string' ? parsed.category : baselineDraftRef.current.category,
-        seriesName: typeof parsed.seriesName === 'string' ? parsed.seriesName : '',
-        tags: Array.isArray(parsed.tags) ? parsed.tags.filter((x): x is string => typeof x === 'string') : [],
-        visibility: parsed.visibility === 'public' || parsed.visibility === 'team' || parsed.visibility === 'private' || parsed.visibility === 'draft'
-          ? parsed.visibility
-          : 'public',
-        relatedUrl: typeof parsed.relatedUrl === 'string' ? parsed.relatedUrl : '',
-        commentsEnabled: typeof parsed.commentsEnabled === 'boolean' ? parsed.commentsEnabled : true,
-        savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      const legacyExactSet = new Set(legacyExactKeys)
+      const legacyUserPrefix = user ? `koharu_draft_${user.id}_` : null
+      const candidateKeys: string[] = []
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i)
+        if (!k) continue
+        if (k.startsWith(draftV2Prefix) || legacyExactSet.has(k) || (legacyUserPrefix && k.startsWith(legacyUserPrefix))) {
+          candidateKeys.push(k)
+        }
       }
-      if (draftsDiffer(normalized, baselineDraftRef.current)) {
-        setPendingDraft(normalized)
+      let best: LocalDraftSnapshot | null = null
+      let bestScore = -1
+      const currentServerUpdatedAt = initialPostRef.current?.updated_at ?? null
+      for (const k of candidateKeys) {
+        const raw = localStorage.getItem(k)
+        if (!raw) continue
+        try {
+          const parsed = JSON.parse(raw) as Partial<LocalDraftSnapshot>
+          if (!parsed || typeof parsed !== 'object') continue
+          const ownerId = typeof parsed.ownerId === 'string' && parsed.ownerId ? parsed.ownerId : undefined
+          if (k.startsWith(draftV2Prefix)) {
+            if (!ownerId || k !== `${draftV2Prefix}${ownerId}`) continue
+            if (parsed.draftSubject !== draftSubject) continue
+          } else if (!legacyExactSet.has(k)) {
+            // Legacy instance-specific key: only match if ownerId matches the exact suffix after an exact legacy key.
+            if (!ownerId) continue
+            const suffix = `_${ownerId}`
+            if (!k.endsWith(suffix)) continue
+            const baseKey = k.slice(0, -suffix.length)
+            if (!legacyExactSet.has(baseKey)) continue
+          }
+          const baseUpdatedAt = typeof parsed.baseUpdatedAt === 'string' ? parsed.baseUpdatedAt : null
+          const isOutdated = isEdit && (!baseUpdatedAt || baseUpdatedAt !== currentServerUpdatedAt)
+          const parsedSummaryTouched = typeof parsed.summaryTouched === 'boolean' ? parsed.summaryTouched : undefined
+          const rawSummary = typeof parsed.summary === 'string' ? parsed.summary : ''
+          const legacySummaryCandidate =
+            isEdit &&
+            parsedSummaryTouched === undefined &&
+            rawSummary.trim() !== baselineDraftRef.current.summary.trim()
+              ? rawSummary
+              : undefined
+          const normalizedSummary =
+            parsedSummaryTouched === true
+              ? rawSummary
+              : isEdit
+                ? baselineDraftRef.current.summary
+                : (parsedSummaryTouched !== false ? rawSummary : '')
+          const normalized: LocalDraftSnapshot = {
+            title: typeof parsed.title === 'string' ? parsed.title : '',
+            summary: normalizedSummary,
+            contentMd: typeof parsed.contentMd === 'string' ? parsed.contentMd : '',
+            coverUrl: typeof parsed.coverUrl === 'string' ? parsed.coverUrl : '',
+            category: typeof parsed.category === 'string' ? parsed.category : baselineDraftRef.current.category,
+            seriesName: typeof parsed.seriesName === 'string' ? parsed.seriesName : '',
+            tags: Array.isArray(parsed.tags) ? parsed.tags.filter((x): x is string => typeof x === 'string') : [],
+            visibility: parsed.visibility === 'public' || parsed.visibility === 'team' || parsed.visibility === 'private' || parsed.visibility === 'draft'
+              ? parsed.visibility
+              : 'public',
+            relatedUrl: typeof parsed.relatedUrl === 'string' ? parsed.relatedUrl : '',
+            commentsEnabled: typeof parsed.commentsEnabled === 'boolean' ? parsed.commentsEnabled : true,
+            savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+            rev: typeof parsed.rev === 'string' ? parsed.rev : undefined,
+            ownerId,
+            draftSubject,
+            summaryTouched: parsedSummaryTouched,
+            baseUpdatedAt,
+            retiredSources: sanitizeRetiredSources(parsed.retiredSources),
+            storageKey: k,
+            ownerStatus: classifyDraftOwnerSync(ownerId, instanceId),
+            isOutdated,
+            legacySummaryCandidate,
+          }
+          if (!draftsDiffer(normalized, baselineDraftRef.current) && legacySummaryCandidate === undefined) continue
+          const ts = Date.parse(normalized.savedAt)
+          const score = (Number.isFinite(ts) ? ts : 0) + (k === draftKey ? 1 : 0)
+          if (score > bestScore) {
+            best = normalized
+            bestScore = score
+          }
+        } catch {
+          // ignore corrupted draft
+        }
+      }
+      if (best) {
+        setRestoreLegacySummary(false)
+        setPendingDraft(best)
       }
     } catch {
-      // ignore corrupted draft
+      // ignore storage errors
     }
-  }, [ready, isEdit, siteConfigLoading, draftKey, draftChecked])
+  }, [ready, isEdit, siteConfigLoading, user?.id, draftV2Prefix, draftSubject, legacyExactKeys, draftKey, draftChecked, instanceId])
 
   const currentSnapshot = useMemo<Omit<LocalDraftSnapshot, 'savedAt'>>(
     () => ({
@@ -520,52 +920,312 @@ function PostEditor() {
     () => ready && draftsDiffer(currentSnapshot, baselineDraftRef.current),
     [ready, currentSnapshot]
   )
-  const hasUnsavedChanges = hasUnsavedFieldEdits || Boolean(postPassword.trim()) || clearPassword
+  const hasPasswordDraftChanges = Boolean(postPassword.trim()) || clearPassword
+  const hasUnsavedChanges = hasUnsavedFieldEdits || hasPasswordDraftChanges
 
-  // Debounced auto-save to localStorage (1500ms); suspended while pendingDraft awaits user choice,
-  // and clears stale local draft when edits are reverted back to baseline.
-  useEffect(() => {
-    if (!ready || !draftChecked || !draftKey || saving || pendingDraft !== null) return
-    if (!hasUnsavedFieldEdits) {
+  const ownedDraftRevRef = useRef<string | null>(null)
+  const flushDraftStateRef = useRef({
+    draftKey: null as string | null,
+    draftSubject: null as string | null,
+    ready: false,
+    draftChecked: false,
+    hasPendingDraft: false,
+    canFlush: false,
+    hasUnsavedChanges: false,
+    hasPasswordDraftChanges: false,
+    snapshot: currentSnapshot,
+    instanceId,
+  })
+  flushDraftStateRef.current = {
+    draftKey,
+    draftSubject,
+    ready,
+    draftChecked,
+    hasPendingDraft: pendingDraft !== null,
+    canFlush: ready && draftChecked && !saving && !skipBeforeUnloadRef.current && pendingDraft === null && hasUnsavedFieldEdits,
+    hasUnsavedChanges,
+    hasPasswordDraftChanges,
+    snapshot: currentSnapshot,
+    instanceId,
+  }
+
+  const removeDraftIfOwned = useCallback(
+    (
+      key: string | null,
+      expectedRev: string | null,
+      expectedSavedAt?: string | null,
+      expectedOwnerId?: string
+    ) => {
+      if (!key) return
+      const legacyExactSet = new Set(legacyExactKeys)
       try {
-        localStorage.removeItem(draftKey)
+        const raw = localStorage.getItem(key)
+        if (!raw) return
+        const parsed = JSON.parse(raw) as Partial<LocalDraftSnapshot>
+        const storedOwnerId = typeof parsed?.ownerId === 'string' && parsed.ownerId ? parsed.ownerId : undefined
+        // Validate namespace strictly against the STORED record's ownerId (never trust caller-supplied ownerId
+        // to authorize an ownerless key under a suffixed legacy alias like `12_foo`).
+        if (draftV2Prefix && key.startsWith(draftV2Prefix)) {
+          if (!storedOwnerId || key !== `${draftV2Prefix}${storedOwnerId}`) return
+          if (parsed?.draftSubject !== draftSubject) return
+          if (expectedOwnerId !== undefined && storedOwnerId !== expectedOwnerId) return
+        } else if (legacyExactSet.has(key)) {
+          if (expectedOwnerId !== undefined && storedOwnerId !== expectedOwnerId) return
+        } else {
+          // Instance-specific legacy key `<legacyExact>_<storedOwnerId>`: require an exact stored ownerId match.
+          if (!storedOwnerId) return
+          const suffix = `_${storedOwnerId}`
+          if (!key.endsWith(suffix)) return
+          const baseKey = key.slice(0, -suffix.length)
+          if (!legacyExactSet.has(baseKey)) return
+          if (expectedOwnerId !== undefined && storedOwnerId !== expectedOwnerId) return
+        }
+        const matchesRev = expectedRev !== null && parsed?.rev === expectedRev
+        const matchesLegacy = expectedRev === null && expectedSavedAt != null && !parsed?.rev && parsed?.savedAt === expectedSavedAt
+        if (matchesRev || matchesLegacy) {
+          localStorage.removeItem(key)
+          if (ownedDraftRevRef.current === expectedRev) ownedDraftRevRef.current = null
+        }
       } catch {
         // ignore storage errors
       }
+    },
+    [draftV2Prefix, draftSubject, legacyExactKeys]
+  )
+
+  const flushLocalDraft = useCallback(
+    (options?: {
+      renewLease?: boolean
+      snapshotOverride?: Partial<Omit<LocalDraftSnapshot, 'savedAt'>>
+    }): { ok: boolean; savedAt: string | null; rev: string | null } => {
+      const state = flushDraftStateRef.current
+      if (!state.draftKey || skipBeforeUnloadRef.current) return { ok: true, savedAt: null, rev: null }
+      const effectiveSnapshot = options?.snapshotOverride
+        ? { ...state.snapshot, ...options.snapshotOverride }
+        : state.snapshot
+      const effectiveHasEdits = options?.snapshotOverride
+        ? state.ready && draftsDiffer(effectiveSnapshot, baselineDraftRef.current)
+        : state.canFlush
+      const canProceed = options?.snapshotOverride
+        ? state.ready && state.draftChecked && !savingRef.current && !state.hasPendingDraft && effectiveHasEdits
+        : state.canFlush
+      if (!canProceed) return { ok: true, savedAt: null, rev: null }
+      if (options?.renewLease !== false) {
+        touchEditorLease(state.instanceId)
+      }
+      const savedAt = new Date().toISOString()
+      const rev = makeDraftRev()
+      const payload: LocalDraftSnapshot = {
+        ...effectiveSnapshot,
+        savedAt,
+        rev,
+        ownerId: state.instanceId,
+        draftSubject: state.draftSubject ?? undefined,
+        summaryTouched: summaryTouchedRef.current,
+        baseUpdatedAt: draftBaseUpdatedAtRef.current,
+        retiredSources: recoveredSourcesRef.current.length > 0 ? recoveredSourcesRef.current : undefined,
+      }
+      try {
+        localStorage.setItem(state.draftKey, JSON.stringify(payload))
+        ownedDraftRevRef.current = rev
+        draftPersistFailedRef.current = false
+        if (mounted.current) {
+          setDraftPersistFailed(false)
+          setLocalSavedAt(savedAt)
+        }
+        return { ok: true, savedAt, rev }
+      } catch {
+        draftPersistFailedRef.current = true
+        if (mounted.current) {
+          setDraftPersistFailed(true)
+          setLocalSavedAt(null)
+          setError('本地草稿暂存失败（浏览器存储空间不足或受限），请勿离开页面并及时保存或备份内容')
+        }
+        return { ok: false, savedAt: null, rev: null }
+      }
+    },
+    []
+  )
+
+  // Consolidate heartbeat lease, BroadcastChannel presence responder, and final unmount flush into ONE lifecycle
+  // effect so unmount always flushes WITHOUT renewing the lease and ALWAYS clears the lease last in `finally`.
+  useEffect(() => {
+    if (!user) return
+    touchEditorLease(instanceId)
+    const timer = window.setInterval(() => touchEditorLease(instanceId), EDITOR_LEASE_INTERVAL_MS)
+    const refreshLease = () => {
+      if (typeof document === 'undefined' || !document.hidden) touchEditorLease(instanceId)
+    }
+    const releaseOnPageHide = () => {
+      try {
+        flushLocalDraft({ renewLease: false })
+      } finally {
+        clearEditorLease(instanceId)
+      }
+    }
+    window.addEventListener('focus', refreshLease)
+    document.addEventListener('visibilitychange', refreshLease)
+    window.addEventListener('pagehide', releaseOnPageHide)
+    let channel: BroadcastChannel | null = null
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        channel = new BroadcastChannel(EDITOR_PRESENCE_CHANNEL)
+        channel.onmessage = (ev: MessageEvent) => {
+          const msg = ev.data as { type?: string; ownerId?: string } | null
+          if (msg?.type === 'ping' && (!msg.ownerId || msg.ownerId === instanceId)) {
+            touchEditorLease(instanceId)
+            channel?.postMessage({ type: 'pong', ownerId: instanceId })
+          }
+        }
+      }
+    } catch {
+      channel = null
+    }
+    return () => {
+      try {
+        flushLocalDraft({ renewLease: false })
+      } finally {
+        window.clearInterval(timer)
+        window.removeEventListener('focus', refreshLease)
+        document.removeEventListener('visibilitychange', refreshLease)
+        window.removeEventListener('pagehide', releaseOnPageHide)
+        try { channel?.close() } catch { /* ignore */ }
+        clearEditorLease(instanceId)
+      }
+    }
+  }, [user?.id, instanceId, flushLocalDraft])
+
+  // Debounced auto-save to localStorage (1500ms); suspended while pendingDraft awaits user choice,
+  // and clears stale local draft when edits are reverted back to baseline (only if owned by this instance).
+  useEffect(() => {
+    if (!ready || !draftChecked || !draftKey || saving || pendingDraft !== null) return
+    if (!hasUnsavedFieldEdits) {
+      if (ownedDraftRevRef.current) {
+        removeDraftIfOwned(draftKey, ownedDraftRevRef.current)
+      }
+      draftPersistFailedRef.current = false
+      setDraftPersistFailed(false)
       setLocalSavedAt(null)
       return
     }
     const timer = window.setTimeout(() => {
       if (savingRef.current) return
-      const savedAt = new Date().toISOString()
-      const payload: LocalDraftSnapshot = { ...currentSnapshot, savedAt }
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(payload))
-        setLocalSavedAt(savedAt)
-      } catch {
-        // ignore storage quota errors
-      }
+      flushLocalDraft()
     }, 1500)
     return () => window.clearTimeout(timer)
-  }, [ready, draftChecked, draftKey, saving, pendingDraft, hasUnsavedFieldEdits, currentSnapshot])
+  }, [ready, draftChecked, draftKey, saving, pendingDraft, hasUnsavedFieldEdits, currentSnapshot, flushLocalDraft, removeDraftIfOwned])
 
-  // Leave guard when there are unsaved local edits
+  const shouldBlockSpaExit = useCallback((): boolean => {
+    if (skipBeforeUnloadRef.current) return false
+    if (savingRef.current) {
+      const msg = draftPersistFailedRef.current
+        ? '文章正在保存且本地草稿暂存失败，此时离开可能丢失未保存修改，确定离开吗？'
+        : '文章正在保存中，建议等待保存完成。确定离开吗？'
+      return !window.confirm(msg)
+    }
+    const state = flushDraftStateRef.current
+    if (state.hasUnsavedChanges || draftPersistFailedRef.current) {
+      const flushed = flushLocalDraft()
+      if (!flushed.ok || draftPersistFailedRef.current || state.hasPasswordDraftChanges) {
+        const msg = !flushed.ok || draftPersistFailedRef.current
+          ? '本地草稿暂存失败，离开页面可能丢失未保存内容，确定离开吗？'
+          : '访问密码修改不会被暂存到本地草稿，离开页面将丢失该设置，确定离开吗？'
+        return !window.confirm(msg)
+      }
+    }
+    return false
+  }, [flushLocalDraft])
+
+  // Leave guard for browser unload AND fallback SPA link-click guard when rendered outside a data router.
   useEffect(() => {
-    if (!hasUnsavedChanges) return
+    if (!hasUnsavedChanges && !saving && !draftPersistFailed) return
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (skipBeforeUnloadRef.current) return
+      flushLocalDraft({ renewLease: false })
       e.preventDefault()
       e.returnValue = ''
     }
+    const onDocumentClickCapture = (e: MouseEvent) => {
+      if (skipBeforeUnloadRef.current) return
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+      const target = e.target as Element | null
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!anchor) return
+      if (anchor.target && anchor.target !== '_self') return
+      if (anchor.hasAttribute('download')) return
+      const rawHref = anchor.getAttribute('href')
+      if (!rawHref || rawHref.startsWith('#')) return
+      if (shouldBlockSpaExit()) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    }
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [hasUnsavedChanges])
+    if (!inDataRouter) {
+      document.addEventListener('click', onDocumentClickCapture, true)
+    }
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      if (!inDataRouter) {
+        document.removeEventListener('click', onDocumentClickCapture, true)
+      }
+    }
+  }, [hasUnsavedChanges, saving, draftPersistFailed, inDataRouter, flushLocalDraft, shouldBlockSpaExit])
+
+  const retireAbandonedSources = useCallback(async (sources: RetiredDraftSource[]) => {
+    const legacyExactSet = new Set(legacyExactKeys)
+    for (const src of sources) {
+      if (!src.storageKey || src.storageKey === draftKey) continue
+      // Strictly reject any ancestor reference outside the current user + canonical article namespace.
+      if (!isKeyInDraftNamespace(src.storageKey, src.ownerId, draftV2Prefix, legacyExactSet)) continue
+      const status = await probeDraftOwnerStatus(src.ownerId, instanceId)
+      if (status === 'abandoned') {
+        removeDraftIfOwned(src.storageKey, src.rev, src.savedAt, src.ownerId)
+      }
+    }
+  }, [draftKey, draftV2Prefix, legacyExactKeys, instanceId, removeDraftIfOwned])
 
   const restoreDraft = () => {
     if (!pendingDraft) return
     categoryTouchedRef.current = true
+    ownedDraftRevRef.current = pendingDraft.storageKey === draftKey ? (pendingDraft.rev ?? null) : null
+    const legacyExactSet = new Set(legacyExactKeys)
+    const chain: RetiredDraftSource[] = (pendingDraft.retiredSources ?? []).filter((src) =>
+      isKeyInDraftNamespace(src.storageKey, src.ownerId, draftV2Prefix, legacyExactSet)
+    )
+    if (pendingDraft.storageKey && pendingDraft.storageKey !== draftKey) {
+      chain.push({
+        storageKey: pendingDraft.storageKey,
+        rev: pendingDraft.rev ?? null,
+        savedAt: pendingDraft.savedAt,
+        ownerId: pendingDraft.ownerId,
+      })
+    }
+    recoveredSourcesRef.current = mergeRetiredSources(recoveredSourcesRef.current, chain)
+    if (isEdit && pendingDraft.isOutdated) {
+      // Keep original stale baseUpdatedAt immutable until server persistence succeeds; consent stays ephemeral.
+      draftBaseUpdatedAtRef.current = pendingDraft.baseUpdatedAt ?? null
+      setStaleDraftNeedsConfirm(true)
+      setStaleDraftConfirmed(false)
+    } else if (isEdit) {
+      draftBaseUpdatedAtRef.current = initialPostRef.current?.updated_at ?? null
+      setStaleDraftNeedsConfirm(false)
+      setStaleDraftConfirmed(false)
+    }
+    const optedLegacySummary =
+      pendingDraft.legacySummaryCandidate !== undefined && restoreLegacySummary
+    const restoreManualSummary =
+      pendingDraft.summaryTouched === true ||
+      optedLegacySummary ||
+      (!isEdit && pendingDraft.summaryTouched === undefined && Boolean(pendingDraft.summary.trim()))
+    const restoredSummaryValue = optedLegacySummary
+      ? pendingDraft.legacySummaryCandidate!
+      : restoreManualSummary
+        ? pendingDraft.summary
+        : baselineDraftRef.current.summary
+    setSummaryTouched(restoreManualSummary)
     setTitle(pendingDraft.title)
-    setSummary(pendingDraft.summary)
+    setSummary(restoredSummaryValue)
     setContentMd(pendingDraft.contentMd)
     setCoverUrl(pendingDraft.coverUrl)
     setCategory(pendingDraft.category)
@@ -575,19 +1235,34 @@ function PostEditor() {
     setRelatedUrl(pendingDraft.relatedUrl)
     setCommentsEnabled(pendingDraft.commentsEnabled)
     setLocalSavedAt(pendingDraft.savedAt)
+    setRestoreLegacySummary(false)
     setPendingDraft(null)
   }
 
-  const discardDraft = () => {
-    if (draftKey) {
-      try {
-        localStorage.removeItem(draftKey)
-      } catch {
-        // ignore
-      }
-    }
+  const ignoreDraft = () => {
+    // Explicitly promised non-destructive dismiss: NEVER remove any draft or ancestor from storage,
+    // regardless of whether the owning tab subsequently releases its lease.
+    setRestoreLegacySummary(false)
     setPendingDraft(null)
     setLocalSavedAt(null)
+  }
+
+  const discardDraft = () => {
+    const target = pendingDraft
+    setRestoreLegacySummary(false)
+    setPendingDraft(null)
+    setLocalSavedAt(null)
+    if (!target || target.ownerStatus !== 'abandoned') return
+    // Actively probe presence before destructive removal; only delete when provably abandoned.
+    void (async () => {
+      const status = await probeDraftOwnerStatus(target.ownerId, instanceId)
+      if (status === 'abandoned') {
+        removeDraftIfOwned(target.storageKey ?? draftKey, target.rev ?? null, target.savedAt, target.ownerId)
+        if (target.retiredSources?.length) {
+          await retireAbandonedSources(target.retiredSources)
+        }
+      }
+    })()
   }
 
   const insert = (before: string, after = '', ph = '') => {
@@ -605,6 +1280,12 @@ function PostEditor() {
 
   const upload = async (file: File, target: 'body' | 'cover') => {
     if (savingRef.current) return
+    if (!verifyActiveSession()) {
+      flushLocalDraft()
+      setError('当前登录状态已在其他标签页变更，请确认账号后再上传')
+      void refreshMe()
+      return
+    }
     const coverSeq = target === 'cover' ? ++coverSelectionSeqRef.current : 0
     setUploadingCount(++uploadingCountRef.current)
     setError(null)
@@ -626,15 +1307,43 @@ function PostEditor() {
   }
 
   const save = async (overrideVis?: BlogVisibility) => {
-    if (!ready || savingRef.current) return
+    if (!ready || !draftChecked || pendingDraft !== null || savingRef.current) return
+    const effectiveVis = overrideVis ?? visibility
+    if (overrideVis !== undefined && overrideVis !== visibility) {
+      setVisibility(overrideVis)
+      flushDraftStateRef.current = {
+        ...flushDraftStateRef.current,
+        snapshot: { ...flushDraftStateRef.current.snapshot, visibility: effectiveVis },
+      }
+    }
+    if (!verifyActiveSession()) {
+      flushLocalDraft({ snapshotOverride: overrideVis !== undefined ? { visibility: effectiveVis } : undefined })
+      setError('当前登录状态已在其他标签页变更，已暂存草稿并暂停发布，正在刷新登录状态')
+      void refreshMe()
+      return
+    }
     if (allCategoriesDisabled) return setError('管理员已停用所有分类，请先启用分类后再发布')
+    if (isEdit && staleDraftNeedsConfirm && !staleDraftConfirmed) {
+      return setError('当前恢复的草稿基于较旧的服务端版本，请先核对正文与可见性设置并勾选上方确认覆盖后再保存')
+    }
     if (uploadingCountRef.current > 0) return setError('图片正在上传中，请稍候完成后再保存')
     if (!title.trim()) return setError('请先填写标题')
+    // Persist the latest snapshot (including any draft visibility override) synchronously BEFORE entering
+    // saving state so navigating away or retrying after a failed save never restores public visibility.
+    const flushed = flushLocalDraft({
+      snapshotOverride: overrideVis !== undefined ? { visibility: effectiveVis } : undefined,
+    })
+    const submittedDraftRev = flushed.rev ?? ownedDraftRevRef.current
+    const submittedDraftAt = flushed.savedAt
     savingRef.current = true
     setSaving(true)
-    setError(null)
-    const effectiveVis = overrideVis ?? visibility
-    const supportsPassword = effectiveVis === 'public' || effectiveVis === 'team'
+    if (flushed.ok) {
+      setError(null)
+    } else {
+      draftPersistFailedRef.current = true
+      setDraftPersistFailed(true)
+      setError('本地草稿暂存失败，正在尝试直接提交至服务器，保存完成前请勿离开页面')
+    }
     const trimmedPassword = postPassword.trim()
     const payload = {
       title: title.trim(),
@@ -651,16 +1360,21 @@ function PostEditor() {
       related_problem_url: relatedUrl.trim() || null,
       comments_enabled: commentsEnabled,
     }
-    const clearDraftAndLeave = (slug: string) => {
+    const clearDraftAndLeave = async (slug: string) => {
       skipBeforeUnloadRef.current = true
-      if (draftKey) {
-        try {
-          localStorage.removeItem(draftKey)
-        } catch {
-          // ignore
-        }
+      draftPersistFailedRef.current = false
+      if (draftKey && (submittedDraftRev !== null || submittedDraftAt !== null)) {
+        removeDraftIfOwned(draftKey, submittedDraftRev, submittedDraftAt)
       }
-      if (mounted.current) navigate(`/post/${encodeURIComponent(slug)}`)
+      if (recoveredSourcesRef.current.length > 0) {
+        const toRetire = recoveredSourcesRef.current
+        recoveredSourcesRef.current = []
+        await retireAbandonedSources(toRetire)
+      }
+      if (mounted.current) {
+        setDraftPersistFailed(false)
+        navigate(`/post/${encodeURIComponent(slug)}`)
+      }
     }
     try {
       let saved
@@ -669,34 +1383,41 @@ function PostEditor() {
         if (!initial) throw new Error('文章尚未加载完成')
         const patch: Partial<BlogPostPayload> = {}
         for (const field of Object.keys(payload) as (keyof typeof payload)[]) {
+          // Preserve auto-generated / unconfirmed summary provenance unless the author explicitly edited summary.
+          if (field === 'summary' && !summaryTouchedRef.current) continue
           const changed = field === 'tags'
             ? tags.length !== initial.tags.length || tags.some((tag, i) => tag !== initial.tags[i])
             : payload[field] !== initial[field]
           if (changed) Object.assign(patch, { [field]: payload[field] })
         }
-        if (supportsPassword) {
-          if (clearPassword && isPasswordProtected) {
-            patch.clear_password = true
-          } else if (trimmedPassword) {
-            patch.password = trimmedPassword
-          }
+        if (clearPassword && isPasswordProtected) {
+          patch.clear_password = true
+        } else if (trimmedPassword) {
+          patch.password = trimmedPassword
         }
         if (!Object.keys(patch).length) {
-          clearDraftAndLeave(initial.slug)
+          await clearDraftAndLeave(initial.slug)
           return
         }
-        saved = await api.updatePost(Number(id), patch)
+        patch.expected_updated_at = initial.updated_at
+        saved = await api.updatePost(initial.id, patch)
       } else {
         const createPayload: BlogPostPayload = { ...payload }
-        if (supportsPassword && trimmedPassword) {
+        if (trimmedPassword) {
           createPayload.password = trimmedPassword
         }
         saved = await api.createPost(createPayload)
       }
-      clearDraftAndLeave(saved.slug)
+      await clearDraftAndLeave(saved.slug)
     } catch (err) {
       skipBeforeUnloadRef.current = false
-      setError(err instanceof Error ? err.message : '保存失败')
+      const status = (err as { status?: number })?.status
+      const rawMessage = err instanceof Error ? err.message : '保存失败'
+      if (status === 409 && rawMessage !== 'Slug already in use') {
+        setError('保存冲突：文章已在其他标签页或设备更新，你的改动已保留在本地草稿中，请先备份或刷新对比后再保存')
+      } else {
+        setError(rawMessage)
+      }
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -727,19 +1448,102 @@ function PostEditor() {
     )
   }
 
-  if (!ready) return <TwoColumnLayout cover={cover}>
-    {error ? <ErrorCard error={error} /> : <p role="status" className="py-10 text-center">正在加载文章…</p>}
+  if (!ready || !draftChecked) return <TwoColumnLayout cover={cover}>
+    {error ? <ErrorCard error={error} /> : <p role="status" className="py-10 text-center">正在加载编辑器…</p>}
   </TwoColumnLayout>
 
   return (
     <TwoColumnLayout cover={cover} fullWidth>
-      <fieldset disabled={saving} className="min-w-0 space-y-5">
+      {inDataRouter && <DataRouterExitBlocker shouldBlock={shouldBlockSpaExit} />}
+      {pendingDraft && (
+        <div className="koharu-surface mb-5 space-y-2.5 rounded-2xl border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.08)] px-5 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-medium text-[hsl(var(--foreground))]">
+              <RotateCcw className="h-4 w-4 shrink-0 text-[hsl(var(--primary))]" />
+              <span>
+                {pendingDraft.ownerStatus && pendingDraft.ownerStatus !== 'abandoned'
+                  ? `检测到另一活跃或挂起标签页存在未保存草稿（保存于 ${formatDraftDateTime(pendingDraft.savedAt)}），可复制恢复或忽略（忽略不会删除另一标签页草稿）`
+                  : `检测到本地未保存草稿（保存于 ${formatDraftDateTime(pendingDraft.savedAt)}），请先选择恢复或丢弃后再继续编辑`}
+                {pendingDraft.isOutdated ? '（警告：该草稿基于较旧或未知服务端版本，恢复后需核对正文与可见性再保存）' : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={restoreDraft}
+                className="btn-shoka rounded-full px-3.5 py-1 text-xs font-semibold"
+              >
+                恢复草稿
+              </button>
+              {pendingDraft.ownerStatus === 'abandoned' ? (
+                <button
+                  type="button"
+                  onClick={discardDraft}
+                  className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-rose-500"
+                >
+                  丢弃
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={ignoreDraft}
+                  className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]"
+                >
+                  忽略
+                </button>
+              )}
+            </div>
+          </div>
+          {pendingDraft.legacySummaryCandidate !== undefined && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
+              <input
+                type="checkbox"
+                checked={restoreLegacySummary}
+                onChange={(e) => setRestoreLegacySummary(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-[hsl(var(--primary))]"
+              />
+              <span>
+                {initialPostRef.current?.is_password_protected
+                  ? `同时恢复该历史草稿中的摘要「${pendingDraft.legacySummaryCandidate.slice(0, 60)}${pendingDraft.legacySummaryCandidate.length > 60 ? '…' : ''}」（注意：本文已加密，勾选后该摘要将作为公开简介展示给未解锁访客，请确认其不含正文敏感内容）`
+                  : `同时恢复该历史草稿中修改的摘要「${pendingDraft.legacySummaryCandidate.slice(0, 60)}${pendingDraft.legacySummaryCandidate.length > 60 ? '…' : ''}」（不勾选则保留服务器当前摘要）`}
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+      {isEdit && staleDraftNeedsConfirm && (
+        <div
+          role="alert"
+          className="koharu-surface mb-5 space-y-2.5 rounded-2xl border border-amber-500/45 bg-amber-500/10 px-5 py-3.5 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <p className="font-semibold">
+            你恢复的草稿基于较旧或历史服务端版本，文章可能已在其他标签页或设备修改（服务器当前可见性：{visibilityLabel(initialPostRef.current?.visibility ?? 'public').label}）。
+          </p>
+          <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+            <input
+              type="checkbox"
+              checked={staleDraftConfirmed}
+              onChange={(e) => setStaleDraftConfirmed(e.target.checked)}
+              className="h-4 w-4 rounded accent-[hsl(var(--primary))]"
+            />
+            <span>我已核对当前正文与可见性设置，确认覆盖服务器上的最新版本</span>
+          </label>
+        </div>
+      )}
+      <fieldset disabled={saving || pendingDraft !== null} className="min-w-0 space-y-5">
         <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
-          <Link to="/studio" className="inline-flex items-center gap-1.5 text-sm font-medium text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]">
+          <Link
+            to="/studio"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]"
+          >
             <ArrowLeft className="h-4 w-4" /> 返回写作室
           </Link>
           <div className="flex flex-wrap items-center gap-2">
-            {localSavedAt && (
+            {draftPersistFailed ? (
+              <span className="rounded-full bg-rose-500/12 px-3 py-1 text-xs font-medium text-rose-500">
+                本地草稿暂存失败
+              </span>
+            ) : localSavedAt && (
               <span className="rounded-full bg-emerald-500/12 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-300 tabular-nums">
                 已本地暂存 {formatHms(localSavedAt)}
               </span>
@@ -770,7 +1574,7 @@ function PostEditor() {
             {uploadingCount > 0 && <span role="status" className="text-sm">正在上传 {uploadingCount} 张图片…</span>}
             <button
               type="button"
-              disabled={saving || uploadingCount > 0 || allCategoriesDisabled}
+              disabled={saving || uploadingCount > 0 || allCategoriesDisabled || (isEdit && staleDraftNeedsConfirm && !staleDraftConfirmed)}
               onClick={() => void save('draft')}
               className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] px-4 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))] disabled:opacity-50"
             >
@@ -778,7 +1582,7 @@ function PostEditor() {
             </button>
             <button
               type="button"
-              disabled={saving || uploadingCount > 0 || allCategoriesDisabled}
+              disabled={saving || uploadingCount > 0 || allCategoriesDisabled || (isEdit && staleDraftNeedsConfirm && !staleDraftConfirmed)}
               onClick={() => void save()}
               className="btn-shoka inline-flex items-center gap-1 rounded-full px-5 py-1.5 text-xs font-semibold disabled:opacity-50"
             >
@@ -786,32 +1590,6 @@ function PostEditor() {
             </button>
           </div>
         </div>
-
-        {pendingDraft && (
-          <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[hsl(var(--primary)/0.35)] bg-[hsl(var(--primary)/0.08)] px-5 py-3 text-xs">
-            <div className="flex items-center gap-2 font-medium text-[hsl(var(--foreground))]">
-              <RotateCcw className="h-4 w-4 text-[hsl(var(--primary))]" />
-              <span>检测到本地未保存草稿（保存于 {formatDraftDateTime(pendingDraft.savedAt)}）</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={restoreDraft}
-                className="btn-shoka rounded-full px-3.5 py-1 text-xs font-semibold"
-              >
-                恢复草稿
-              </button>
-              <button
-                type="button"
-                onClick={discardDraft}
-                className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-3.5 py-1 text-xs font-semibold text-[hsl(var(--muted-foreground))] hover:text-rose-500"
-              >
-                丢弃
-              </button>
-            </div>
-          </div>
-        )}
-
         {error && (
           <div className="rounded-xl border border-rose-400/50 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-500">
             {error}
@@ -828,10 +1606,24 @@ function PostEditor() {
             className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 font-koharu-round text-lg font-bold focus:border-[hsl(var(--primary))] focus:outline-none"
           />
 
-          <div className="text-sm">摘要 {Array.from(summary).length}/600</div>
-          <input value={summary} onChange={e => setSummary(e.target.value)} aria-label="摘要（选填）"
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span>摘要 {Array.from(summary).length}/600</span>
+            {isEdit && initialPostRef.current?.summary_is_auto && !summaryTouched && (
+              <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                （当前为自动提取摘要，留空将继续随正文自动更新，加密文章不会对未解锁访客展示自动摘要）
+              </span>
+            )}
+          </div>
+          <input
+            value={summary}
+            onChange={(e) => {
+              setSummaryTouched(true)
+              setSummary(e.target.value)
+            }}
+            aria-label="摘要（选填）"
             placeholder="留空将自动从正文提取摘要"
-            className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm" />
+            className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm"
+          />
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {VISIBILITY_CARDS.map((v) => {
@@ -965,7 +1757,7 @@ function PostEditor() {
               />
             </label>
 
-            {(visibility === 'public' || visibility === 'team') && (
+            {visibility !== 'private' && (
               <div className="space-y-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-sm font-semibold">

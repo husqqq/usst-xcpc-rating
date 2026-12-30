@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Check,
@@ -33,15 +33,20 @@ function formatBytes(bytes: number): string {
 }
 
 export function MediaLibraryPage() {
+  const { sessionVersion } = useAuth()
+  return <MediaLibraryContent key={sessionVersion} />
+}
+
+function MediaLibraryContent() {
   usePageMeta({
     title: '个人媒体库',
     description: '管理你在 USST XCPC 博客园上传的图片资源、引用统计与存储空间配额',
   })
 
-  const { user, loading: authLoading } = useAuth()
+  const { user, loading: authLoading, sessionVersion, getSessionVersion } = useAuth()
   const { page, go } = usePage()
   const { data, error, loading, refresh } = useRequest(
-    useCallback(() => api.listMyMedia(page, 24), [page]),
+    useCallback(() => api.listMyMedia(page, 24), [page, sessionVersion]),
     !!user
   )
 
@@ -51,20 +56,40 @@ export function MediaLibraryPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const activePageRef = useRef(page)
+  activePageRef.current = page
+
+  useEffect(() => {
+    if (!data) return
+    const maxPage = Math.max(1, Math.ceil(data.total / (data.page_size || 24)))
+    if (page > maxPage) go(maxPage, true)
+  }, [data, page, go])
 
   const handleUpload = async (file: File) => {
+    const startPage = activePageRef.current
+    const startSession = getSessionVersion()
     setUploading(true)
     setFeedback(null)
     setActionError(null)
     try {
       await api.uploadImage(file)
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
       setFeedback(`已上传图片「${file.name}」`)
-      if (page !== 1) go(1)
-      else refresh()
+      if (activePageRef.current === startPage) {
+        if (startPage !== 1) go(1, true)
+        else refresh()
+      }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '上传图片失败')
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        setActionError(err instanceof Error ? err.message : '上传图片失败')
+      }
     } finally {
-      setUploading(false)
+      if (mountedRef.current && startSession === getSessionVersion()) setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
   }
@@ -88,17 +113,22 @@ export function MediaLibraryPage() {
         : `确定删除图片「${item.filename}」吗？此操作不可撤销。`
     if (!window.confirm(confirmMsg)) return
 
+    const startPage = activePageRef.current
+    const startSession = getSessionVersion()
     setBusyId(item.id)
     setFeedback(null)
     setActionError(null)
     try {
       await api.deleteMedia(item.id)
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
       setFeedback(`已删除图片「${item.filename}」`)
-      refresh()
+      if (activePageRef.current === startPage) refresh()
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '删除图片失败')
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        setActionError(err instanceof Error ? err.message : '删除图片失败')
+      }
     } finally {
-      setBusyId(null)
+      if (mountedRef.current && startSession === getSessionVersion()) setBusyId(null)
     }
   }
 

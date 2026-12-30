@@ -1,20 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Disc3, LogIn, Music, Play, Sparkles, Star, Tv } from 'lucide-react'
-import { api } from '../api'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
+import { useOverviewRequest } from '../components/Pagination'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { DEFAULT_PLAYLIST, useKoharu } from '../context/KoharuContext'
-import type { BlogOverviewResponse } from '../types'
 
 function useOverview() {
-  const [overview, setOverview] = useState<BlogOverviewResponse | null>(null)
-  useEffect(() => {
-    api.getOverview().then(setOverview).catch(() => {})
-  }, [])
-  return overview
+  return useOverviewRequest().data ?? null
 }
 
 export function AboutSitePage() {

@@ -337,33 +337,70 @@ export function SettingsDrawer() {
 
 /* ── 3. Cmd+K Quick Search Dialog ── */
 export function SearchDialog() {
-  const { user } = useAuth()
+  const { user, loading: authLoading, sessionVersion } = useAuth()
+  const viewerId = user?.id ?? null
   const searchSeq = useRef(0)
   const { searchOpen, setSearchOpen } = useKoharu()
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<BlogPostSummary[]>([])
+  const [searchState, setSearchState] = useState<{
+    items: BlogPostSummary[]
+    viewerId: number | null
+    sessionVersion: number
+    query: string
+  } | null>(null)
   const [loading, setLoading] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
     const seq = ++searchSeq.current
     setLoading(searchOpen)
-    setResults([])
-    if (!searchOpen) return
+    if (!searchOpen || authLoading) return
+    const targetViewerId = viewerId
+    const targetSession = sessionVersion
+    const targetQuery = query
     const timer = window.setTimeout(() => {
       api
-        .listPosts({ q: query.trim() || undefined, page_size: 8 })
-        .then((res) => seq === searchSeq.current && setResults(res.items))
-        .catch(() => seq === searchSeq.current && setResults([]))
+        .listPosts({ q: targetQuery.trim() || undefined, page_size: 8 })
+        .then((res) => {
+          if (seq === searchSeq.current) {
+            setSearchState({
+              items: res.items,
+              viewerId: targetViewerId,
+              sessionVersion: targetSession,
+              query: targetQuery,
+            })
+          }
+        })
+        .catch(() => {
+          if (seq === searchSeq.current) {
+            setSearchState({
+              items: [],
+              viewerId: targetViewerId,
+              sessionVersion: targetSession,
+              query: targetQuery,
+            })
+          }
+        })
         .finally(() => seq === searchSeq.current && setLoading(false))
     }, 180)
     return () => {
       ++searchSeq.current
       window.clearTimeout(timer)
     }
-  }, [query, searchOpen, user?.id])
+  }, [query, searchOpen, viewerId, sessionVersion, authLoading])
 
   if (!searchOpen) return null
+
+  // Associate rendered results synchronously with viewer, sessionVersion, and query so
+  // previous-session results can never flash during account transitions or sign-out.
+  const isFresh =
+    !authLoading &&
+    searchState !== null &&
+    searchState.viewerId === viewerId &&
+    searchState.sessionVersion === sessionVersion &&
+    searchState.query === query
+  const results = isFresh ? searchState.items : []
+  const isLoading = authLoading || loading || !isFresh
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]">
@@ -392,7 +429,7 @@ export function SearchDialog() {
         </div>
 
         <div className="max-h-[55vh] overflow-y-auto p-2.5">
-          {loading ? (
+          {isLoading ? (
             <p className="py-10 text-center text-xs text-[hsl(var(--muted-foreground))]">
               正在检索博客园...
             </p>
@@ -540,10 +577,43 @@ export function GlobalBGMPlayer() {
     }
   }, [activeLyricIndex, lyricsOpen])
 
+  const masterGainRef = useRef<GainNode | null>(null)
+  const volumeRef = useRef(volume)
+  volumeRef.current = volume
+  const mutedRef = useRef(muted)
+  mutedRef.current = muted
+  const loadedTrackKeyRef = useRef<string | null>(null)
+
   const stopSynth = () => {
     if (synthTimerRef.current !== null) {
       window.clearInterval(synthTimerRef.current)
       synthTimerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopSynth()
+      masterGainRef.current = null
+      const ctx = audioCtxRef.current
+      audioCtxRef.current = null
+      if (ctx && typeof ctx.close === 'function') {
+        void ctx.close().catch(() => undefined)
+      }
+    }
+  }, [])
+
+  const syncMasterGain = () => {
+    const ctx = audioCtxRef.current
+    const master = masterGainRef.current
+    if (!ctx || !master) return
+    const target = mutedRef.current ? 0 : Math.max(0, Math.min(1, volumeRef.current))
+    if (typeof master.gain.setTargetAtTime === 'function') {
+      master.gain.setTargetAtTime(target, ctx.currentTime, 0.015)
+    } else if (typeof master.gain.setValueAtTime === 'function') {
+      master.gain.setValueAtTime(target, ctx.currentTime)
+    } else {
+      master.gain.value = target
     }
   }
 
@@ -558,20 +628,27 @@ export function GlobalBGMPlayer() {
     if (ctx.state !== 'running') await ctx.resume()
     if (attempt !== playAttemptRef.current) return
     if (ctx.state !== 'running') throw new Error('音频不可用')
+    if (!masterGainRef.current) {
+      const master = ctx.createGain()
+      master.connect(ctx.destination)
+      masterGainRef.current = master
+    }
+    syncMasterGain()
 
     const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5]
     let step = 0
     const playNote = () => {
+      const master = masterGainRef.current
+      if (!master) return
       const osc = ctx.createOscillator()
       const gain = ctx.createGain()
       osc.type = 'sine'
       osc.frequency.value = notes[(step * 2 + idx) % notes.length]
-      const peak = muted ? 0.0001 : Math.max(0.001, volume * 0.045)
       gain.gain.setValueAtTime(0.001, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(peak, ctx.currentTime + 0.08)
+      gain.gain.exponentialRampToValueAtTime(0.045, ctx.currentTime + 0.08)
       gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.35)
       osc.connect(gain)
-      gain.connect(ctx.destination)
+      gain.connect(master)
       osc.start()
       osc.stop(ctx.currentTime + 1.4)
       step += 1
@@ -585,6 +662,7 @@ export function GlobalBGMPlayer() {
       audioRef.current.volume = volume
       audioRef.current.muted = muted
     }
+    syncMasterGain()
   }, [volume, muted])
 
   useEffect(() => {
@@ -627,14 +705,21 @@ export function GlobalBGMPlayer() {
 
     if (current.audio_url) {
       const targetAudio = (audioRef.current ??= new Audio())
-      targetAudio.volume = volume
-      targetAudio.muted = muted
+      targetAudio.volume = volumeRef.current
+      targetAudio.muted = mutedRef.current
       targetAudio.addEventListener('error', fallback)
       targetAudio.addEventListener('timeupdate', onTimeUpdate)
       targetAudio.addEventListener('loadedmetadata', onLoadedMeta)
       targetAudio.addEventListener('durationchange', onLoadedMeta)
-      if (targetAudio.getAttribute('src') !== current.audio_url || targetAudio.error) {
+      const trackKey = `${idx}:${current.id ?? ''}:${current.audio_url}`
+      if (
+        loadedTrackKeyRef.current !== trackKey ||
+        targetAudio.getAttribute('src') !== current.audio_url ||
+        targetAudio.error
+      ) {
+        loadedTrackKeyRef.current = trackKey
         targetAudio.src = current.audio_url
+        targetAudio.currentTime = 0
       }
       targetAudio.onended = () => {
         if (attempt !== playAttemptRef.current || fallbackStarted) return

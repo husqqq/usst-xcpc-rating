@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Copy, Download, Printer } from 'lucide-react'
 import { api } from '../api'
-import type { BlogPostDetail, BlogPostSummary } from '../types'
+import { useRequest } from './Pagination'
+import type { BlogPostDetail } from '../types'
 
 export function ArticleTools({ post }: { post: BlogPostDetail }) {
   const [feedback, setFeedback] = useState('')
@@ -51,12 +52,8 @@ export function ArticleTools({ post }: { post: BlogPostDetail }) {
 }
 
 export function Discovery({ post }: { post: BlogPostDetail }) {
-  const [random, setRandom] = useState<BlogPostSummary[]>([])
-  useEffect(() => {
-    let alive = true
-    api.randomPosts(post.slug).then(res => { if (alive) setRandom(res.items) }).catch(() => {})
-    return () => { alive = false }
-  }, [post.slug])
+  const { data } = useRequest(useCallback(() => api.randomPosts(post.slug), [post.slug]))
+  const random = data?.items ?? []
   return <>
     {([['相关推荐', post.related_posts], ['随机漫步', random]] as const).map(([title, items]) =>
       items?.length ? (

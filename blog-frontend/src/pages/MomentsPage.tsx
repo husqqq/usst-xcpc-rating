@@ -24,7 +24,12 @@ import type { BlogMoment, MomentVisibility } from '../types'
 const MOODS = ['✨ 元气满满', '🎯 补题中', '🎉 AC 开心', '🌙 深夜思考', '🍵 摸鱼喝茶']
 
 export function MomentsPage() {
-  const { user } = useAuth()
+  const { sessionVersion } = useAuth()
+  return <MomentsContent key={sessionVersion} />
+}
+
+function MomentsContent() {
+  const { user, sessionVersion, getSessionVersion } = useAuth()
   const { data: overview, error: overviewError } = useOverviewRequest()
   const { page, go } = usePage()
   const [mineOnly, setMineOnly] = useState(false)
@@ -43,27 +48,52 @@ export function MomentsPage() {
   const uploadingCountRef = useRef(0)
   const [uploadingCount, setUploadingCount] = useState(0)
   const uploading = uploadingCount > 0
+  const likingIdsRef = useRef(new Set<number>())
+  const [likingIds, setLikingIds] = useState<Set<number>>(() => new Set())
+  const deletingIdsRef = useRef(new Set<number>())
+  const [deletingIds, setDeletingIds] = useState<Set<number>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
+  const imagesCountRef = useRef(0)
+  imagesCountRef.current = images.length
 
   const mine = mineOnly && !!user
+  const activeContextRef = useRef(`${sessionVersion}:${mine}:${page}`)
+  activeContextRef.current = `${sessionVersion}:${mine}:${page}`
   const { data, loading, error: listError, update, refresh } = useRequest(useCallback(
-    () => api.listMoments({ mine, page, page_size: 30 }), [mine, page]
+    () => api.listMoments({ mine, page, page_size: 30 }), [mine, page, sessionVersion]
   ))
   const moments = data?.items ?? []
 
+  useEffect(() => {
+    if (!data) return
+    const maxPage = Math.max(1, Math.ceil(data.total / (data.page_size || 30)))
+    if (page > maxPage) go(maxPage, true)
+  }, [data, page, go])
+
   const uploadImg = async (file: File) => {
     if (busyRef.current) return
+    if (imagesCountRef.current + uploadingCountRef.current >= 9) {
+      setError('最多只能上传 9 张配图')
+      return
+    }
+    const startSession = getSessionVersion()
     uploadingCountRef.current += 1
     setUploadingCount(uploadingCountRef.current)
     setError(null)
     try {
       const res = await api.uploadImage(file)
-      if (mounted.current) setImages((prev) => [...prev.slice(0, 8), res.url])
+      if (mounted.current && startSession === getSessionVersion()) {
+        setImages((prev) => (prev.length >= 9 ? prev : [...prev, res.url]))
+      }
     } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err.message : '图片上传失败')
+      if (mounted.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '图片上传失败')
+      }
     } finally {
       uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1)
-      if (mounted.current) setUploadingCount(uploadingCountRef.current)
+      if (mounted.current && startSession === getSessionVersion()) {
+        setUploadingCount(uploadingCountRef.current)
+      }
     }
   }
 
@@ -77,6 +107,8 @@ export function MomentsPage() {
     const submittedContent = content
     const submittedMood = mood
     const submittedImages = images
+    const startSession = getSessionVersion()
+    const startContext = activeContextRef.current
     busyRef.current = true
     setBusy(true)
     setError(null)
@@ -87,32 +119,68 @@ export function MomentsPage() {
         mood: submittedMood || null,
         visibility,
       })
-      if (!mounted.current) return
-      if (page === 1) refresh()
-      else go(1)
+      if (!mounted.current || startSession !== getSessionVersion()) return
+      if (activeContextRef.current === startContext) {
+        if (page === 1) refresh()
+        else go(1, true)
+      }
       setContent(prev => prev === submittedContent ? '' : prev)
       setImages(prev => prev === submittedImages ? [] : prev)
       setMood(prev => prev === submittedMood ? '' : prev)
     } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err.message : '发布失败')
+      if (mounted.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '发布失败')
+      }
     } finally {
       busyRef.current = false
-      if (mounted.current) setBusy(false)
+      if (mounted.current && startSession === getSessionVersion()) setBusy(false)
     }
   }
 
   const toggleLike = async (m: BlogMoment) => {
-    if (!user) return
-    const res = await api.toggleMomentLike(m.id)
-    update(prev => ({ ...prev, items: prev.items.map(x => x.id === m.id
-      ? { ...x, viewer_has_liked: res.liked, like_count: res.like_count } : x) }))
+    if (!user || likingIdsRef.current.has(m.id)) return
+    const startSession = getSessionVersion()
+    const startContext = activeContextRef.current
+    likingIdsRef.current.add(m.id)
+    setLikingIds(new Set(likingIdsRef.current))
+    try {
+      const res = await api.toggleMomentLike(m.id)
+      if (!mounted.current || startSession !== getSessionVersion() || activeContextRef.current !== startContext) return
+      update(prev => ({ ...prev, items: prev.items.map(x => x.id === m.id
+        ? { ...x, viewer_has_liked: res.liked, like_count: res.like_count } : x) }))
+    } catch (err) {
+      if (mounted.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '点赞操作失败')
+      }
+    } finally {
+      likingIdsRef.current.delete(m.id)
+      if (mounted.current && startSession === getSessionVersion()) {
+        setLikingIds(new Set(likingIdsRef.current))
+      }
+    }
   }
 
   const del = async (id: number) => {
-    if (!window.confirm('确定删除这条杂谈吗？')) return
-    await api.deleteMoment(id)
-    if (page > 1 && moments.length === 1) go(page - 1)
-    else refresh()
+    if (deletingIdsRef.current.has(id) || !window.confirm('确定删除这条杂谈吗？')) return
+    const startSession = getSessionVersion()
+    const startContext = activeContextRef.current
+    deletingIdsRef.current.add(id)
+    setDeletingIds(new Set(deletingIdsRef.current))
+    try {
+      await api.deleteMoment(id)
+      if (mounted.current && startSession === getSessionVersion() && activeContextRef.current === startContext) {
+        refresh()
+      }
+    } catch (err) {
+      if (mounted.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '删除杂谈失败')
+      }
+    } finally {
+      deletingIdsRef.current.delete(id)
+      if (mounted.current && startSession === getSessionVersion()) {
+        setDeletingIds(new Set(deletingIdsRef.current))
+      }
+    }
   }
 
   const cover = (
@@ -230,7 +298,7 @@ export function MomentsPage() {
                 type="file"
                 accept="image/jpeg,image/png,image/webp,image/gif"
                 className="hidden"
-                disabled={busy || uploading}
+                disabled={busy || uploading || images.length >= 9}
                 onChange={(e) => {
                   const f = e.target.files?.[0]
                   e.target.value = ''
@@ -335,8 +403,9 @@ export function MomentsPage() {
                 <div className="flex items-center justify-between border-t border-[hsl(var(--border)/0.7)] pt-2.5 text-xs">
                   <button
                     type="button"
+                    disabled={likingIds.has(m.id)}
                     onClick={() => void toggleLike(m)}
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition ${
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition disabled:opacity-50 ${
                       m.viewer_has_liked
                         ? 'bg-[hsl(var(--primary)/0.14)] text-[hsl(var(--primary))]'
                         : 'text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]'
@@ -348,8 +417,9 @@ export function MomentsPage() {
                   {m.can_delete && (
                     <button
                       type="button"
+                      disabled={deletingIds.has(m.id)}
                       onClick={() => void del(m.id)}
-                      className="rounded-lg p-1 text-[hsl(var(--muted-foreground))] hover:text-rose-500"
+                      className="rounded-lg p-1 text-[hsl(var(--muted-foreground))] hover:text-rose-500 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

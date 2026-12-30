@@ -101,6 +101,11 @@ export interface BlogProfile {
   updated_at: string | null
 }
 
+export type BlogProfilePatch = Partial<BlogProfile> & {
+  expected_updated_at?: string | null
+  expect_uninitialized?: boolean
+}
+
 export interface BlogPostRef {
   id: number
   slug: string
@@ -143,6 +148,8 @@ export interface BlogPostSummary {
 export interface BlogPostDetail extends BlogPostSummary {
   content_md: string
   is_unlocked?: boolean
+  summary_is_auto?: boolean | null
+  summary_confirmed?: boolean | null
   viewer_has_liked: boolean
   viewer_has_bookmarked: boolean
   can_edit: boolean
@@ -258,6 +265,7 @@ export interface BlogPostPayload {
   comments_enabled?: boolean
   password?: string | null
   clear_password?: boolean
+  expected_updated_at?: string | null
   related_contest_slug?: string | null
   related_problem_url?: string | null
 }
@@ -284,7 +292,9 @@ export interface BlogSiteConfig {
 
 export type BlogSiteConfigPatch = Partial<
   Omit<BlogSiteConfig, 'id' | 'broadcast_active' | 'updated_at'>
->
+> & {
+  expected_updated_at?: string | null
+}
 
 export interface BlogCategoryItem {
   id: number

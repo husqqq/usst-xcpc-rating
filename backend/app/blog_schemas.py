@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator, model_validator
 
 Visibility = Literal["public", "team", "private", "draft"]
 MomentVisibility = Literal["public", "team", "private"]
@@ -110,7 +110,16 @@ class Bangumi(Media):
 SocialKey = Literal["github", "bilibili", "netease", "codeforces", "atcoder", "email", "website"]
 
 
+def normalize_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+ExpectedUpdatedAt = Annotated[datetime, AfterValidator(normalize_utc)] | None
+
+
 class ProfilePatch(Input):
+    expected_updated_at: ExpectedUpdatedAt = None
+    expect_uninitialized: bool = False
     nickname: str | None = Field(None, max_length=64)
     site_title: str | None = Field(None, max_length=128)
     site_subtitle: str | None = Field(None, max_length=256)
@@ -121,6 +130,12 @@ class ProfilePatch(Input):
     theme_config: Theme = Field(default_factory=Theme)
     playlist: list[Track] = Field(default_factory=list, max_length=50)
     bangumi: list[Bangumi] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_preconditions(self):
+        if self.expect_uninitialized and self.expected_updated_at is not None:
+            raise ValueError("expected_updated_at and expect_uninitialized are mutually exclusive")
+        return self
 
     @field_validator("social_links")
     @classmethod
@@ -151,6 +166,7 @@ class MomentCreate(Tagged):
 
 
 class PostPatch(Tagged):
+    expected_updated_at: ExpectedUpdatedAt = None
     slug: str | None = Field(None, pattern=r"^[\w-]+$", max_length=160)
     title: Title | None = None
     summary: str | None = Field(default="", max_length=600)
@@ -209,6 +225,7 @@ def _expand_hex_color(value: str | None) -> str | None:
 
 
 class SiteSettingsPatch(Input):
+    expected_updated_at: ExpectedUpdatedAt = None
     site_title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)] | None = None
     site_subtitle: Annotated[str, StringConstraints(strip_whitespace=True, max_length=256)] | None = None
     hero_cover_url: Cover | None = None
@@ -258,6 +275,7 @@ class CategoryCreate(Input):
 
 
 class CategoryPatch(Input):
+    expected_updated_at: ExpectedUpdatedAt = None
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)] | None = None
     slug: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=256)] | None = None

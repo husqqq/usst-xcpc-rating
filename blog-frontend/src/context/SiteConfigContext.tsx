@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api'
 import type { BlogCategoryItem, BlogSiteConfig } from '../types'
 
@@ -34,9 +34,12 @@ function readFestivalDismissed(): boolean {
 
 interface SiteConfigContextValue {
   siteConfig: BlogSiteConfig
+  siteConfigLoaded: boolean
+  siteConfigLoading: boolean
   categories: BlogCategoryItem[]
   categoriesLoaded: boolean
   loading: boolean
+  applySiteConfig: (cfg: BlogSiteConfig) => void
   refreshSiteConfig: () => Promise<BlogSiteConfig | null>
   refreshCategories: (includeDisabled?: boolean) => Promise<BlogCategoryItem[]>
   festivalDismissed: boolean
@@ -45,9 +48,12 @@ interface SiteConfigContextValue {
 
 const SiteConfigContext = createContext<SiteConfigContextValue>({
   siteConfig: DEFAULT_SITE_CONFIG,
+  siteConfigLoaded: false,
+  siteConfigLoading: false,
   categories: [],
   categoriesLoaded: false,
   loading: false,
+  applySiteConfig: () => {},
   refreshSiteConfig: async () => null,
   refreshCategories: async () => [],
   festivalDismissed: false,
@@ -56,24 +62,51 @@ const SiteConfigContext = createContext<SiteConfigContextValue>({
 
 export function SiteConfigProvider({ children }: { children: ReactNode }) {
   const [siteConfig, setSiteConfig] = useState<BlogSiteConfig>(DEFAULT_SITE_CONFIG)
+  const [siteConfigLoaded, setSiteConfigLoaded] = useState(false)
+  const [siteConfigLoading, setSiteConfigLoading] = useState(true)
   const [categories, setCategories] = useState<BlogCategoryItem[]>([])
   const [categoriesLoaded, setCategoriesLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [festivalDismissed, setFestivalDismissedState] = useState<boolean>(readFestivalDismissed)
+  const configReqSeqRef = useRef(0)
+  const categoriesReqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const applySiteConfig = useCallback((cfg: BlogSiteConfig) => {
+    ++configReqSeqRef.current
+    setSiteConfig(cfg)
+    setSiteConfigLoaded(true)
+    setSiteConfigLoading(false)
+  }, [])
 
   const refreshSiteConfig = useCallback(async () => {
+    const seq = ++configReqSeqRef.current
+    setSiteConfigLoading(true)
     try {
       const cfg = await api.getSiteConfig()
+      if (!mountedRef.current || seq !== configReqSeqRef.current) return null
       setSiteConfig(cfg)
+      setSiteConfigLoaded(true)
       return cfg
     } catch {
       return null
+    } finally {
+      if (mountedRef.current && seq === configReqSeqRef.current) setSiteConfigLoading(false)
     }
   }, [])
 
   const refreshCategories = useCallback(async (includeDisabled = false) => {
+    const seq = ++categoriesReqSeqRef.current
     try {
       const res = await api.listCategories(includeDisabled)
+      if (!mountedRef.current || seq !== categoriesReqSeqRef.current) return []
       setCategories(res.items)
       setCategoriesLoaded(true)
       return res.items
@@ -83,22 +116,34 @@ export function SiteConfigProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    Promise.allSettled([api.getSiteConfig(), api.listCategories()])
-      .then(([cfgRes, catRes]) => {
-        if (cancelled) return
-        if (cfgRes.status === 'fulfilled') setSiteConfig(cfgRes.value)
-        if (catRes.status === 'fulfilled') {
-          setCategories(catRes.value.items)
+    const cfgSeq = ++configReqSeqRef.current
+    const catSeq = ++categoriesReqSeqRef.current
+    let remaining = 2
+    const done = () => {
+      remaining -= 1
+      if (remaining === 0 && mountedRef.current) setLoading(false)
+    }
+    api.getSiteConfig()
+      .then((cfg) => {
+        if (mountedRef.current && cfgSeq === configReqSeqRef.current) {
+          setSiteConfig(cfg)
+          setSiteConfigLoaded(true)
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (mountedRef.current && cfgSeq === configReqSeqRef.current) setSiteConfigLoading(false)
+        done()
+      })
+    api.listCategories()
+      .then((res) => {
+        if (mountedRef.current && catSeq === categoriesReqSeqRef.current) {
+          setCategories(res.items)
           setCategoriesLoaded(true)
         }
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
+      .catch(() => undefined)
+      .finally(done)
   }, [])
 
   const setFestivalDismissed = useCallback((dismissed: boolean) => {
@@ -114,9 +159,12 @@ export function SiteConfigProvider({ children }: { children: ReactNode }) {
     <SiteConfigContext.Provider
       value={{
         siteConfig,
+        siteConfigLoaded,
+        siteConfigLoading,
         categories,
         categoriesLoaded,
         loading,
+        applySiteConfig,
         refreshSiteConfig,
         refreshCategories,
         festivalDismissed,

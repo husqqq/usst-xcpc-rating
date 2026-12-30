@@ -193,7 +193,7 @@ export function AdminPlazaPage() {
 }
 
 function SiteConfigTab() {
-  const { siteConfig, refreshSiteConfig } = useSiteConfig()
+  const { siteConfig, siteConfigLoaded, siteConfigLoading, applySiteConfig, refreshSiteConfig } = useSiteConfig()
   const [siteTitle, setSiteTitle] = useState(siteConfig.site_title)
   const [siteSubtitle, setSiteSubtitle] = useState(siteConfig.site_subtitle)
   const [heroCoverUrl, setHeroCoverUrl] = useState(siteConfig.hero_cover_url || '')
@@ -213,38 +213,54 @@ function SiteConfigTab() {
   const [analyticsEnabled, setAnalyticsEnabled] = useState(siteConfig.analytics_enabled)
 
   const [uploadingCover, setUploadingCover] = useState(false)
+  const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
   const hydratedStampRef = useRef<string | null>(null)
+  const baselineConfigRef = useRef<typeof siteConfig | null>(null)
+  const dirtyRef = useRef(false)
+  const [hydrated, setHydrated] = useState(false)
+
+  const hydrateFromConfig = (cfg: typeof siteConfig) => {
+    hydratedStampRef.current = `${cfg.updated_at ?? ''}:${cfg.broadcast_version}`
+    baselineConfigRef.current = cfg
+    dirtyRef.current = false
+    setHydrated(true)
+    setSiteTitle(cfg.site_title)
+    setSiteSubtitle(cfg.site_subtitle)
+    setHeroCoverUrl(cfg.hero_cover_url || '')
+    setFooterCopyright(cfg.footer_copyright)
+    setFooterNote(cfg.footer_note)
+    setBroadcastEnabled(cfg.broadcast_enabled)
+    setBroadcastTitle(cfg.broadcast_title)
+    setBroadcastContent(cfg.broadcast_content)
+    setBroadcastLevel(cfg.broadcast_level)
+    setBroadcastExpiresAt(isoToLocalInput(cfg.broadcast_expires_at))
+    setCommentsEnabled(cfg.comments_enabled)
+    setFestivalMode(cfg.festival_mode)
+    setAnalyticsEnabled(cfg.analytics_enabled)
+  }
 
   useEffect(() => {
+    if (!siteConfigLoaded || savingRef.current || dirtyRef.current) return
     const stamp = `${siteConfig.updated_at ?? ''}:${siteConfig.broadcast_version}`
-    if (hydratedStampRef.current === stamp) return
-    hydratedStampRef.current = stamp
-    setSiteTitle(siteConfig.site_title)
-    setSiteSubtitle(siteConfig.site_subtitle)
-    setHeroCoverUrl(siteConfig.hero_cover_url || '')
-    setFooterCopyright(siteConfig.footer_copyright)
-    setFooterNote(siteConfig.footer_note)
-    setBroadcastEnabled(siteConfig.broadcast_enabled)
-    setBroadcastTitle(siteConfig.broadcast_title)
-    setBroadcastContent(siteConfig.broadcast_content)
-    setBroadcastLevel(siteConfig.broadcast_level)
-    setBroadcastExpiresAt(isoToLocalInput(siteConfig.broadcast_expires_at))
-    setCommentsEnabled(siteConfig.comments_enabled)
-    setFestivalMode(siteConfig.festival_mode)
-    setAnalyticsEnabled(siteConfig.analytics_enabled)
-  }, [siteConfig])
+    if (hydrated && hydratedStampRef.current === stamp) return
+    hydrateFromConfig(siteConfig)
+  }, [siteConfig, siteConfigLoaded, hydrated])
 
   const handleCoverUpload = async (file: File) => {
+    if (!hydrated || savingRef.current) return
     setUploadingCover(true)
     setError(null)
     try {
       const res = await api.uploadImage(file)
-      setHeroCoverUrl(res.url)
-      setMsg('封面图片已上传，记得点击底部「保存站点配置」生效')
+      if (!savingRef.current) {
+        dirtyRef.current = true
+        setHeroCoverUrl(res.url)
+        setMsg('封面图片已上传，记得点击底部「保存站点配置」生效')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '封面上传失败')
     } finally {
@@ -255,11 +271,9 @@ function SiteConfigTab() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (saving || uploadingCover) return
-    setSaving(true)
-    setMsg(null)
-    setError(null)
-    const patch: BlogSiteConfigPatch = {
+    const base = baselineConfigRef.current
+    if (!hydrated || !base || savingRef.current || uploadingCover) return
+    const candidate: Omit<Required<BlogSiteConfigPatch>, 'broadcast_version' | 'expected_updated_at'> = {
       site_title: siteTitle.trim() || 'USST XCPC 博客园',
       site_subtitle: siteSubtitle.trim(),
       hero_cover_url: heroCoverUrl.trim() || null,
@@ -274,22 +288,94 @@ function SiteConfigTab() {
       festival_mode: festivalMode,
       analytics_enabled: analyticsEnabled,
     }
+    const baseNorm: Omit<Required<BlogSiteConfigPatch>, 'broadcast_version' | 'expected_updated_at'> = {
+      site_title: base.site_title,
+      site_subtitle: base.site_subtitle,
+      hero_cover_url: base.hero_cover_url || null,
+      footer_copyright: base.footer_copyright,
+      footer_note: base.footer_note,
+      broadcast_enabled: base.broadcast_enabled,
+      broadcast_title: base.broadcast_title,
+      broadcast_content: base.broadcast_content,
+      broadcast_level: base.broadcast_level,
+      broadcast_expires_at: localInputToIso(isoToLocalInput(base.broadcast_expires_at)),
+      comments_enabled: base.comments_enabled,
+      festival_mode: base.festival_mode,
+      analytics_enabled: base.analytics_enabled,
+    }
+    const patch: BlogSiteConfigPatch = {}
+    for (const key of Object.keys(candidate) as (keyof typeof candidate)[]) {
+      if (candidate[key] !== baseNorm[key]) {
+        Object.assign(patch, { [key]: candidate[key] })
+      }
+    }
+    setError(null)
+    if (!Object.keys(patch).length) {
+      setMsg('当前没有需要保存的更改')
+      return
+    }
+    if (base.updated_at) {
+      patch.expected_updated_at = base.updated_at
+    }
+    savingRef.current = true
+    setSaving(true)
+    setMsg(null)
     try {
-      await api.updateSiteConfig(patch)
-      hydratedStampRef.current = null
-      await refreshSiteConfig()
+      const updated = await api.updateSiteConfig(patch)
+      applySiteConfig(updated)
+      hydrateFromConfig(updated)
       setMsg('站点配置与广场广播已保存并立即同步 ✨')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存站点配置失败')
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        dirtyRef.current = true
+        setError('保存冲突：站点全局配置已在其他标签页或设备被更新。你当前的修改已保留在表单中，请刷新核对后再保存。')
+      } else {
+        setError(err instanceof Error ? err.message : '保存站点配置失败')
+      }
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
+  }
+
+  if (siteConfigLoading && !siteConfigLoaded) {
+    return (
+      <div role="status" className="koharu-surface rounded-2xl p-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+        正在加载站点配置…
+      </div>
+    )
+  }
+
+  if (!siteConfigLoaded) {
+    return (
+      <div role="alert" className="koharu-surface space-y-4 rounded-2xl p-10 text-center">
+        <p className="text-sm text-rose-500">站点配置加载失败，为避免覆盖现有配置已暂停编辑</p>
+        <button
+          type="button"
+          onClick={() => void refreshSiteConfig()}
+          className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> 重新加载
+        </button>
+      </div>
+    )
   }
 
   const previewCover = resolveAssetUrl(heroCoverUrl || 'preset:sakura-spring')
 
   return (
-    <form onSubmit={handleSave} className="space-y-6">
+    <form
+      onSubmit={handleSave}
+      onChangeCapture={() => { if (hydrated && !savingRef.current) dirtyRef.current = true }}
+      onClickCapture={(e) => {
+        const target = e.target as HTMLElement | null
+        if (hydrated && !savingRef.current && target?.closest('button[type="button"]')) {
+          dirtyRef.current = true
+        }
+      }}
+    >
+      <fieldset disabled={!hydrated || saving} className="space-y-6">
       {msg && (
         <div
           role="status"
@@ -612,6 +698,7 @@ function SiteConfigTab() {
           {saving ? '保存中…' : '保存站点配置'}
         </button>
       </div>
+      </fieldset>
     </form>
   )
 }
@@ -631,6 +718,10 @@ function CategoriesTab() {
   const [creating, setCreating] = useState(false)
 
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [editingOrigCat, setEditingOrigCat] = useState<BlogCategoryItem | null>(null)
+  const editingIdRef = useRef<number | null>(null)
+  editingIdRef.current = editingId
+  const editGenRef = useRef(0)
   const [editName, setEditName] = useState('')
   const [editSlug, setEditSlug] = useState('')
   const [editColor, setEditColor] = useState('#e9546b')
@@ -638,6 +729,8 @@ function CategoriesTab() {
   const [editSortOrder, setEditSortOrder] = useState(0)
   const [editEnabled, setEditEnabled] = useState(true)
   const [busyId, setBusyId] = useState<number | null>(null)
+  const busyIdRef = useRef<number | null>(null)
+  busyIdRef.current = busyId
 
   const [msg, setMsg] = useState<string | null>(null)
   const [actionErr, setActionErr] = useState<string | null>(null)
@@ -676,8 +769,18 @@ function CategoriesTab() {
     }
   }
 
+  const closeEditIfCurrent = (targetId: number, expectedGen?: number) => {
+    if (editingIdRef.current !== targetId) return
+    if (expectedGen !== undefined && editGenRef.current !== expectedGen) return
+    setEditingId(null)
+    setEditingOrigCat(null)
+  }
+
   const startEdit = (cat: BlogCategoryItem) => {
+    if (busyIdRef.current !== null) return
+    ++editGenRef.current
     setEditingId(cat.id)
+    setEditingOrigCat(cat)
     setEditName(cat.name)
     setEditSlug(cat.slug)
     setEditColor(cat.color || '#e9546b')
@@ -687,57 +790,112 @@ function CategoriesTab() {
     setActionErr(null)
   }
 
+  const cancelEdit = () => {
+    if (busyIdRef.current !== null) return
+    ++editGenRef.current
+    setEditingId(null)
+    setEditingOrigCat(null)
+  }
+
   const saveEdit = async (id: number) => {
-    if (!editName.trim() || !editSlug.trim() || busyId === id) return
+    if (!editName.trim() || !editSlug.trim() || busyIdRef.current !== null) return
+    const startGen = editGenRef.current
+    const orig = editingOrigCat && editingOrigCat.id === id
+      ? editingOrigCat
+      : data?.items.find((c) => c.id === id) ?? null
+    const nextValues = {
+      name: editName.trim(),
+      slug: editSlug.trim(),
+      color: editColor,
+      description: editDescription.trim(),
+      sort_order: Number(editSortOrder) || 0,
+      is_enabled: editEnabled,
+    }
+    const patch: Partial<typeof nextValues> & { expected_updated_at?: string | null } = {}
+    if (!orig) {
+      Object.assign(patch, nextValues)
+    } else {
+      if (nextValues.name !== orig.name) patch.name = nextValues.name
+      if (nextValues.slug !== orig.slug) patch.slug = nextValues.slug
+      if (nextValues.color !== (orig.color || '#e9546b')) patch.color = nextValues.color
+      if (nextValues.description !== (orig.description || '')) patch.description = nextValues.description
+      if (nextValues.sort_order !== orig.sort_order) patch.sort_order = nextValues.sort_order
+      if (nextValues.is_enabled !== orig.is_enabled) patch.is_enabled = nextValues.is_enabled
+      if (!Object.keys(patch).length) {
+        closeEditIfCurrent(id, startGen)
+        setMsg('当前分类没有需要保存的更改')
+        return
+      }
+      patch.expected_updated_at = orig.updated_at
+    }
     setBusyId(id)
     setMsg(null)
     setActionErr(null)
     try {
-      await api.updateCategory(id, {
-        name: editName.trim(),
-        slug: editSlug.trim(),
-        color: editColor,
-        description: editDescription.trim(),
-        sort_order: Number(editSortOrder) || 0,
-        is_enabled: editEnabled,
-      })
-      setEditingId(null)
+      await api.updateCategory(id, patch)
+      closeEditIfCurrent(id, startGen)
       setMsg('分类已更新')
       await syncAll()
     } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '更新分类失败')
+      const status = (err as { status?: number })?.status
+      const message = err instanceof Error ? err.message : '更新分类失败'
+      if (status === 409 && !message.includes('已存在')) {
+        closeEditIfCurrent(id, startGen)
+        setActionErr('分类已在其他标签页或设备被更新，列表已刷新，请重新核对后再编辑')
+        await syncAll()
+      } else {
+        setActionErr(message)
+      }
     } finally {
       setBusyId(null)
     }
   }
 
   const toggleEnabled = async (cat: BlogCategoryItem) => {
+    if (busyIdRef.current !== null) return
     setBusyId(cat.id)
     setMsg(null)
     setActionErr(null)
     try {
-      await api.updateCategory(cat.id, { is_enabled: !cat.is_enabled })
+      await api.updateCategory(cat.id, {
+        is_enabled: !cat.is_enabled,
+        expected_updated_at: cat.updated_at,
+      })
       setMsg(cat.is_enabled ? `已禁用分类「${cat.name}」` : `已启用分类「${cat.name}」`)
       await syncAll()
     } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '状态切换失败')
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        setActionErr('分类已在其他标签页或设备被更新，列表已刷新，请重新核对后再切换状态')
+        await syncAll()
+      } else {
+        setActionErr(err instanceof Error ? err.message : '状态切换失败')
+      }
     } finally {
       setBusyId(null)
     }
   }
 
   const handleDelete = async (cat: BlogCategoryItem) => {
+    if (busyIdRef.current !== null) return
     if (!window.confirm(`确定删除全局分类「${cat.name}」吗？已有文章的分类字段不会被清空。`)) return
     setBusyId(cat.id)
     setMsg(null)
     setActionErr(null)
     try {
-      await api.deleteCategory(cat.id)
-      if (editingId === cat.id) setEditingId(null)
+      await api.deleteCategory(cat.id, cat.updated_at)
+      closeEditIfCurrent(cat.id)
       setMsg(`已删除分类「${cat.name}」`)
       await syncAll()
     } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '删除分类失败')
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        closeEditIfCurrent(cat.id)
+        setActionErr('分类已在其他标签页或设备被更新，列表已刷新，请重新核对后再决定是否删除')
+        await syncAll()
+      } else {
+        setActionErr(err instanceof Error ? err.message : '删除分类失败')
+      }
     } finally {
       setBusyId(null)
     }
@@ -892,13 +1050,14 @@ function CategoriesTab() {
             {data.items.map((cat) => {
               const isEditing = editingId === cat.id
               const busy = busyId === cat.id
+              const anyBusy = busyId !== null
               return (
                 <div
                   key={cat.id}
                   className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4"
                 >
                   {isEditing ? (
-                    <div className="space-y-3">
+                    <fieldset disabled={anyBusy} className="space-y-3">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <input
                           type="text"
@@ -961,14 +1120,15 @@ function CategoriesTab() {
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setEditingId(null)}
-                            className="rounded-full bg-[hsl(var(--muted))] px-4 py-1.5 text-xs font-semibold"
+                            disabled={anyBusy}
+                            onClick={cancelEdit}
+                            className="rounded-full bg-[hsl(var(--muted))] px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                           >
                             取消
                           </button>
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || anyBusy}
                             onClick={() => void saveEdit(cat.id)}
                             className="btn-shoka inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                           >
@@ -977,7 +1137,7 @@ function CategoriesTab() {
                           </button>
                         </div>
                       </div>
-                    </div>
+                    </fieldset>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -1012,7 +1172,7 @@ function CategoriesTab() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={anyBusy}
                           onClick={() => void toggleEnabled(cat)}
                           className="rounded-full bg-[hsl(var(--muted))] px-3 py-1.5 text-xs font-semibold transition hover:text-[hsl(var(--primary))] disabled:opacity-50"
                         >
@@ -1020,7 +1180,7 @@ function CategoriesTab() {
                         </button>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={anyBusy}
                           onClick={() => startEdit(cat)}
                           className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-3 py-1.5 text-xs font-semibold transition hover:text-[hsl(var(--primary))] disabled:opacity-50"
                         >
@@ -1029,7 +1189,7 @@ function CategoriesTab() {
                         </button>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={anyBusy}
                           onClick={() => void handleDelete(cat)}
                           className="inline-flex items-center gap-1 rounded-full bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
                         >
@@ -1050,24 +1210,38 @@ function CategoriesTab() {
 }
 
 function CommentsTab() {
-  const { page } = usePage()
+  const { page, go } = usePage()
   const { data, error, loading, refresh } = useRequest(
     useCallback(() => api.listAdminComments(page, 20), [page])
   )
   const [busyId, setBusyId] = useState<number | null>(null)
   const [actionErr, setActionErr] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const activePageRef = useRef(page)
+  activePageRef.current = page
+
+  useEffect(() => {
+    if (!data) return
+    const maxPage = Math.max(1, Math.ceil(data.total / (data.page_size || 20)))
+    if (page > maxPage) go(maxPage, true)
+  }, [data, page, go])
 
   const handleDelete = async (id: number) => {
     if (!window.confirm('确定删除这条评论吗？此操作不可撤销。')) return
+    const startPage = activePageRef.current
     setBusyId(id)
     setActionErr(null)
     try {
       await api.deleteComment(id)
-      refresh()
+      if (mountedRef.current && activePageRef.current === startPage) refresh()
     } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '删除评论失败')
+      if (mountedRef.current) setActionErr(err instanceof Error ? err.message : '删除评论失败')
     } finally {
-      setBusyId(null)
+      if (mountedRef.current) setBusyId(null)
     }
   }
 

@@ -199,6 +199,74 @@ def test_moments(client, actors):
         assert client.post(path, headers=me, json={**data, **invalid}).status_code == 422
 
 
+def test_profile_first_save_conflict(client, actors):
+    path, me = ROOT + "/profile/me", actors[0]
+    assert client.get(path, headers=me).json()["updated_at"] is None
+    first = client.patch(path, headers=me, json={
+        "expect_uninitialized": True, "playlist": [{"id": "a", "title": "A"}],
+    })
+    assert first.status_code == 200 and first.json()["updated_at"]
+    second = client.patch(path, headers=me, json={
+        "expect_uninitialized": True, "playlist": [{"id": "b", "title": "B"}],
+    })
+    assert second.status_code == 409
+    assert second.json()["detail"] == "个人资料已在其他标签页或设备更新，请刷新并核对后再保存"
+    saved = client.get(path, headers=me).json()
+    assert saved == first.json()
+    assert [track["id"] for track in saved["playlist"]] == ["a"]
+
+
+def test_profile_version_conflict_and_retry(client, actors, monkeypatch):
+    path, me = ROOT + "/profile/me", actors[0]
+    now = utcnow()
+    monkeypatch.setattr("app.routers.blogs.utcnow", lambda: now)
+    initial = client.patch(path, headers=me, json={"bio": "hello"}).json()
+    t1 = datetime.fromisoformat(initial["updated_at"])
+    first = client.patch(path, headers=me, json={
+        "expected_updated_at": t1.astimezone(timezone(timedelta(hours=8))).isoformat(),
+        "playlist": [{"id": "a", "title": "A"}],
+    })
+    assert first.status_code == 200
+    t2 = datetime.fromisoformat(first.json()["updated_at"])
+    assert t2 > t1
+    edit = {"bangumi": [{"id": "b", "title": "B"}], "expected_updated_at": initial["updated_at"]}
+    assert client.patch(path, headers=me, json=edit).status_code == 409
+    saved = client.get(path, headers=me).json()
+    assert saved == first.json() and saved["bangumi"] == []
+    edit["expected_updated_at"] = t2.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    retry = client.patch(path, headers=me, json=edit)
+    assert retry.status_code == 200
+    assert retry.json()["bangumi"][0]["id"] == "b"
+    assert retry.json()["playlist"][0]["id"] == "a"
+    legacy = client.patch(path, headers=me, json={"bio": "new"}).json()
+    assert datetime.fromisoformat(legacy["updated_at"]) > datetime.fromisoformat(retry.json()["updated_at"])
+    assert legacy["playlist"] == retry.json()["playlist"]
+
+
+def test_profile_invalid_preconditions(client, actors):
+    path, me = ROOT + "/profile/me", actors[0]
+    patch = {"expected_updated_at": utcnow().isoformat(), "bio": "hello"}
+    assert client.patch(path, headers=me, json={**patch, "expect_uninitialized": True}).status_code == 422
+    assert client.patch(path, headers=me, json=patch).status_code == 409
+    assert client.get(path, headers=me).json()["updated_at"] is None
+
+
+def test_profile_versioned_theme_merge(client, actors):
+    path, me = ROOT + "/profile/me", actors[0]
+    initial = client.patch(path, headers=me, json={"theme_config": {
+        "bg_blur": 12, "ambient_effect": "firefly", "visible_modules": {"music": False},
+    }}).json()
+    response = client.patch(path, headers=me, json={
+        "expected_updated_at": initial["updated_at"],
+        "theme_config": {"petals_enabled": False, "visible_modules": {"bangumi": False}},
+    })
+    assert response.status_code == 200
+    theme = response.json()["theme_config"]
+    assert theme["bg_blur"] == 12 and theme["ambient_effect"] == "off"
+    assert theme["visible_modules"] == {**initial["theme_config"]["visible_modules"], "bangumi": False}
+    assert client.get(path, headers=me).json()["theme_config"] == theme
+
+
 def test_theme_personalization(client, actors):
     path = ROOT + "/profile/me"
 
@@ -511,6 +579,41 @@ def test_site_config_and_broadcast(client, actors):
         assert client.patch(ROOT + "/admin/site-config", headers=admin, json=invalid).status_code == 422
 
 
+def test_category_patch_stale_tab_and_partial_retry(client, actors, monkeypatch):
+    _, _, admin = actors
+    listing = ROOT + "/categories?include_disabled=true"
+    tab_a = client.get(listing, headers=admin).json()["items"][0]
+    tab_b = client.get(listing, headers=admin).json()["items"][0]
+    assert tab_a == tab_b and tab_a["is_enabled"] is True
+    path = f"{ROOT}/admin/categories/{tab_a['id']}"
+    t0 = datetime.fromisoformat(tab_b["updated_at"])
+    monkeypatch.setattr("app.routers.blogs.utcnow", lambda: t0)
+    disabled = client.patch(path, headers=admin, json={
+        "is_enabled": False, "expected_updated_at": t0.astimezone(timezone(timedelta(hours=8))).isoformat(),
+    })
+    assert disabled.status_code == 200
+    t1 = datetime.fromisoformat(disabled.json()["updated_at"])
+    assert t1 > t0 and disabled.json()["is_enabled"] is False
+
+    edit = {"description": "更新说明", "expected_updated_at": tab_a["updated_at"]}
+    stale = client.patch(path, headers=admin, json=edit)
+    assert stale.status_code == 409
+    items = client.get(listing, headers=admin).json()["items"]
+    saved = next(item for item in items if item["id"] == tab_a["id"])
+    assert saved["is_enabled"] is False and saved["description"] == tab_a["description"]
+    assert datetime.fromisoformat(saved["updated_at"]) == t1
+
+    edit["expected_updated_at"] = t1.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    retry = client.patch(path, headers=admin, json=edit)
+    assert retry.status_code == 200
+    assert retry.json()["description"] == edit["description"]
+    assert retry.json()["is_enabled"] is False
+    assert datetime.fromisoformat(retry.json()["updated_at"]) > t1
+
+    legacy = client.patch(path, headers=admin, json={"description": "兼容旧版"})
+    assert legacy.status_code == 200 and legacy.json()["is_enabled"] is False
+
+
 def test_categories_crud(client, actors):
     me, _, admin = actors
     seeded = client.get(ROOT + "/categories").json()
@@ -566,6 +669,32 @@ def test_rss_and_sitemap(client, actors):
         assert expected in sm.text
     for excluded in ("/authors", "pub-locked", "team-1", "priv-1", "draft-1", "/u/1002"):
         assert excluded not in sm.text
+
+
+def test_password_summary_provenance(client, actors):
+    me, other, _ = actors
+    post = create(client, me, password="pw", content_md="Original body")
+    path = f"{ROOT}/{post['id']}"
+
+    def check_detail(expected_summary, *, auto):
+        author = client.get(path, headers=me).json()
+        assert author["summary"] == expected_summary
+        assert author["summary_is_auto"] is auto
+        assert author["summary_confirmed"] is True
+        for headers in ({}, other):
+            locked = client.get(path, headers=headers).json()
+            assert locked["is_unlocked"] is False
+            assert locked["summary"] == ("" if auto else expected_summary)
+            assert locked["summary_is_auto"] is None
+            assert locked["summary_confirmed"] is None
+
+    check_detail("Original body", auto=True)
+    assert client.patch(path, headers=me, json={"content_md": "**Updated** body"}).status_code == 200
+    check_detail("Updated body", auto=True)
+    assert client.patch(path, headers=me, json={"summary": "Public teaser"}).status_code == 200
+    check_detail("Public teaser", auto=False)
+    assert client.patch(path, headers=me, json={"summary": ""}).status_code == 200
+    check_detail("Updated body", auto=True)
 
 
 def test_post_password_protection(client, actors):
@@ -767,6 +896,7 @@ def test_b1_b2_password_summary_and_search_protection(client, actors):
     token = client.post(f"{ROOT}/{auto_post['id']}/unlock", headers=other, json={"password": "pw1"}).json()["unlock_token"]
     unlocked = client.get(f"{ROOT}/{auto_post['id']}", headers={**other, "X-Post-Unlock-Token": token}).json()
     assert unlocked["summary"] == "TopSecretAutoPhrase inside body only"
+    assert unlocked["summary_is_auto"] is None and unlocked["summary_confirmed"] is None
     assert unlocked["content_md"] == "TopSecretAutoPhrase inside body only"
 
     # Author sees own auto-summary in list, random, and detail.
@@ -971,3 +1101,316 @@ def test_m13_upgrade_delete_before_read_does_not_reseed(client, actors):
     assert client.get(ROOT + "/categories").json()["items"] == []
     assert client.get(ROOT + "/categories?include_disabled=true", headers=admin).json()["items"] == []
     assert client.post(ROOT, headers=me, json={"title": "Blocked", "category": "算法笔记"}).status_code == 422
+
+
+def test_pass2_m4_moderate_preserves_unlock_and_m5_about_md_ref_count(client, actors):
+    me, _, admin = actors
+    post = create(client, me, "public", slug="mod-secret", content_md="Admin unlocked content", password="pw")
+    token = client.post(f"{ROOT}/{post['id']}/unlock", headers=admin, json={"password": "pw"}).json()["unlock_token"]
+    mod = client.patch(
+        f"{ROOT}/{post['id']}/moderate",
+        headers={**admin, "X-Post-Unlock-Token": token},
+        json={"is_pinned": True, "is_featured": True},
+    )
+    assert mod.status_code == 200
+    data = mod.json()
+    assert data["is_pinned"] is True and data["is_featured"] is True
+    assert data["is_unlocked"] is True and data["content_md"] == "Admin unlocked content"
+
+    # Without unlock token, non-author admin moderation still keeps content locked
+    mod_locked = client.patch(f"{ROOT}/{post['id']}/moderate", headers=admin, json={"is_pinned": False}).json()
+    assert mod_locked["is_unlocked"] is False and mod_locked["content_md"] == ""
+
+    # M5: Image referenced exclusively in profile.about_md counts as ref_count == 1
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    up = client.post(ROOT + "/images", headers=me, files={"file": ("about.png", png, "image/png")}).json()
+    assert client.patch(ROOT + "/profile/me", headers=me, json={"about_md": f"![me]({up['url']})"}).status_code == 200
+    media = client.get(ROOT + "/images/mine", headers=me).json()["items"]
+    matched = [m for m in media if m["id"] == up["id"]]
+    assert len(matched) == 1 and matched[0]["ref_count"] == 1
+
+
+def test_post_optimistic_concurrency(client, actors, monkeypatch):
+    me = actors[0]
+    post = create(client, me, expected_updated_at="2000-01-01T00:00:00Z")
+    path = f"{ROOT}/{post['id']}"
+    original = datetime.fromisoformat(post["updated_at"])
+    monkeypatch.setattr("app.blog_service.utcnow", lambda: original)
+
+    def edit(body, stamp):
+        return client.patch(path, headers=me, json={"content_md": body, "expected_updated_at": stamp})
+
+    first = edit("edit A", original.replace(tzinfo=None).isoformat())
+    assert first.status_code == 200
+    fresh = datetime.fromisoformat(first.json()["updated_at"])
+    assert fresh == original + timedelta(microseconds=1)
+    stale = edit("edit B", post["updated_at"])
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "文章已被其他标签页或设备更新，请刷新并合并后再保存"
+    assert client.get(path, headers=me).json()["content_md"] == "edit A"
+    retry = edit("edit B", fresh.astimezone(timezone(timedelta(hours=8))).isoformat())
+    assert retry.status_code == 200 and retry.json()["content_md"] == "edit B"
+    assert datetime.fromisoformat(retry.json()["updated_at"]) > fresh
+    legacy = client.patch(path, headers=me, json={"content_md": "legacy"})
+    assert legacy.status_code == 200 and legacy.json()["content_md"] == "legacy"
+
+
+@pytest.mark.parametrize("naive", [False, True])
+def test_delete_post_optimistic_concurrency(client, actors, naive):
+    me, other, _ = actors
+    draft = create(client, me, "draft")
+    path = f"{ROOT}/{draft['id']}"
+    published = client.patch(path, headers=me, json={"visibility": "public", "content_md": "新版"})
+    assert published.status_code == 200
+    current = datetime.fromisoformat(published.json()["updated_at"])
+    assert current > datetime.fromisoformat(draft["updated_at"])
+
+    stale = {"expected_updated_at": draft["updated_at"]}
+    assert client.delete(path, headers=other, params=stale).status_code == 403
+    conflict = client.delete(path, headers=me, params=stale)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "文章已在其他标签页或设备更新，请刷新并核对最新内容后再删除"
+    remaining = client.get(path)
+    assert remaining.status_code == 200 and remaining.json()["content_md"] == "新版"
+
+    stamp = current.replace(tzinfo=None) if naive else current.astimezone(timezone(timedelta(hours=8)))
+    assert client.delete(path, headers=me, params={"expected_updated_at": stamp.isoformat()}).status_code == 200
+    assert client.get(path, headers=me).status_code == 404
+
+
+def test_delete_post_without_version(client, actors):
+    me = actors[0]
+    post = create(client, me, "draft")
+    assert client.delete(f"{ROOT}/{post['id']}", headers=me).status_code == 200
+
+
+def test_legacy_summary_migration():
+    from pathlib import Path
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, inspect
+
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    scripts = ScriptDirectory.from_config(config)
+    migration = scripts.get_revision("0020_blog_legacy_summary_provenance").module
+    with create_engine("sqlite://").begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        conn.exec_driver_sql("CREATE TABLE blog_posts (id INTEGER PRIMARY KEY, summary TEXT, content_md TEXT)")
+        conn.exec_driver_sql("INSERT INTO blog_posts VALUES (?, ?, ?)", [
+            (1, "Title link", "# Title\n[link](url)"),
+            (2, "Uncertain", "New body"),
+            (3, "# Title **bold**", "# Title\n **bold**"),
+            (4, "  ", "Body"),
+            (5, "Old excerpt", "Changed"),
+            (6, "linkurl", "[link](url)"),
+        ])
+        scripts.get_revision("0018_blog_summary_is_auto").module.upgrade()
+        conn.exec_driver_sql("ALTER TABLE blog_posts ADD COLUMN password_hash VARCHAR(255)")
+        conn.exec_driver_sql("UPDATE blog_posts SET summary_is_auto = true WHERE id = 5")
+        conn.exec_driver_sql("UPDATE blog_posts SET password_hash = 'locked' WHERE id = 2")
+        for attempt in range(2):
+            migration.upgrade()
+            assert conn.exec_driver_sql(
+                "SELECT summary_is_auto, summary_confirmed FROM blog_posts ORDER BY id"
+            ).all() == [(1, 1), (0, 0), (1, 1), (1, 1), (1, 1), (1, 1)]
+            migration.downgrade()
+            assert "summary_confirmed" not in {c["name"] for c in inspect(conn).get_columns("blog_posts")}
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_legacy_summary_password_protection(client, actors, auto):
+    me, other, _ = actors
+    teaser = "LegacyExcerpt" if auto else "UncertainTeaser"
+    post = create(client, me, content_md=teaser if auto else "Changed body", summary=teaser)
+    path = f"{ROOT}/{post['id']}"
+    with SessionLocal() as db:
+        row = db.get(BlogPost, post["id"])
+        row.summary_is_auto = auto
+        row.summary_confirmed = auto
+        db.commit()
+
+    protected = client.patch(path, headers=me, json={"password": "pw"}).json()
+    assert protected["summary"] == teaser
+    assert protected["summary_is_auto"] is auto and protected["summary_confirmed"] is auto
+    assert client.get(ROOT).json()["items"][0]["summary"] == ""
+    assert client.get(path).json()["summary"] == ""
+    assert client.get(ROOT, params={"q": teaser}).json()["total"] == 0
+    assert client.get(ROOT, headers=me, params={"q": teaser}).json()["items"][0]["summary"] == teaser
+    token = client.post(path + "/unlock", headers=other, json={"password": "pw"}).json()["unlock_token"]
+    assert client.get(path, headers={**other, "X-Post-Unlock-Token": token}).json()["summary"] == teaser
+
+    assert client.patch(path, headers=me, json={"summary": teaser}).status_code == 200
+    with SessionLocal() as db:
+        row = db.get(BlogPost, post["id"])
+        assert row.summary_confirmed and row.summary_is_auto == auto
+    expected = "" if auto else teaser
+    assert client.get(ROOT).json()["items"][0]["summary"] == expected
+    assert client.get(path).json()["summary"] == expected
+    assert client.get(ROOT, params={"q": teaser}).json()["total"] == (0 if auto else 1)
+
+
+def probe_post_lock_at_commit(monkeypatch, post_id):
+    from sqlalchemy.exc import OperationalError
+
+    commits = []
+    commit = SessionLocal.class_.commit
+
+    def checked_commit(db):
+        with SessionLocal() as probe, pytest.raises(OperationalError) as blocked:
+            probe.scalar(select(BlogPost.id).where(BlogPost.id == post_id).with_for_update(nowait=True))
+        assert blocked.value.orig.sqlstate == "55P03"  # lock_not_available
+        commits.append(db.get_transaction())
+        return commit(db)
+
+    monkeypatch.setattr(SessionLocal.class_, "commit", checked_commit)
+    return commits
+
+
+def test_category_initialization_keeps_post_locked(client, actors, monkeypatch):
+    me = actors[0]
+    post = create(client, me, category="题解")
+    with SessionLocal() as db:
+        db.execute(text("DELETE FROM system_settings WHERE key = 'blog_categories_seeded'"))
+        db.commit()
+
+    commits = probe_post_lock_at_commit(monkeypatch, post["id"])
+    path = f"{ROOT}/{post['id']}"
+    payload = {"category": "算法笔记", "expected_updated_at": post["updated_at"]}
+    response = client.patch(path, headers=me, json=payload)
+    assert response.status_code == 200 and response.json()["category"] == "算法笔记"
+    assert client.patch(path, headers=me, json={**payload, "category": "题解"}).status_code == 409
+    assert len(commits) == 1
+
+
+def test_site_settings_initialization_keeps_post_locked(client, actors, monkeypatch):
+    from app.models import BlogSiteSettings
+
+    post = create(client, actors[0])
+    with SessionLocal() as db:
+        assert db.get(BlogSiteSettings, 1) is None
+
+    commits = probe_post_lock_at_commit(monkeypatch, post["id"])
+    response = client.post(f"{ROOT}/{post['id']}/comments", headers=actors[1], json={"content": "Hello"})
+    assert response.status_code == 201
+    assert len(commits) == 1
+    with SessionLocal() as db:
+        assert db.get(BlogSiteSettings, 1) is not None
+        assert db.get(BlogPost, post["id"], with_for_update={"nowait": True}).comment_count == 1
+
+
+def test_list_comments_holds_shared_post_lock(client, actors, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    import app.blog_service as blog_service
+
+    me, other, _ = actors
+    post = create(client, me)
+    assert client.post(f"{ROOT}/{post['id']}/comments", headers=other, json={"content": "Public note"}).status_code == 201
+
+    lock_checked = []
+    real_authors = blog_service.authors
+
+    def checked_authors(db, user_ids):
+        # While list_comments is retrieving comments and authors, a concurrent exclusive lock
+        # (such as changing the post to private) MUST be blocked by the shared row lock,
+        # while a concurrent shared read lock MUST still succeed.
+        with SessionLocal() as probe:
+            with pytest.raises(OperationalError) as blocked:
+                probe.scalar(select(BlogPost.id).where(BlogPost.id == post["id"]).with_for_update(nowait=True))
+            assert blocked.value.orig.sqlstate == "55P03"
+            probe.rollback()
+            assert probe.scalar(
+                select(BlogPost.id).where(BlogPost.id == post["id"]).with_for_update(read=True, nowait=True)
+            ) == post["id"]
+        lock_checked.append(True)
+        return real_authors(db, user_ids)
+
+    monkeypatch.setattr(blog_service, "authors", checked_authors)
+    res = client.get(f"{ROOT}/{post['id']}/comments")
+    assert res.status_code == 200 and res.json()["total"] == 1
+    assert lock_checked == [True]
+    monkeypatch.undo()
+
+    assert client.patch(f"{ROOT}/{post['id']}", headers=me, json={"visibility": "private"}).status_code == 200
+    assert client.get(f"{ROOT}/{post['id']}/comments").status_code == 404
+
+
+def test_delete_category_optimistic_concurrency(client, actors):
+    _, _, admin = actors
+    created = client.post(
+        f"{ROOT}/admin/categories",
+        headers=admin,
+        json={"name": "临时分类", "slug": "temp-cat", "description": "v0"},
+    )
+    assert created.status_code == 201
+    cat = created.json()
+    cat_id = cat["id"]
+    renamed = client.patch(
+        f"{ROOT}/admin/categories/{cat_id}",
+        headers=admin,
+        json={"name": "已改名分类", "expected_updated_at": cat["updated_at"]},
+    )
+    assert renamed.status_code == 200
+    fresh_updated = renamed.json()["updated_at"]
+    assert fresh_updated != cat["updated_at"]
+
+    stale_del = client.delete(
+        f"{ROOT}/admin/categories/{cat_id}",
+        headers=admin,
+        params={"expected_updated_at": cat["updated_at"]},
+    )
+    assert stale_del.status_code == 409
+    names = [c["name"] for c in client.get(f"{ROOT}/categories", headers=admin, params={"include_disabled": True}).json()["items"]]
+    assert "已改名分类" in names
+
+    ok_del = client.delete(
+        f"{ROOT}/admin/categories/{cat_id}",
+        headers=admin,
+        params={"expected_updated_at": fresh_updated},
+    )
+    assert ok_del.status_code == 200
+
+    legacy = client.post(
+        f"{ROOT}/admin/categories",
+        headers=admin,
+        json={"name": "旧接口删除", "slug": "legacy-del-cat"},
+    )
+    assert legacy.status_code == 201
+    assert client.delete(f"{ROOT}/admin/categories/{legacy.json()['id']}", headers=admin).status_code == 200
+
+
+def test_site_config_optimistic_concurrency(client, actors, monkeypatch):
+    _, _, admin = actors
+    initial = client.get(f"{ROOT}/site-config")
+    assert initial.status_code == 200
+    base_stamp = datetime.fromisoformat(initial.json()["updated_at"])
+    monkeypatch.setattr("app.routers.blogs.utcnow", lambda: base_stamp)
+
+    first = client.patch(
+        f"{ROOT}/admin/site-config",
+        headers=admin,
+        json={"site_title": "站点标题 B", "expected_updated_at": initial.json()["updated_at"]},
+    )
+    assert first.status_code == 200
+    fresh = datetime.fromisoformat(first.json()["updated_at"])
+    assert fresh == base_stamp + timedelta(microseconds=1)
+
+    stale = client.patch(
+        f"{ROOT}/admin/site-config",
+        headers=admin,
+        json={"site_title": "站点标题 A", "expected_updated_at": initial.json()["updated_at"]},
+    )
+    assert stale.status_code == 409
+    assert client.get(f"{ROOT}/site-config").json()["site_title"] == "站点标题 B"
+
+    retry = client.patch(
+        f"{ROOT}/admin/site-config",
+        headers=admin,
+        json={"site_title": "站点标题 A", "expected_updated_at": fresh.isoformat()},
+    )
+    assert retry.status_code == 200 and retry.json()["site_title"] == "站点标题 A"
+    assert datetime.fromisoformat(retry.json()["updated_at"]) > fresh
+
+    legacy = client.patch(f"{ROOT}/admin/site-config", headers=admin, json={"site_subtitle": "无版本兼容"})
+    assert legacy.status_code == 200 and legacy.json()["site_subtitle"] == "无版本兼容"

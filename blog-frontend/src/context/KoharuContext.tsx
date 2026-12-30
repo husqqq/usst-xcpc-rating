@@ -10,7 +10,7 @@ import {
   useRef, useState,
   type ReactNode,
 } from 'react'
-import type { BlogProfile, BlogThemeConfig, ClickEffectMode, PlaylistItem } from '../types'
+import type { BlogProfile, BlogProfilePatch, BlogThemeConfig, ClickEffectMode, PlaylistItem } from '../types'
 
 export type MotionLevel = 'lively' | 'subtle' | 'reduced'
 
@@ -26,7 +26,7 @@ interface KoharuContextValue {
   profileSaving: boolean
   syncFromProfile: (profile: BlogProfile, options?: ReaderSave) => void
   commitProfilePatch: (
-    patch: Partial<BlogProfile>,
+    patch: BlogProfilePatch,
     savedFields: readonly ReaderField[],
     savedVersion: number,
   ) => Promise<BlogProfile | null>
@@ -169,7 +169,7 @@ function readReader(key: string): StoredReader {
 
 export function KoharuProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState<boolean>(() => readStorage<string>('koharu_dark', '0') === '1')
-  const { user, myProfile, sessionVersion, getSessionVersion, applyProfileForSession } = useAuth()
+  const { user, myProfile, sessionVersion, getSessionVersion, getActiveToken, applyProfileForSession } = useAuth()
   const activeUserIdRef = useRef<number | null>(user?.id ?? null)
   activeUserIdRef.current = user?.id ?? null
   const key = 'koharu_reader_' + (user?.id ?? 'guest')
@@ -238,11 +238,12 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
   const [, setQueueTick] = useState(0)
   const profileSaving = (sessionQueuesRef.current.get(sessionVersion)?.pending ?? 0) > 0
   const commitProfilePatch = useCallback((
-    patch: Partial<BlogProfile>,
+    patch: BlogProfilePatch,
     savedFields: readonly ReaderField[],
     savedVersion: number,
   ): Promise<BlogProfile | null> => {
     const startSession = getSessionVersion()
+    const startToken = getActiveToken()
     let entry = sessionQueuesRef.current.get(startSession)
     if (!entry) {
       entry = { chain: Promise.resolve(), pending: 0 }
@@ -255,8 +256,8 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
       let updated: BlogProfile
       try {
         updated = Object.keys(patch).length
-          ? await api.updateMyBlogProfile(patch)
-          : await api.getMyBlogProfile()
+          ? await api.updateMyBlogProfile(patch, startToken, startSession)
+          : await api.getMyBlogProfile(startToken, startSession)
       } catch (err) {
         if (startSession !== getSessionVersion()) return null
         throw err
@@ -275,7 +276,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
       if (startSession === getSessionVersion()) setQueueTick(t => t + 1)
     })
     return task
-  }, [getSessionVersion, syncFromProfile, applyProfileForSession])
+  }, [getSessionVersion, getActiveToken, syncFromProfile, applyProfileForSession])
   const profile = myProfile?.user_id === user?.id ? myProfile : null
   const saved = profile?.theme_config
   useEffect(() => {

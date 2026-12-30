@@ -47,6 +47,7 @@ function normalizeAnalyticsPath(rawPath: string): string {
   if (STATIC_ANALYTICS_PATHS.has(path)) return path
   if (path === '/u' || path.startsWith('/u/')) return '/u/:author'
   if (path.startsWith('/post/')) return '/post/:slug'
+  if (path.startsWith('/write/')) return '/write/:id'
   if (path.startsWith('/edit/')) return '/edit/:id'
   return '/other'
 }

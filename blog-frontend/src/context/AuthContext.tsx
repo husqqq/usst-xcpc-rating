@@ -1,5 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, getStoredToken, setStoredToken } from '../api'
+import {
+  api,
+  bindApiSession,
+  clearAllPostUnlockTokens,
+  getStoredToken,
+  registerSessionDriftHandler,
+  setStoredToken,
+  TOKEN_KEY,
+} from '../api'
 import type { BlogProfile, UserSummary } from '../types'
 
 interface AuthContextValue {
@@ -17,6 +25,8 @@ interface AuthContextValue {
   avatarUploading: boolean
   uploadAvatar: (file: File) => Promise<UserSummary | null>
   getSessionVersion: () => number
+  getActiveToken: () => string | null
+  verifyActiveSession: () => boolean
   applyProfileForSession: (profile: BlogProfile, sessionVersion: number) => boolean
 }
 
@@ -35,6 +45,8 @@ const AuthContext = createContext<AuthContextValue>({
   avatarUploading: false,
   uploadAvatar: async () => null,
   getSessionVersion: () => 0,
+  getActiveToken: () => null,
+  verifyActiveSession: () => true,
   applyProfileForSession: () => false,
 })
 
@@ -49,10 +61,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authAttemptRef = useRef(0)
   const loginAttemptRef = useRef(0)
   const activeUserIdRef = useRef<number | null>(null)
+  const activeTokenRef = useRef<string | null>(null)
+  const observedTokenRef = useRef<string | null>(getStoredToken())
+  const sessionReadyRef = useRef(false)
   const profileRequest = useRef(0)
   const avatarUploadingSessionsRef = useRef(new Set<number>())
   const [, setAvatarTick] = useState(0)
   const avatarUploading = avatarUploadingSessionsRef.current.has(sessionVersion)
+
+  const syncBoundSession = useCallback(
+    (token: string | null, observedToken: string | null, version: number, ready: boolean) => {
+      activeTokenRef.current = token
+      observedTokenRef.current = observedToken
+      sessionReadyRef.current = ready
+      bindApiSession(token, observedToken, version, ready)
+    },
+    []
+  )
 
   const bumpSessionVersion = useCallback(() => {
     const next = ++sessionVersionRef.current
@@ -61,21 +86,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const getSessionVersion = useCallback(() => sessionVersionRef.current, [])
+  const getActiveToken = useCallback(() => activeTokenRef.current, [])
+
+  const verifyActiveSession = useCallback(() => {
+    return sessionReadyRef.current && getStoredToken() === activeTokenRef.current
+  }, [])
 
   const uploadAvatar = useCallback(async (file: File): Promise<UserSummary | null> => {
     const startSession = sessionVersionRef.current
+    const startToken = activeTokenRef.current
     if (avatarUploadingSessionsRef.current.has(startSession)) return null
     avatarUploadingSessionsRef.current.add(startSession)
     setAvatarTick(t => t + 1)
     try {
       let updated: UserSummary
       try {
-        updated = await api.uploadAvatar(file)
+        updated = await api.uploadAvatar(file, startToken, startSession)
       } catch (err) {
         if (startSession !== sessionVersionRef.current) return null
         throw err
       }
-      if (startSession !== sessionVersionRef.current || activeUserIdRef.current !== updated.id) {
+      if (
+        startSession !== sessionVersionRef.current ||
+        activeUserIdRef.current !== updated.id ||
+        getStoredToken() !== startToken
+      ) {
         return null
       }
       setUser(prev => prev?.id === updated.id ? updated : prev)
@@ -99,10 +134,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshMyProfile = useCallback(async () => {
     const request = ++profileRequest.current
     const session = sessionVersionRef.current
+    const capturedToken = activeTokenRef.current
     setProfileLoading(true)
     try {
-      const profile = getStoredToken() ? await api.getMyBlogProfile() : null
-      if (request === profileRequest.current && session === sessionVersionRef.current) {
+      const profile = capturedToken && getStoredToken() === capturedToken
+        ? await api.getMyBlogProfile(capturedToken, session, true)
+        : null
+      if (
+        request === profileRequest.current &&
+        session === sessionVersionRef.current &&
+        getStoredToken() === capturedToken
+      ) {
         setMyProfile(profile)
       }
     } catch {
@@ -114,54 +156,138 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const refreshMe = useCallback(async () => {
-    const attempt = ++authAttemptRef.current
-    if (!getStoredToken()) {
-      if (activeUserIdRef.current !== null) bumpSessionVersion()
+  const invalidateActiveSession = useCallback(
+    (nextObservedToken: string | null, clearLoading = false) => {
+      ++loginAttemptRef.current
       ++profileRequest.current
+      const nextVersion = bumpSessionVersion()
+      clearAllPostUnlockTokens()
       activeUserIdRef.current = null
-      setProfileLoading(false)
       setUser(null)
       setMyProfile(null)
-      setLoading(false)
-      return
+      setProfileLoading(false)
+      if (!nextObservedToken) {
+        syncBoundSession(null, null, nextVersion, true)
+        if (clearLoading) setLoading(false)
+      } else {
+        syncBoundSession(null, nextObservedToken, nextVersion, false)
+        setLoading(true)
+      }
+      return nextVersion
+    },
+    [bumpSessionVersion, syncBoundSession]
+  )
+
+  const refreshMe = useCallback(async () => {
+    const attempt = ++authAttemptRef.current
+    const capturedToken = getStoredToken()
+    const hadActiveSession = activeUserIdRef.current !== null || activeTokenRef.current !== null
+    // Centralize token-transition invalidation across EVERY refresh entry point (direct refreshMe or storage event):
+    // if storage already switched away from the active authenticated token, synchronously clear previous identity,
+    // bump sessionVersion, and wipe unlock tokens BEFORE recording observedToken or awaiting /auth/me.
+    if (hadActiveSession && capturedToken !== activeTokenRef.current) {
+      invalidateActiveSession(capturedToken, !capturedToken)
+      if (!capturedToken) return
+    } else {
+      observedTokenRef.current = capturedToken
+      bindApiSession(activeTokenRef.current, capturedToken, sessionVersionRef.current, sessionReadyRef.current)
+      if (!capturedToken) {
+        ++profileRequest.current
+        activeUserIdRef.current = null
+        syncBoundSession(null, null, sessionVersionRef.current, true)
+        setProfileLoading(false)
+        setUser(null)
+        setMyProfile(null)
+        setLoading(false)
+        return
+      }
     }
     try {
-      const me = await api.getMe()
-      if (attempt !== authAttemptRef.current) return
-      if (activeUserIdRef.current !== me.id) {
-        bumpSessionVersion()
+      const me = await api.getMe(capturedToken)
+      // Reject stale responses if another auth transition happened or storage changed since request started.
+      if (attempt !== authAttemptRef.current || getStoredToken() !== capturedToken) return
+      let version = sessionVersionRef.current
+      if (activeUserIdRef.current !== me.id || activeTokenRef.current !== capturedToken) {
+        const hadOtherUser = activeUserIdRef.current !== null && activeUserIdRef.current !== me.id
+        if (hadOtherUser) clearAllPostUnlockTokens()
+        version = bumpSessionVersion()
         activeUserIdRef.current = me.id
       }
+      syncBoundSession(capturedToken, capturedToken, version, true)
       setUser(me)
       await refreshMyProfile()
     } catch (err) {
-      if (attempt !== authAttemptRef.current || (err as { status?: number })?.status !== 401) return
-      bumpSessionVersion()
+      if (attempt !== authAttemptRef.current || getStoredToken() !== capturedToken) return
+      if ((err as { status?: number })?.status !== 401) {
+        // Keep observedToken recorded so subsequent GETs do not trigger an unbounded refresh loop,
+        // while keeping sessionReady=false so authenticated mutations remain rejected.
+        if (activeTokenRef.current !== capturedToken) {
+          syncBoundSession(null, capturedToken, sessionVersionRef.current, false)
+        }
+        return
+      }
+      const nextVersion = bumpSessionVersion()
+      clearAllPostUnlockTokens()
       ++profileRequest.current
       activeUserIdRef.current = null
+      syncBoundSession(null, null, nextVersion, true)
       setProfileLoading(false)
-      setStoredToken(null)
+      if (getStoredToken() === capturedToken) {
+        setStoredToken(null)
+      }
       setUser(null)
       setMyProfile(null)
     } finally {
       if (attempt === authAttemptRef.current) setLoading(false)
     }
-  }, [refreshMyProfile, bumpSessionVersion])
+  }, [refreshMyProfile, bumpSessionVersion, syncBoundSession, invalidateActiveSession])
+
+  const handleStorageTransition = useCallback(() => {
+    const nextToken = getStoredToken()
+    // Deduplicate: if this exact token was already observed (settled, in-flight, or failed transiently),
+    // do not re-trigger refreshMe on every unrelated GET.
+    if (nextToken === observedTokenRef.current) {
+      return
+    }
+    // Always invalidate any in-flight refresh or login on a real token transition.
+    ++authAttemptRef.current
+    invalidateActiveSession(nextToken, !nextToken)
+    if (!nextToken) return
+    void refreshMe()
+  }, [invalidateActiveSession, refreshMe])
 
   useEffect(() => {
+    const unregister = registerSessionDriftHandler(handleStorageTransition)
+    return unregister
+  }, [handleStorageTransition])
+
+  useEffect(() => {
+    bindApiSession(activeTokenRef.current, observedTokenRef.current, sessionVersionRef.current, sessionReadyRef.current)
     void refreshMe()
   }, [refreshMe])
+
+  // Synchronize sign-in / sign-out / account switches initiated in other tabs.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_KEY || e.key === null) {
+        handleStorageTransition()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [handleStorageTransition])
 
   const login = async (username: string, password: string) => {
     const loginAttempt = ++loginAttemptRef.current
     const res = await api.login(username, password)
     if (loginAttempt !== loginAttemptRef.current) return
     ++authAttemptRef.current
-    bumpSessionVersion()
+    const nextVersion = bumpSessionVersion()
+    clearAllPostUnlockTokens()
     activeUserIdRef.current = res.user.id
-    setLoading(false)
     setStoredToken(res.access_token)
+    syncBoundSession(res.access_token, res.access_token, nextVersion, true)
+    setLoading(false)
     setUser(res.user)
     setMyProfile(null)
     await refreshMyProfile()
@@ -174,12 +300,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = () => {
     ++loginAttemptRef.current
     ++authAttemptRef.current
-    bumpSessionVersion()
+    const nextVersion = bumpSessionVersion()
+    clearAllPostUnlockTokens()
     activeUserIdRef.current = null
+    setStoredToken(null)
+    syncBoundSession(null, null, nextVersion, true)
     setLoading(false)
     ++profileRequest.current
     setProfileLoading(false)
-    setStoredToken(null)
     setUser(null)
     setMyProfile(null)
   }
@@ -189,7 +317,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user, myProfile, profileLoading: loading || profileLoading, loading,
         login, updateUser, logout, refreshMe, refreshMyProfile, setMyProfile,
-        sessionVersion, avatarUploading, uploadAvatar, getSessionVersion, applyProfileForSession,
+        sessionVersion, avatarUploading, uploadAvatar, getSessionVersion, getActiveToken,
+        verifyActiveSession, applyProfileForSession,
       }}
     >
       {children}

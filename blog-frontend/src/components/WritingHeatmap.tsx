@@ -1,16 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useCallback } from 'react'
 import { api } from '../api'
+import { useRequest } from './Pagination'
 
 const colors = ['hsl(var(--muted))', '#ffd1df', '#ffa5bf', '#f779a2', '#da4278']
 
 export function WritingHeatmap({ author }: { author?: string }) {
-  const [activity, setActivity] = useState<Awaited<ReturnType<typeof api.activity>>>()
-  useEffect(() => {
-    let alive = true
-    setActivity(undefined)
-    api.activity(author).then(data => { if (alive) setActivity(data) }).catch(() => {})
-    return () => { alive = false }
-  }, [author])
+  const { data: activity } = useRequest(useCallback(() => api.activity(author), [author]))
   if (!activity) return null
   const counts = new Map(activity.days.map(day => [day.date, day.count]))
   // Use UTC midnights as calendar labels after converting today to Shanghai time.

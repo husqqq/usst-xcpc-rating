@@ -1,7 +1,7 @@
 import { useKoharu } from '../context/KoharuContext'
 import { ArticleTools, Discovery } from '../components/ArticleTools'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowRight,
@@ -34,35 +34,50 @@ import { useSiteConfig } from '../context/SiteConfigContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import type { BlogAuthorSpaceResponse, BlogComment, BlogPostDetail } from '../types'
 
-function getStoredUnlockToken(slug?: string, postId?: number): string | null {
-  try {
-    if (slug) {
-      const bySlug = sessionStorage.getItem(`koharu_unlock_${slug}`)
-      if (bySlug) return bySlug
-    }
-    if (postId !== undefined) {
-      const byId = sessionStorage.getItem(`koharu_unlock_id_${postId}`)
-      if (byId) return byId
-    }
-    return null
-  } catch {
-    return null
-  }
+function unlockKeyPrefix(viewerScope: string): string {
+  return `koharu_unlock_${viewerScope}_`
 }
 
-function storeUnlockToken(token: string, slug?: string, postId?: number): void {
+function collectStoredUnlockTokens(viewerScope: string, slug?: string, postId?: number): string[] {
+  const seen = new Set<string>()
+  const tokens: string[] = []
+  const prefix = unlockKeyPrefix(viewerScope)
   try {
-    if (slug) sessionStorage.setItem(`koharu_unlock_${slug}`, token)
-    if (postId !== undefined) sessionStorage.setItem(`koharu_unlock_id_${postId}`, token)
+    const keys: string[] = []
+    if (postId !== undefined) keys.push(`${prefix}id_${postId}`)
+    if (slug) keys.push(`${prefix}${slug}`)
+    for (const k of keys) {
+      const val = sessionStorage.getItem(k)
+      if (val && !seen.has(val)) {
+        seen.add(val)
+        tokens.push(val)
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return tokens
+}
+
+function getStoredUnlockToken(viewerScope: string, slug?: string, postId?: number): string | null {
+  return collectStoredUnlockTokens(viewerScope, slug, postId)[0] ?? null
+}
+
+function storeUnlockToken(viewerScope: string, token: string, slug?: string, postId?: number): void {
+  const prefix = unlockKeyPrefix(viewerScope)
+  try {
+    if (slug) sessionStorage.setItem(`${prefix}${slug}`, token)
+    if (postId !== undefined) sessionStorage.setItem(`${prefix}id_${postId}`, token)
   } catch {
     // ignore
   }
 }
 
-function clearStoredUnlockToken(slug?: string, postId?: number): void {
+function clearStoredUnlockToken(viewerScope: string, slug?: string, postId?: number): void {
+  const prefix = unlockKeyPrefix(viewerScope)
   try {
-    if (slug) sessionStorage.removeItem(`koharu_unlock_${slug}`)
-    if (postId !== undefined) sessionStorage.removeItem(`koharu_unlock_id_${postId}`)
+    if (slug) sessionStorage.removeItem(`${prefix}${slug}`)
+    if (postId !== undefined) sessionStorage.removeItem(`${prefix}id_${postId}`)
   } catch {
     // ignore
   }
@@ -70,21 +85,33 @@ function clearStoredUnlockToken(slug?: string, postId?: number): void {
 
 export function PostDetailPage() {
   const { slug } = useParams<{ slug: string }>()
-  const { user, loading: authLoading } = useAuth()
+  const { sessionVersion, loading: authLoading } = useAuth()
   const viewedRef = useRef(new Set<string>())
-  return <PostContent key={JSON.stringify([slug, user?.id])} viewedRef={viewedRef} authLoading={authLoading} />
+  return <PostContent key={JSON.stringify([slug, sessionVersion])} viewedRef={viewedRef} authLoading={authLoading} />
 }
 
 function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Set<string>>; authLoading: boolean }) {
   const { slug } = useParams()
-  const { user } = useAuth()
+  const { user, getSessionVersion } = useAuth()
+  const viewerScope = user ? `u_${user.id}` : 'anon'
   const { siteConfig } = useSiteConfig()
   const currentPostIdRef = useRef<number | null>(null)
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const { setActiveSpaceTheme } = useKoharu()
   const navigate = useNavigate()
+  const location = useLocation()
+  const initialConflictNotice =
+    (location.state as { conflictNotice?: string } | null)?.conflictNotice ?? null
 
   const [post, setPost] = useState<BlogPostDetail | null>(null)
-  const [unlockToken, setUnlockToken] = useState<string | null>(() => getStoredUnlockToken(slug))
+  const [unlockToken, setUnlockToken] = useState<string | null>(() => {
+    const numericId = slug && /^\d+$/.test(slug) ? Number(slug) : undefined
+    return getStoredUnlockToken(viewerScope, slug, numericId)
+  })
   const [unlockPassword, setUnlockPassword] = useState('')
   const [unlocking, setUnlocking] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
@@ -121,6 +148,7 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
   const [comments, setComments] = useState<BlogComment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(initialConflictNotice)
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -128,22 +156,48 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
     if (!slug || authLoading) return
     window.scrollTo({ top: 0, behavior: 'instant' })
     let alive = true
-    const storedToken = getStoredUnlockToken(slug)
-    setUnlockToken(storedToken)
+    const startSession = getSessionVersion()
+    const numericId = /^\d+$/.test(slug) ? Number(slug) : undefined
+    const initialCandidates = collectStoredUnlockTokens(viewerScope, slug, numericId)
+    const initialToken = initialCandidates[0] ?? null
+    setUnlockToken(initialToken)
     setUnlockPassword('')
     setUnlockError(null)
     setLoading(true)
     setError(null)
     api
-      .getPost(slug, false, storedToken)
-      .then(async (detail) => {
-        if (!alive) return
-        const resolvedToken = storedToken || getStoredUnlockToken(detail.slug, detail.id)
-        if (detail.is_password_protected && !detail.is_unlocked && resolvedToken) {
-          clearStoredUnlockToken(slug, detail.id)
+      .getPost(slug, false, initialToken)
+      .then(async (initialDetail) => {
+        if (!alive || startSession !== getSessionVersion()) return
+        let detail = initialDetail
+        let resolvedToken: string | null = initialToken
+        const tried = new Set<string>(initialToken ? [initialToken] : [])
+        if (detail.is_password_protected && !detail.is_unlocked) {
+          const allCandidates = [
+            ...collectStoredUnlockTokens(viewerScope, detail.slug, detail.id),
+            ...collectStoredUnlockTokens(viewerScope, slug, detail.id),
+          ]
+          for (const candidate of allCandidates) {
+            if (tried.has(candidate)) continue
+            tried.add(candidate)
+            const retried = await api.getPost(slug, false, candidate)
+            if (!alive || startSession !== getSessionVersion()) return
+            detail = retried
+            resolvedToken = candidate
+            if (detail.is_unlocked) break
+          }
+        }
+        if (!alive || startSession !== getSessionVersion()) return
+        if (detail.is_password_protected && !detail.is_unlocked) {
+          if (tried.size > 0) {
+            clearStoredUnlockToken(viewerScope, slug, detail.id)
+            clearStoredUnlockToken(viewerScope, detail.slug, detail.id)
+          }
+          resolvedToken = null
           setUnlockToken(null)
         } else if (resolvedToken) {
-          storeUnlockToken(resolvedToken, detail.slug, detail.id)
+          storeUnlockToken(viewerScope, resolvedToken, slug, detail.id)
+          storeUnlockToken(viewerScope, resolvedToken, detail.slug, detail.id)
           setUnlockToken(resolvedToken)
         }
         currentPostIdRef.current = detail.id
@@ -152,7 +206,7 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
         if (!viewedRef.current.has(key)) {
           viewedRef.current.add(key)
           void api.trackPostView(detail.id).then(({ view_count }) => {
-            if (alive && currentPostIdRef.current === detail.id) {
+            if (alive && startSession === getSessionVersion() && currentPostIdRef.current === detail.id) {
               setPost(prev => prev && { ...prev, view_count })
             }
           }).catch(() => { /* Reading remains available if counting fails. */ })
@@ -163,22 +217,24 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
         }
         try {
           const c = await api.listComments(detail.id, resolvedToken)
-          if (alive && currentPostIdRef.current === detail.id) setComments(c.items)
+          if (alive && startSession === getSessionVersion() && currentPostIdRef.current === detail.id) setComments(c.items)
         } catch {
-          if (alive && currentPostIdRef.current === detail.id) setComments([])
+          if (alive && startSession === getSessionVersion() && currentPostIdRef.current === detail.id) setComments([])
         }
       })
       .catch((err) => {
-        if (alive) setError(err instanceof Error ? err.message : '文章不存在或无权查看')
+        if (alive && startSession === getSessionVersion()) {
+          setError(err instanceof Error ? err.message : '文章不存在或无权查看')
+        }
       })
       .finally(() => {
-        if (alive) setLoading(false)
+        if (alive && startSession === getSessionVersion()) setLoading(false)
       })
     return () => {
       alive = false
       currentPostIdRef.current = null
     }
-  }, [slug, user?.id, authLoading, viewedRef])
+  }, [slug, viewerScope, authLoading, viewedRef, getSessionVersion])
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -187,82 +243,164 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
       setUnlockError('请输入访问密码')
       return
     }
+    const startSession = getSessionVersion()
+    const targetPostId = post.id
+    const targetPostSlug = post.slug
     setUnlocking(true)
     setUnlockError(null)
     try {
       const res = await api.unlockPost(slug, unlockPassword)
-      if (!res.unlock_token) {
+      if (!mountedRef.current || startSession !== getSessionVersion() || currentPostIdRef.current !== targetPostId) {
+        return
+      }
+      if (!res.unlocked) {
         setUnlockError('解锁失败，请重试')
         return
       }
-      storeUnlockToken(res.unlock_token, slug, post.id)
-      if (post.slug !== slug) storeUnlockToken(res.unlock_token, post.slug, post.id)
-      setUnlockToken(res.unlock_token)
+      const tokenToUse = res.unlock_token || null
+      if (tokenToUse) {
+        storeUnlockToken(viewerScope, tokenToUse, slug, targetPostId)
+        if (targetPostSlug !== slug) storeUnlockToken(viewerScope, tokenToUse, targetPostSlug, targetPostId)
+      } else {
+        clearStoredUnlockToken(viewerScope, slug, targetPostId)
+        clearStoredUnlockToken(viewerScope, targetPostSlug, targetPostId)
+      }
+      setUnlockToken(tokenToUse)
       const [detail, c] = await Promise.all([
-        api.getPost(slug, false, res.unlock_token),
-        api.listComments(post.id, res.unlock_token).catch(() => ({ items: [] as BlogComment[], total: 0 })),
+        api.getPost(slug, false, tokenToUse),
+        api.listComments(targetPostId, tokenToUse).catch(() => ({ items: [] as BlogComment[], total: 0 })),
       ])
-      if (currentPostIdRef.current !== detail.id) return
+      if (!mountedRef.current || startSession !== getSessionVersion() || currentPostIdRef.current !== detail.id) return
       setPost(detail)
       setComments(c.items)
       setUnlockPassword('')
     } catch (err) {
-      setUnlockError(err instanceof Error ? err.message : '密码错误，请重试')
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        setUnlockError(err instanceof Error ? err.message : '密码错误，请重试')
+      }
     } finally {
-      setUnlocking(false)
+      if (mountedRef.current && startSession === getSessionVersion()) setUnlocking(false)
     }
   }
 
   const headings = useMemo(() => (post ? extractTocHeadings(post.content_md) : []), [post])
 
   const toggleLike = async () => {
-    if (!post) return
+    if (!post || busy) return
     if (!user) return navigate('/login')
     setBusy(true)
+    setActionError(null)
     try {
       const res = await api.toggleLike(post.id)
       if (currentPostIdRef.current !== post.id) return
       setPost((p) => (p ? { ...p, viewer_has_liked: res.liked, like_count: res.like_count } : p))
+    } catch (err) {
+      if (currentPostIdRef.current === post.id) {
+        setActionError(err instanceof Error ? err.message : '点赞操作失败')
+      }
     } finally {
       if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
   const toggleBookmark = async () => {
-    if (!post) return
+    if (!post || busy) return
     if (!user) return navigate('/login')
     setBusy(true)
+    setActionError(null)
     try {
       const res = await api.toggleBookmark(post.id)
       if (currentPostIdRef.current !== post.id) return
       setPost((p) =>
         p ? { ...p, viewer_has_bookmarked: res.bookmarked, bookmark_count: res.bookmark_count } : p
       )
+    } catch (err) {
+      if (currentPostIdRef.current === post.id) {
+        setActionError(err instanceof Error ? err.message : '收藏操作失败')
+      }
     } finally {
       if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
   const moderate = async (patch: { is_pinned?: boolean; is_featured?: boolean }) => {
-    if (!post) return
+    if (!post || busy) return
     setBusy(true)
+    setActionError(null)
     try {
-      const updated = await api.moderatePost(post.id, patch)
-      if (currentPostIdRef.current === post.id) setPost(updated)
+      const updated = await api.moderatePost(post.id, patch, unlockToken)
+      if (currentPostIdRef.current === post.id) {
+        setPost((prev) =>
+          prev && prev.id === updated.id
+            ? { ...prev, is_pinned: updated.is_pinned, is_featured: updated.is_featured }
+            : updated
+        )
+      }
+    } catch (err) {
+      if (currentPostIdRef.current === post.id) {
+        setActionError(err instanceof Error ? err.message : '管理操作失败')
+      }
     } finally {
       if (currentPostIdRef.current === post.id) setBusy(false)
     }
   }
 
   const del = async () => {
-    if (!post || !window.confirm(`确定要删除《${post.title}》吗？`)) return
+    if (!post || busy || !window.confirm(`确定要删除《${post.title}》吗？`)) return
+    const startSession = getSessionVersion()
+    const targetPostId = post.id
     setBusy(true)
+    setActionError(null)
     try {
-      await api.deletePost(post.id)
-      if (currentPostIdRef.current !== post.id) return
+      await api.deletePost(targetPostId, post.updated_at)
+      if (!mountedRef.current || startSession !== getSessionVersion() || currentPostIdRef.current !== targetPostId) return
       navigate('/')
+    } catch (err) {
+      if (!mountedRef.current || startSession !== getSessionVersion() || currentPostIdRef.current !== targetPostId) return
+      const status = (err as { status?: number })?.status
+      if (status === 409) {
+        const conflictMsg = '文章已在其他标签页或设备被更新，页面已刷新为最新版本，请重新核对后再决定是否删除'
+        let refreshed = false
+        try {
+          const latest = await api.getPost(targetPostId, false, unlockToken)
+          if (!mountedRef.current || startSession !== getSessionVersion() || currentPostIdRef.current !== targetPostId) return
+          refreshed = true
+          if (latest.slug !== slug) {
+            if (unlockToken) {
+              storeUnlockToken(viewerScope, unlockToken, latest.slug, latest.id)
+            }
+            navigate(`/post/${encodeURIComponent(latest.slug)}`, {
+              replace: true,
+              state: { conflictNotice: conflictMsg },
+            })
+            return
+          }
+          setPost(latest)
+          if (latest.is_password_protected && !latest.is_unlocked) {
+            setComments([])
+          } else {
+            const c = await api.listComments(latest.id, unlockToken).catch(() => null)
+            if (c && mountedRef.current && startSession === getSessionVersion() && currentPostIdRef.current === latest.id) {
+              setComments(c.items)
+            }
+          }
+        } catch {
+          refreshed = false
+        }
+        if (mountedRef.current && startSession === getSessionVersion() && currentPostIdRef.current === targetPostId) {
+          setActionError(
+            refreshed
+              ? conflictMsg
+              : '文章已在其他标签页或设备被更新，但自动刷新最新版本失败，请手动刷新页面核对后再决定是否删除'
+          )
+        }
+      } else {
+        setActionError(err instanceof Error ? err.message : '删除文章失败')
+      }
     } finally {
-      if (currentPostIdRef.current === post.id) setBusy(false)
+      if (mountedRef.current && startSession === getSessionVersion() && currentPostIdRef.current === targetPostId) {
+        setBusy(false)
+      }
     }
   }
 
@@ -479,6 +617,11 @@ function PostContent({ viewedRef, authLoading }: { viewedRef: React.RefObject<Se
         )}
 
         {/* Action Bar */}
+        {actionError && (
+          <div className="mt-6 rounded-xl border border-rose-400/50 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-500">
+            {actionError}
+          </div>
+        )}
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-5">
           <div className="flex flex-wrap items-center gap-2">
             {post.visibility !== 'draft' && (

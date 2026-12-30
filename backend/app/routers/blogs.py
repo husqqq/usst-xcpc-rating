@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import Date, Text, and_, case, cast, func, or_, select, update
+from sqlalchemy import Date, Text, and_, case, cast, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB, array, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
@@ -61,6 +61,8 @@ def _normalize_analytics_path(raw_path: str) -> str:
         return "/u/:author"
     if path.startswith("/post/"):
         return "/post/:slug"
+    if path.startswith("/write/"):
+        return "/write/:id"
     if path.startswith("/edit/"):
         return "/edit/:id"
     return "/other"
@@ -76,7 +78,7 @@ PageSize = Annotated[int, Query(ge=1, le=100)]
 
 @router.get("/site-config")
 def get_site_config(db: DB):
-    return service.site_config_out(service.get_or_create_site_settings(db))
+    return service.site_config_out(service.get_or_create_site_settings(db, commit=True))
 
 
 @router.patch("/admin/site-config")
@@ -85,10 +87,15 @@ def update_site_config(payload: schema.SiteSettingsPatch, db: DB, user: Admin):
         insert(BlogSiteSettings).values(id=1).on_conflict_do_nothing(index_elements=[BlogSiteSettings.id])
     )
     row = db.scalar(select(BlogSiteSettings).where(BlogSiteSettings.id == 1).with_for_update())
+    values = payload.model_dump(exclude_unset=True)
+    expected_updated_at = values.pop("expected_updated_at", None)
+    current = schema.normalize_utc(row.updated_at) if row.updated_at is not None else None
+    if expected_updated_at is not None and current != expected_updated_at:
+        raise HTTPException(409, "站点全局配置已在其他标签页或设备被更新，请刷新核对后再保存")
+
     old_title = row.broadcast_title
     old_content = row.broadcast_content
     old_enabled = row.broadcast_enabled
-    values = payload.model_dump(exclude_unset=True)
     broadcast_changed = False
     if "broadcast_version" not in payload.model_fields_set:
         new_title = values.get("broadcast_title", old_title)
@@ -103,7 +110,10 @@ def update_site_config(payload: schema.SiteSettingsPatch, db: DB, user: Admin):
         setattr(row, key, value)
     if broadcast_changed:
         row.broadcast_version = BlogSiteSettings.broadcast_version + 1
-    row.updated_at = utcnow()
+    now = utcnow()
+    if current is not None and now <= current:
+        now = current + timedelta(microseconds=1)
+    row.updated_at = now
     db.commit()
     db.refresh(row)
     return service.site_config_out(row)
@@ -111,7 +121,7 @@ def update_site_config(payload: schema.SiteSettingsPatch, db: DB, user: Admin):
 
 @router.get("/categories")
 def list_categories(db: DB, viewer: Viewer, include_disabled: bool = False):
-    service.seed_default_categories(db)
+    service.seed_default_categories(db, commit=True)
     show_disabled = bool(include_disabled and viewer and viewer.role == "admin")
     stmt = select(BlogCategory)
     if not show_disabled:
@@ -138,29 +148,44 @@ def create_category(payload: schema.CategoryCreate, db: DB, user: Admin):
 
 @router.patch("/admin/categories/{category_id}")
 def update_category(category_id: int, payload: schema.CategoryPatch, db: DB, user: Admin):
-    row = db.get(BlogCategory, category_id)
-    if not row:
-        raise HTTPException(404)
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        setattr(row, key, value)
-    row.updated_at = utcnow()
-    service.mark_categories_seeded(db)
+    cat = db.scalar(select(BlogCategory).where(BlogCategory.id == category_id).with_for_update())
+    if not cat:
+        raise HTTPException(404, "分类不存在")
+    data = payload.model_dump(exclude_unset=True)
+    expected_updated_at = data.pop("expected_updated_at", None)
+    current = schema.normalize_utc(cat.updated_at) if cat.updated_at is not None else None
+    if expected_updated_at is not None and current != expected_updated_at:
+        raise HTTPException(409, "分类已在其他标签页或设备被更新，请刷新核对后再保存")
+
+    for key, value in data.items():
+        setattr(cat, key, value)
+    now = utcnow()
+    if current is not None and now <= current:
+        now = current + timedelta(microseconds=1)
+    cat.updated_at = now
     try:
+        service.mark_categories_seeded(db)
+        db.flush()
+        result = service.category_out(cat)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         if getattr(exc.orig, "sqlstate", None) == "23505":
             raise HTTPException(409, "分类名称或别名已存在") from exc
         raise
-    db.refresh(row)
-    return service.category_out(row)
+    return result
 
 
 @router.delete("/admin/categories/{category_id}")
-def delete_category(category_id: int, db: DB, user: Admin):
-    row = db.get(BlogCategory, category_id)
+def delete_category(category_id: int, db: DB, user: Admin, expected_updated_at: datetime | None = None):
+    row = db.scalar(select(BlogCategory).where(BlogCategory.id == category_id).with_for_update())
     if not row:
-        raise HTTPException(404)
+        raise HTTPException(404, "分类不存在")
+    if expected_updated_at is not None:
+        expected = schema.normalize_utc(expected_updated_at)
+        current = schema.normalize_utc(row.updated_at) if row.updated_at is not None else None
+        if current != expected:
+            raise HTTPException(409, "分类已在其他标签页或设备被更新，请刷新核对后再删除")
     service.mark_categories_seeded(db)
     db.delete(row)
     db.commit()
@@ -169,7 +194,7 @@ def delete_category(category_id: int, db: DB, user: Admin):
 
 @router.get("/rss.xml")
 def global_rss(request: Request, db: DB):
-    settings = service.get_or_create_site_settings(db)
+    settings = service.get_or_create_site_settings(db, commit=True)
     posts = db.scalars(
         select(BlogPost)
         .options(defer(BlogPost.content_md))
@@ -212,21 +237,52 @@ def overview(db: DB, viewer: Viewer):
 
 @router.get("/profile/me")
 def my_profile(db: DB, user: Member):
-    return service.profile(db, user)
+    # The public profile falls back to the account timestamp, which is not a profile version.
+    row = db.get(BlogProfile, user.id)
+    result = service.profile(db, user)
+    if row is None:
+        result["updated_at"] = None
+    return result
 
 
 @router.patch("/profile/me")
 def update_profile(payload: schema.ProfilePatch, db: DB, user: Member):
     values = {}
     data = payload.model_dump()
-    for name in payload.model_fields_set:
+    for name in payload.model_fields_set - {"expected_updated_at", "expect_uninitialized"}:
         key = name + "_json" if name in ("social_links", "theme_config", "playlist", "bangumi") else name
         values[key] = data[name]
+    conflict = "个人资料已在其他标签页或设备更新，请刷新并核对后再保存"
+    if payload.expect_uninitialized or payload.expected_updated_at is not None:
+        # Lock only the version so the session cannot cache stale profile data after the upsert.
+        version = db.execute(
+            select(BlogProfile.updated_at).where(BlogProfile.user_id == user.id).with_for_update()
+        ).one_or_none()
+        if payload.expect_uninitialized:
+            if version is not None:
+                raise HTTPException(409, conflict)
+        elif (version is None or version.updated_at is None
+              or schema.normalize_utc(version.updated_at) != payload.expected_updated_at):
+            raise HTTPException(409, conflict)
+
     values["updated_at"] = utcnow()
     if "theme_config" in payload.model_fields_set:
         values["theme_config_json"] = payload.theme_config.model_dump(exclude_unset=True)
     stmt = insert(BlogProfile).values(user_id=user.id, **values)
+    if payload.expect_uninitialized:
+        # A missing row cannot be locked. Only the winner of a concurrent insert may save.
+        created = db.scalar(stmt.on_conflict_do_nothing(
+            index_elements=[BlogProfile.user_id]
+        ).returning(BlogProfile.user_id))
+        if created is None:
+            raise HTTPException(409, conflict)
+        db.commit()
+        return service.profile(db, user)
+
     updates = values.copy()
+    updates["updated_at"] = func.greatest(
+        BlogProfile.updated_at + text("interval '1 microsecond'"), values["updated_at"]
+    )
     if "theme_config_json" in values:
         # Merge both levels atomically so concurrent partial edits survive the upsert.
         current = BlogProfile.theme_config_json
@@ -518,7 +574,7 @@ def record_analytics_hit(payload: schema.AnalyticsHitInput, db: DB):
 
 @router.get("/analytics/summary")
 def analytics_summary(db: DB, user: Admin):
-    settings = service.get_or_create_site_settings(db)
+    settings = service.get_or_create_site_settings(db, commit=True)
     today_utc8 = utcnow().astimezone(timezone(timedelta(hours=8))).date()
     start_day = today_utc8 - timedelta(days=13)
     daily_rows = dict(
@@ -597,7 +653,10 @@ def list_posts(db: DB, viewer: Viewer, q: str | None = None, category: str | Non
             or_(
                 *(column.icontains(term, autoescape=True) for column in unconditional),
                 and_(can_search_body, p.content_md.icontains(term, autoescape=True)),
-                and_(or_(can_search_body, p.summary_is_auto.is_(False)), p.summary.icontains(term, autoescape=True)),
+                and_(
+                    or_(can_search_body, and_(p.summary_is_auto.is_(False), p.summary_confirmed.is_(True))),
+                    p.summary.icontains(term, autoescape=True),
+                ),
             )
         )
     if category:
@@ -715,19 +774,32 @@ def update_post(post_id: int, payload: schema.PostPatch, db: DB, user: Member):
 
 
 @router.delete("/{post_id}")
-def delete_post(post_id: int, db: DB, user: Member):
-    return delete_item(db, service.lookup(db, BlogPost, post_id, user), user)
+def delete_post(post_id: int, db: DB, user: Member, expected_updated_at: datetime | None = None):
+    post = service.lookup(db, BlogPost, post_id, user)
+    if not service.can_delete(post, user):
+        raise HTTPException(403)
+    if expected_updated_at is not None:
+        expected_utc = schema.normalize_utc(expected_updated_at)
+        if post.updated_at is None or schema.normalize_utc(post.updated_at) != expected_utc:
+            raise HTTPException(409, "文章已在其他标签页或设备更新，请刷新并核对最新内容后再删除")
+    return delete_item(db, post, user)
 
 
 @router.patch("/{post_id}/moderate")
-def moderate(post_id: int, payload: schema.Moderate, db: DB, user: Admin):
+def moderate(
+    post_id: int,
+    payload: schema.Moderate,
+    db: DB,
+    user: Admin,
+    x_post_unlock_token: str | None = Header(default=None),
+):
     post = service.lookup(db, BlogPost, post_id, user)
     if post.visibility not in service.COMMUNITY:
         raise HTTPException(403)
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(post, key, value)
     db.commit()
-    return service.detail(db, post, user)
+    return service.detail(db, post, user, unlock_token=x_post_unlock_token)
 
 
 @router.post("/{post_id}/like")
@@ -742,7 +814,9 @@ def bookmark(post_id: int, db: DB, user: Member):
 
 @router.get("/{post_id}/comments")
 def list_comments(post_id: int, db: DB, viewer: Viewer, x_post_unlock_token: str | None = Header(default=None)):
-    post = service.lookup(db, BlogPost, post_id, viewer, lock=False)
+    # Hold a shared row lock on the post across authorization and comment retrieval so a concurrent
+    # privatization or password change cannot commit private comments into an already-authorized read.
+    post = service.lookup(db, BlogPost, post_id, viewer, lock="share")
     if not service.is_post_unlocked(post, viewer, x_post_unlock_token):
         return dict(items=[], total=0, locked=True)
     rows = db.scalars(select(BlogComment).where(BlogComment.post_id == post.id).order_by(BlogComment.id)).all()

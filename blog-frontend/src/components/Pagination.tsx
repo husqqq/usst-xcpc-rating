@@ -13,11 +13,11 @@ export function usePage() {
   const [params, setParams] = useSearchParams()
   const raw = params.get('page') ?? ''
   const page = parsePage(raw)
-  const go = (value: number) => {
+  const go = (value: number, replace = false) => {
     const next = new URLSearchParams(params)
     if (value > 1) next.set('page', String(value))
     else next.delete('page')
-    setParams(next)
+    setParams(next, { replace })
   }
   return { page, go }
 }
@@ -37,29 +37,49 @@ export function ErrorCard({ error }: { error?: string | null }) {
   return error ? <div role="alert" className="koharu-surface rounded-2xl p-5 text-center text-rose-500">{error}</div> : null
 }
 
-// The caller memoizes the request by its filters. Never expose results from a different viewer.
+// The caller memoizes the request by its filters. Never expose results from a different viewer or session.
 export function useRequest<T>(request: () => Promise<T>, enabled = true) {
-  const { user, loading: authLoading } = useAuth()
+  const { user, loading: authLoading, sessionVersion } = useAuth()
   const viewer = user?.id
   const [revision, reload] = useState(0)
   const reqIdRef = useRef(0)
-  const [result, setResult] = useState<{ request: typeof request; viewer?: number; data?: T; error?: string }>()
+  const [result, setResult] = useState<{
+    request: typeof request
+    viewer?: number
+    sessionVersion: number
+    data?: T
+    error?: string
+  }>()
   useEffect(() => {
     if (!enabled || authLoading) return
     const id = ++reqIdRef.current
     request().then(data => {
-      if (id === reqIdRef.current) setResult({ request, viewer, data })
+      if (id === reqIdRef.current) setResult({ request, viewer, sessionVersion, data })
     }).catch(err => {
-      if (id === reqIdRef.current) setResult({ request, viewer, error: err instanceof Error ? err.message : '加载失败' })
+      if (id === reqIdRef.current) {
+        setResult({
+          request,
+          viewer,
+          sessionVersion,
+          error: err instanceof Error ? err.message : '加载失败',
+        })
+      }
     })
     return () => { ++reqIdRef.current }
-  }, [request, viewer, revision, enabled, authLoading])
-  const current = enabled && result?.request === request && result.viewer === viewer ? result : null
+  }, [request, viewer, sessionVersion, revision, enabled, authLoading])
+  const current =
+    enabled &&
+    result?.request === request &&
+    result.viewer === viewer &&
+    result.sessionVersion === sessionVersion
+      ? result
+      : null
   return {
     data: current?.data, error: current?.error, loading: enabled && !current,
     refresh: () => reload(n => n + 1),
-    update: (fn: (data: T) => T) => setResult(prev => prev?.data && prev.request === request && prev.viewer === viewer
-      ? { ...prev, data: fn(prev.data) } : prev),
+    update: (fn: (data: T) => T) => setResult(prev =>
+      prev?.data && prev.request === request && prev.viewer === viewer && prev.sessionVersion === sessionVersion
+        ? { ...prev, data: fn(prev.data) } : prev),
   }
 }
 

@@ -32,6 +32,7 @@ import { useKoharu } from '../context/KoharuContext'
 import type {
   BangumiItem,
   BlogProfile,
+  BlogProfilePatch,
   BlogSocialLinks,
   BlogThemeConfig,
   ClickEffectMode,
@@ -70,6 +71,19 @@ function themeChanges(before: BlogThemeConfig, after: BlogThemeConfig) {
   return changes
 }
 
+function canonicalSocialLinks(links?: BlogSocialLinks | null): Record<string, string> {
+  if (!links) return {}
+  const entries = Object.entries(links)
+    .map(([k, v]) => [k, typeof v === 'string' ? v.trim() : ''] as const)
+    .filter(([, v]) => v.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return Object.fromEntries(entries)
+}
+
+function sameSocialLinks(a?: BlogSocialLinks | null, b?: BlogSocialLinks | null): boolean {
+  return JSON.stringify(canonicalSocialLinks(a)) === JSON.stringify(canonicalSocialLinks(b))
+}
+
 function normalizeProfile(profile: BlogProfile) {
   return {
     nickname: profile.nickname?.trim() || null,
@@ -78,7 +92,7 @@ function normalizeProfile(profile: BlogProfile) {
     bio: profile.bio.trim(),
     about_md: profile.about_md,
     hero_cover_url: profile.hero_cover_url?.trim() || null,
-    social_links: Object.fromEntries(Object.entries(profile.social_links).filter(([, v]) => v?.trim())),
+    social_links: canonicalSocialLinks(profile.social_links),
     playlist: profile.playlist.map(item => ({ ...item, note: item.note ?? '' })),
     bangumi: profile.bangumi,
   }
@@ -164,8 +178,8 @@ function adoptIfUnchanged<T>(submitted: T, updated: T) {
 }
 
 export function PersonalSettingsPage() {
-  const { user } = useAuth()
-  return <SettingsForm key={user?.id ?? 'guest'} />
+  const { sessionVersion } = useAuth()
+  return <SettingsForm key={sessionVersion} />
 }
 
 function SettingsForm() {
@@ -186,6 +200,21 @@ function SettingsForm() {
   const [themeCfg, setThemeCfg] = useState<BlogThemeConfig>(defaultTheme)
   const [playlist, setPlaylist] = useState<PlaylistItem[]>([])
   const [bangumi, setBangumi] = useState<BangumiItem[]>([])
+  const socialRef = useRef(social)
+  socialRef.current = social
+  const playlistRef = useRef(playlist)
+  playlistRef.current = playlist
+  const bangumiRef = useRef(bangumi)
+  bangumiRef.current = bangumi
+  const collectionBasesRef = useRef<{
+    social_links: { updatedAt: string | null }
+    playlist: { updatedAt: string | null }
+    bangumi: { updatedAt: string | null }
+  }>({
+    social_links: { updatedAt: null },
+    playlist: { updatedAt: null },
+    bangumi: { updatedAt: null },
+  })
 
   // Quick-add song & bangumi inputs
   const [songTitle, setSongTitle] = useState('')
@@ -231,6 +260,11 @@ function SettingsForm() {
     if (!loadedProfile || loadedProfile.user_id !== myProfile.user_id) {
       dirty.current = false
       setLoadedProfile(myProfile)
+      collectionBasesRef.current = {
+        social_links: { updatedAt: myProfile.updated_at },
+        playlist: { updatedAt: myProfile.updated_at },
+        bangumi: { updatedAt: myProfile.updated_at },
+      }
       setNickname(myProfile.nickname || '')
       setSiteTitle(myProfile.site_title || '')
       setSiteSubtitle(myProfile.site_subtitle || '')
@@ -253,9 +287,18 @@ function SettingsForm() {
     setBio(current => current === (prev.bio || '') ? (myProfile.bio || '') : current)
     setAboutMd(current => current === (prev.about_md || '') ? (myProfile.about_md || '') : current)
     setHeroCover(current => current === (prev.hero_cover_url || '') ? (myProfile.hero_cover_url || '') : current)
-    setSocial(current => JSON.stringify(current) === JSON.stringify(prev.social_links || {}) ? (myProfile.social_links || {}) : current)
-    setPlaylist(current => JSON.stringify(current) === JSON.stringify(prev.playlist || []) ? (myProfile.playlist || []) : current)
-    setBangumi(current => JSON.stringify(current) === JSON.stringify(prev.bangumi || []) ? (myProfile.bangumi || []) : current)
+    if (sameSocialLinks(socialRef.current, prev.social_links)) {
+      collectionBasesRef.current.social_links = { updatedAt: myProfile.updated_at }
+      setSocial(myProfile.social_links || {})
+    }
+    if (JSON.stringify(playlistRef.current) === JSON.stringify(prev.playlist || [])) {
+      collectionBasesRef.current.playlist = { updatedAt: myProfile.updated_at }
+      setPlaylist(myProfile.playlist || [])
+    }
+    if (JSON.stringify(bangumiRef.current) === JSON.stringify(prev.bangumi || [])) {
+      collectionBasesRef.current.bangumi = { updatedAt: myProfile.updated_at }
+      setBangumi(myProfile.bangumi || [])
+    }
     setThemeCfg(current => {
       const edits = themeChanges(prevTheme, current)
       return {
@@ -291,10 +334,24 @@ function SettingsForm() {
       bio, about_md: aboutMd, hero_cover_url: heroCover, social_links: social,
       playlist, bangumi, ...override,
     })
-    const patch: Partial<BlogProfile> = {}
+    const patch: BlogProfilePatch = {}
     for (const field of Object.keys(submitted) as (keyof typeof submitted)[]) {
       if ((override && field in override) || JSON.stringify(before[field]) !== JSON.stringify(submitted[field])) {
         Object.assign(patch, { [field]: submitted[field] })
+      }
+    }
+    // Enforce optimistic concurrency whenever replacing whole collections/maps (social_links / playlist / bangumi)
+    // using each collection's preserved base version so unrelated saves never launder stale collection edits.
+    const collectionFields = (['social_links', 'playlist', 'bangumi'] as const).filter((f) => f in patch)
+    if (collectionFields.length > 0) {
+      const staleBase = collectionFields
+        .map((f) => collectionBasesRef.current[f])
+        .find((b) => b.updatedAt !== loadedProfile.updated_at)
+      const targetBase = staleBase ?? collectionBasesRef.current[collectionFields[0]]
+      if (targetBase.updatedAt) {
+        patch.expected_updated_at = targetBase.updatedAt
+      } else {
+        patch.expect_uninitialized = true
       }
     }
 
@@ -329,9 +386,34 @@ function SettingsForm() {
       setBio(adoptIfUnchanged(bio, updated.bio))
       setAboutMd(adoptIfUnchanged(aboutMd, updated.about_md))
       setHeroCover(adoptIfUnchanged(heroCover, updated.hero_cover_url || ''))
-      setSocial(adoptIfUnchanged(social, updated.social_links))
-      setPlaylist(adoptIfUnchanged(override?.playlist ?? playlist, updated.playlist))
-      setBangumi(adoptIfUnchanged(override?.bangumi ?? bangumi, updated.bangumi))
+
+      const socialSubmitted = social
+      const socialCanAdopt =
+        sameSocialLinks(socialRef.current, socialSubmitted) &&
+        ('social_links' in patch || sameSocialLinks(socialSubmitted, loadedProfile.social_links))
+      if (socialCanAdopt) {
+        collectionBasesRef.current.social_links = { updatedAt: updated.updated_at }
+        setSocial(updated.social_links)
+      }
+
+      const playlistSubmitted = override?.playlist ?? playlist
+      const playlistCanAdopt =
+        JSON.stringify(playlistRef.current) === JSON.stringify(playlistSubmitted) &&
+        ('playlist' in patch || JSON.stringify(playlistSubmitted) === JSON.stringify(loadedProfile.playlist || []))
+      if (playlistCanAdopt) {
+        collectionBasesRef.current.playlist = { updatedAt: updated.updated_at }
+        setPlaylist(updated.playlist)
+      }
+
+      const bangumiSubmitted = override?.bangumi ?? bangumi
+      const bangumiCanAdopt =
+        JSON.stringify(bangumiRef.current) === JSON.stringify(bangumiSubmitted) &&
+        ('bangumi' in patch || JSON.stringify(bangumiSubmitted) === JSON.stringify(loadedProfile.bangumi || []))
+      if (bangumiCanAdopt) {
+        collectionBasesRef.current.bangumi = { updatedAt: updated.updated_at }
+        setBangumi(updated.bangumi)
+      }
+
       setThemeCfg(current => {
         const edits = themeChanges(themeCfg, current)
         return {
@@ -369,7 +451,14 @@ function SettingsForm() {
       setMsg(dirty.current || readerVersion() !== version ? '已保存此前提交的设置，后续更改尚未保存' : '个人主页与样式配置已保存，访问你的个人主页立即生效 ✨')
     } catch (err) {
       dirty.current = true
-      if (mounted.current) setError(err instanceof Error ? err.message : '保存失败')
+      if (mounted.current) {
+        const status = (err as { status?: number })?.status
+        if (status === 409) {
+          setError('保存冲突：个人资料、社交链接、歌单或追番已在其他标签页更新。你当前的修改已保留在表单中，请刷新核对后再保存。')
+        } else {
+          setError(err instanceof Error ? err.message : '保存失败')
+        }
+      }
     } finally {
       savingRef.current = false
       if (mounted.current) setSaving(false)
@@ -855,10 +944,11 @@ function SettingsForm() {
                   <input
                     key={k}
                     type="text"
+                    disabled={isSaving}
                     value={social[k] || ''}
                     onChange={(e) => setSocial((prev) => ({ ...prev, [k]: e.target.value }))}
                     placeholder={ph}
-                    className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs"
+                    className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
                   />
                 ))}
               </div>

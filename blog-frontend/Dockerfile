@@ -15,6 +15,7 @@ RUN npm run build
 RUN set -eu; \
     base="${VITE_BASE_PATH%/}/"; \
     echo "$base" | grep -Eq '^/([a-zA-Z0-9_-]+/)*$'; \
+    case "$base" in /api/*) echo "VITE_BASE_PATH cannot start with /api/" >&2; exit 1 ;; esac; \
     mkdir -p "/site$base"; \
     cp -R dist/. "/site$base"; \
     redirect=""; base_api=""; \

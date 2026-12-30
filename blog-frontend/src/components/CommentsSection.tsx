@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Lock, MessageSquare, Reply, Send, Trash2, X } from 'lucide-react'
 import { api, resolveAssetUrl } from '../api'
@@ -25,7 +25,12 @@ export function CommentsSection({
   disabledReason?: string
   onChange: (update: (items: BlogComment[]) => BlogComment[]) => void
 }) {
-  const { user } = useAuth()
+  const { user, getSessionVersion } = useAuth()
+  const mountedRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const requestSeq = useRef(0)
   const busyRef = useRef(false)
   const [text, setText] = useState('')
@@ -63,33 +68,43 @@ export function CommentsSection({
     if (busyRef.current || !text.trim()) return
     const submittedText = text
     const submittedReply = replyTo
+    const startSession = getSessionVersion()
     busyRef.current = true
     setBusy(true)
     setError(null)
     try {
       const created = await api.createComment(postId, submittedText.trim(), submittedReply?.id ?? null, unlockToken)
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
       ++requestSeq.current
       onChange(prev => prev.some(item => item.id === created.id) ? prev : [...prev, created])
       setText(prev => prev === submittedText ? '' : prev)
       setReplyTo(prev => prev === submittedReply ? null : prev)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '发表评论失败')
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '发表评论失败')
+      }
     } finally {
       busyRef.current = false
-      setBusy(false)
+      if (mountedRef.current && startSession === getSessionVersion()) setBusy(false)
     }
   }
 
   const remove = async (id: number) => {
     if (!window.confirm('确定删除这条评论吗？')) return
+    const startSession = getSessionVersion()
     try {
       await api.deleteComment(id)
+      if (!mountedRef.current || startSession !== getSessionVersion()) return
       const seq = ++requestSeq.current
       onChange(prev => prev.filter(item => item.id !== id))
       const refreshed = await api.listComments(postId, unlockToken)
-      if (seq === requestSeq.current) onChange(() => refreshed.items)
+      if (mountedRef.current && startSession === getSessionVersion() && seq === requestSeq.current) {
+        onChange(() => refreshed.items)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败')
+      if (mountedRef.current && startSession === getSessionVersion()) {
+        setError(err instanceof Error ? err.message : '删除失败')
+      }
     }
   }
 

@@ -2,7 +2,7 @@ import { FloatingGroup, GlobalBGMPlayer, SearchDialog, SettingsDrawer } from './
 import { TwoColumnLayout } from './components/TwoColumnLayout'
 import { HeroCover } from './components/HeroCover'
 import { AmbientEffects } from "./components/AmbientEffects"
-import { BrowserRouter, Link, useMatch, Route, Routes } from 'react-router-dom'
+import { createBrowserRouter, Link, Outlet, RouterProvider, useMatch } from 'react-router-dom'
 import { ClickEffectsCanvas } from './components/ClickEffectsCanvas'
 import { AuthProvider } from './context/AuthContext'
 import { I18nProvider } from './context/I18nContext'
@@ -40,6 +40,54 @@ function Widgets() {
   </>
 }
 
+function RootLayout() {
+  return (
+    <>
+      <Outlet />
+      <Widgets />
+    </>
+  )
+}
+
+const router = createBrowserRouter(
+  [
+    {
+      element: <RootLayout />,
+      children: [
+        { path: '/', element: <HomePage /> },
+        { path: '/moments', element: <MomentsPage /> },
+        { path: '/archives', element: <ArchivesPage /> },
+        { path: '/categories', element: <CategoriesPage /> },
+        { path: '/tags', element: <TagsPage /> },
+        { path: '/bloggers', element: <BloggersPage /> },
+        { path: '/about', element: <AboutSitePage /> },
+        { path: '/music', element: <MusicHubPage /> },
+        { path: '/bangumi', element: <BangumiHubPage /> },
+        { path: '/studio', element: <StudioPage /> },
+        { path: '/write', element: <WritePostPage /> },
+        { path: '/write/:id', element: <WritePostPage /> },
+        { path: '/settings', element: <PersonalSettingsPage /> },
+        { path: '/media', element: <MediaLibraryPage /> },
+        { path: '/admin', element: <AdminPlazaPage /> },
+        { path: '/login', element: <LoginPage /> },
+        { path: '/post/:slug', element: <PostDetailPage /> },
+
+        // Personal Blogger Spaces (every member gets their own customizable Koharu site!)
+        { path: '/u/:authorKey', element: <AuthorSpacePage section="home" /> },
+        { path: '/u/:authorKey/moments', element: <AuthorSpacePage section="moments" /> },
+        { path: '/u/:authorKey/archives', element: <AuthorSpacePage section="archives" /> },
+        { path: '/u/:authorKey/categories', element: <AuthorSpacePage section="categories" /> },
+        { path: '/u/:authorKey/tags', element: <AuthorSpacePage section="tags" /> },
+        { path: '/u/:authorKey/about', element: <AuthorSpacePage section="about" /> },
+        { path: '/u/:authorKey/music', element: <AuthorSpacePage section="music" /> },
+        { path: '/u/:authorKey/bangumi', element: <AuthorSpacePage section="bangumi" /> },
+        { path: '*', element: <NotFoundPage /> },
+      ],
+    },
+  ],
+  { basename: BASENAME }
+)
+
 export function App() {
   return (
     <I18nProvider>
@@ -48,39 +96,7 @@ export function App() {
           <KoharuProvider>
             <AmbientEffects />
             <ClickEffectsCanvas />
-            <BrowserRouter basename={BASENAME}>
-              <Routes>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/moments" element={<MomentsPage />} />
-                <Route path="/archives" element={<ArchivesPage />} />
-                <Route path="/categories" element={<CategoriesPage />} />
-                <Route path="/tags" element={<TagsPage />} />
-                <Route path="/bloggers" element={<BloggersPage />} />
-                <Route path="/about" element={<AboutSitePage />} />
-                <Route path="/music" element={<MusicHubPage />} />
-                <Route path="/bangumi" element={<BangumiHubPage />} />
-                <Route path="/studio" element={<StudioPage />} />
-                <Route path="/write" element={<WritePostPage />} />
-                <Route path="/write/:id" element={<WritePostPage />} />
-                <Route path="/settings" element={<PersonalSettingsPage />} />
-                <Route path="/media" element={<MediaLibraryPage />} />
-                <Route path="/admin" element={<AdminPlazaPage />} />
-                <Route path="/login" element={<LoginPage />} />
-                <Route path="/post/:slug" element={<PostDetailPage />} />
-
-                {/* Personal Blogger Spaces (every member gets their own customizable Koharu site!) */}
-                <Route path="/u/:authorKey" element={<AuthorSpacePage section="home" />} />
-                <Route path="/u/:authorKey/moments" element={<AuthorSpacePage section="moments" />} />
-                <Route path="/u/:authorKey/archives" element={<AuthorSpacePage section="archives" />} />
-                <Route path="/u/:authorKey/categories" element={<AuthorSpacePage section="categories" />} />
-                <Route path="/u/:authorKey/tags" element={<AuthorSpacePage section="tags" />} />
-                <Route path="/u/:authorKey/about" element={<AuthorSpacePage section="about" />} />
-                <Route path="/u/:authorKey/music" element={<AuthorSpacePage section="music" />} />
-                <Route path="/u/:authorKey/bangumi" element={<AuthorSpacePage section="bangumi" />} />
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-              <Widgets />
-            </BrowserRouter>
+            <RouterProvider router={router} />
           </KoharuProvider>
         </SiteConfigProvider>
       </AuthProvider>
