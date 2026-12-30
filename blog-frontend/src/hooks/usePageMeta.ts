@@ -9,7 +9,7 @@ export interface PageMetaOptions {
   canonical?: string
 }
 
-const DEFAULT_TITLE = 'USST XCPC 博客园 · Koharu Garden'
+const DEFAULT_TITLE = 'USST XCPC 博客园'
 const DEFAULT_DESCRIPTION = '上海理工大学 ICPC / XCPC 集训队多人技术博客社区，记录每一道 AC 与每一次成长。'
 
 function upsertMeta(attr: 'name' | 'property', key: string, content: string): () => void {

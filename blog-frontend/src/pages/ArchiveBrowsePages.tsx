@@ -338,7 +338,7 @@ export function BloggersPage() {
             集训队博主目录
           </h1>
           <p className="motion-rise shadow-text mt-3 text-sm text-white/90" style={{ '--i': 1 } as React.CSSProperties}>
-            = 每位队员都拥有独立的 Koharu 风格个人主页、歌单与追番墙 =
+            = 每位队员都拥有独立的个人主页、歌单与追番墙 =
           </p>
         </HeroCover>
       }

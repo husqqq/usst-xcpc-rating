@@ -807,7 +807,7 @@ export function GlobalBGMPlayer() {
         <div className="flex items-center justify-between gap-2 pb-2.5">
           <span className="flex items-center gap-1.5 text-xs font-bold text-[hsl(var(--primary))]">
             <Disc3 className={`h-4 w-4 ${playing ? 'animate-vinyl' : ''}`} />
-            Koharu BGM 播放器
+            BGM 播放器
           </span>
           <div className="flex items-center gap-1">
             <button

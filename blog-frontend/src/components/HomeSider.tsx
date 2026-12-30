@@ -45,7 +45,7 @@ function getGreeting(): string {
   const h = new Date().getHours()
   if (h >= 5 && h < 12) return '早安，今天也要元气满满 ✨'
   if (h >= 12 && h < 18) return '午安，来写篇题解或杂谈吧'
-  if (h >= 18 && h < 23) return '晚上好，欢迎来到樱花花园'
+  if (h >= 18 && h < 23) return '晚上好，今天也刷题了吗 ✨'
   return '夜深了，注意早点休息呀 🌙'
 }
 
@@ -206,7 +206,7 @@ export function HomeSider({
     profile?.bio ||
     author?.bio ||
     (!spaceBase && (siteConfig.site_subtitle || myProfile?.bio)) ||
-    'ACM / ICPC / 算法题解 / ACG / 共同成长的樱花博客园'
+    'USST XCPC 集训队技术博客与算法笔记社区'
 
   const avatarSrc = resolveAssetUrl(
     author ? author.avatar_url : user?.avatar_url
@@ -370,7 +370,7 @@ export function HomeSider({
           </div>
         )}
 
-        {visible?.about !== false && (
+        {spaceBase && visible?.about !== false && (
           <Link
             to={aboutPath}
             onClick={onNavigate}

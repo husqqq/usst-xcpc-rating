@@ -523,7 +523,7 @@ function SiteConfigTab() {
               value={footerNote}
               onChange={(e) => setFooterNote(e.target.value)}
               className={inputCls}
-              placeholder="USST XCPC Blog Garden · Koharu Style"
+              placeholder="USST XCPC Blog Garden"
             />
           </label>
         </div>

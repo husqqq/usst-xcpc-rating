@@ -42,7 +42,7 @@ interface SiteHeaderProps {
 export function SiteHeader({
   onOpenMobileDrawer,
   siteTitle,
-  siteSub = 'Koharu Garden',
+  siteSub = '',
 }: SiteHeaderProps) {
   const { user, myProfile, logout, sessionVersion, getSessionVersion } = useAuth()
   const { dark, toggleDark, setSearchOpen, setSettingsOpen } = useKoharu()
@@ -139,7 +139,7 @@ export function SiteHeader({
     path === '/' ? location.pathname === '/' : location.pathname.startsWith(path)
 
   const navBtnClass = (active: boolean) =>
-    `relative flex items-center gap-1.5 rounded-full px-4 py-2 text-base font-medium transition-all duration-200 ${
+    `header-nav-link relative flex items-center rounded-full font-medium transition-all duration-200 ${
       active
         ? scrolled
           ? 'bg-[hsl(var(--primary)/0.14)] text-[hsl(var(--primary))] font-semibold'
@@ -205,9 +205,9 @@ export function SiteHeader({
     >
       <div className="header-inner">
         <div className="header-capsule" aria-hidden="true" />
-        <div className="flex items-center justify-between gap-3">
-          {/* Left: Mobile drawer button + Koharu Moon-Star Brand Lockup */}
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 xl:gap-3">
+          {/* Left: Mobile drawer button + Brand Lockup */}
+          <div className="flex shrink-0 items-center gap-2">
             {onOpenMobileDrawer && (
               <button
                 type="button"
@@ -218,9 +218,9 @@ export function SiteHeader({
                 <Menu className="h-5 w-5" />
               </button>
             )}
-            <Link to="/" className="group flex min-w-0 items-center gap-2.5 whitespace-nowrap">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-6">
-                <svg viewBox="0 0 28 28" className="h-5 w-5" fill="none" aria-hidden="true">
+            <Link to="/" className="group flex shrink-0 items-center gap-2 whitespace-nowrap">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-md transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-6 xl:h-9 xl:w-9">
+                <svg viewBox="0 0 28 28" className="h-[18px] w-[18px] xl:h-5 xl:w-5" fill="none" aria-hidden="true">
                   <path
                     d="M19.8 17.6A8.6 8.6 0 0 1 10.4 8.2a8.6 8.6 0 0 1 1.15-4.3A9.2 9.2 0 1 0 24.1 16.45a8.6 8.6 0 0 1-4.3 1.15Z"
                     fill="currentColor"
@@ -229,25 +229,27 @@ export function SiteHeader({
                   <circle cx="22.8" cy="11.2" r="1.05" fill="currentColor" />
                 </svg>
               </span>
-              <span className="flex min-w-0 flex-col leading-tight">
-                <span className="min-w-0 max-w-[160px] sm:max-w-[240px] truncate font-koharu-round text-lg font-bold tracking-wide">
+              <span className="flex flex-col leading-tight">
+                <span className="header-brand-title font-koharu-round font-bold tracking-wide">
                   {resolvedTitle}
                 </span>
-                <span className="truncate text-xs tracking-[0.14em] opacity-80 uppercase">
-                  {siteSub}
-                </span>
+                {siteSub && (
+                  <span className="text-[11px] tracking-[0.1em] opacity-80 whitespace-nowrap">
+                    {siteSub}
+                  </span>
+                )}
               </span>
             </Link>
           </div>
 
           {/* Center: Desktop Nav */}
-          <nav className="hidden items-center gap-1 lg:flex" aria-label="主导航">
+          <nav className="hidden shrink-0 items-center gap-0.5 xl:gap-1 lg:flex" aria-label="主导航">
             <Link to="/" className={navBtnClass(isActive('/'))}>
-              <Home className="h-4 w-4" />
+              <Home className="h-3.5 w-3.5 shrink-0 xl:h-4 xl:w-4" />
               {t('home')}
             </Link>
             <Link to="/moments" className={navBtnClass(isActive('/moments'))}>
-              <MessageSquareHeart className="h-4 w-4" />
+              <MessageSquareHeart className="h-3.5 w-3.5 shrink-0 xl:h-4 xl:w-4" />
               {t('moments')}
             </Link>
 
@@ -327,22 +329,22 @@ export function SiteHeader({
               <a
                 href={PORTAL_URL}
                 className={navBtnClass(false)}
-                title={t('portal')}
+                title="返回 USST XCPC 主站"
               >
                 {t('portal')}
-                <ArrowUpRight className="h-3 w-3 opacity-70" />
+                <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
               </a>
             )}
           </nav>
 
           {/* Right: Search, Locale, Notifications, Theme Ripple Toggle, Settings, Account */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
               title={`${t('search')} (⌘K)`}
               aria-label={t('search')}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90 xl:h-9 xl:w-9"
             >
               <Search className="h-4 w-4" />
             </button>
@@ -352,10 +354,10 @@ export function SiteHeader({
               onClick={toggleLocale}
               title={t('language')}
               aria-label={t('language')}
-              className="flex h-9 items-center gap-1 rounded-full px-2 text-xs font-bold transition hover:bg-white/15 active:scale-90"
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-bold whitespace-nowrap transition hover:bg-white/15 active:scale-90 xl:h-9"
             >
-              <Languages className="h-3.5 w-3.5" />
-              <span>{locale === 'zh-CN' ? '中/EN' : 'EN/中'}</span>
+              <Languages className="h-3.5 w-3.5 shrink-0" />
+              <span>{locale === 'zh-CN' ? '中' : 'EN'}</span>
             </button>
 
             {user && (
@@ -365,7 +367,7 @@ export function SiteHeader({
                   onClick={handleOpenNotif}
                   title={t('notifications')}
                   aria-label={t('notifications')}
-                  className="relative flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
+                  className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90 xl:h-9 xl:w-9"
                 >
                   <Bell className="h-4 w-4" />
                   {unreadCount > 0 && (
@@ -461,7 +463,7 @@ export function SiteHeader({
               onClick={(e) => toggleDark({ x: e.clientX, y: e.clientY })}
               title={dark ? t('toggleLight') : t('toggleDark')}
               aria-label={dark ? t('toggleLight') : t('toggleDark')}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90 xl:h-9 xl:w-9"
             >
               {dark ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -471,7 +473,7 @@ export function SiteHeader({
               onClick={() => setSettingsOpen(true)}
               title={t('visualSettings')}
               aria-label={t('visualSettings')}
-              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition hover:bg-white/15 active:scale-90 xl:h-9 xl:w-9"
             >
               <SlidersHorizontal className="h-4 w-4" />
             </button>
@@ -484,16 +486,16 @@ export function SiteHeader({
                     setUserMenuOpen((v) => !v)
                     setNotifOpen(false)
                   }}
-                  className="flex items-center gap-2 rounded-full border border-white/25 bg-white/15 py-1.5 pr-4 pl-1.5 text-sm font-semibold backdrop-blur-md transition hover:bg-white/25"
+                  className="header-user-btn flex items-center gap-1.5 rounded-full border border-white/25 bg-white/15 py-1 pr-3 pl-1 font-semibold backdrop-blur-md transition hover:bg-white/25"
                 >
                   {avatarSrc ? (
-                    <img src={avatarSrc} alt="" className="h-7 w-7 rounded-full object-cover" />
+                    <img src={avatarSrc} alt="" className="h-7 w-7 shrink-0 rounded-full object-cover" />
                   ) : (
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
                       {(myProfile?.nickname || user.display_name).slice(0, 1)}
                     </span>
                   )}
-                  <span className="hidden max-w-[100px] truncate sm:inline">
+                  <span className="hidden max-w-[12rem] truncate sm:inline">
                     {myProfile?.nickname || user.display_name}
                   </span>
                 </button>

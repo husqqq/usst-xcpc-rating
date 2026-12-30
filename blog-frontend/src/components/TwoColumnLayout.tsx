@@ -149,7 +149,7 @@ export function TwoColumnLayout({
             {siteConfig.footer_copyright || '© USST XCPC'}
           </p>
           <p className="flex flex-wrap items-center justify-center gap-3">
-            <span>{siteConfig.footer_note || 'USST XCPC Blog Garden · Koharu Style'}</span>
+            <span>{siteConfig.footer_note || 'USST XCPC Blog Garden'}</span>
             <span>·</span>
             <a
               href={rssUrl()}

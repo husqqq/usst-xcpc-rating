@@ -57,14 +57,14 @@ interface KoharuContextValue {
 const DEFAULT_PLAYLIST: PlaylistItem[] = [
   {
     id: 'sakura-breeze',
-    title: '春樱微风 (Koharu Lo-Fi)',
+    title: '春樱微风 (Lo-Fi)',
     artist: 'USST XCPC Garden',
     note: '内置轻音乐合成氛围音，刷题写博必备',
   },
   {
     id: 'starry-night-ac',
     title: '夜樱与星空 (Night Sakura)',
-    artist: 'Koharu Ambient',
+    artist: 'USST Ambient',
     note: '深夜补题陪伴旋律',
   },
   {

@@ -10,7 +10,7 @@ export const DEFAULT_SITE_CONFIG: BlogSiteConfig = {
   site_subtitle: '记录每一道 AC 与每一次成长',
   hero_cover_url: null,
   footer_copyright: '© USST XCPC',
-  footer_note: 'USST XCPC Blog Garden · Koharu Style',
+  footer_note: 'USST XCPC Blog Garden',
   broadcast_enabled: false,
   broadcast_title: '',
   broadcast_content: '',

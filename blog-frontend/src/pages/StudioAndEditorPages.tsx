@@ -1880,7 +1880,7 @@ function PostEditor() {
           </div>
           <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] px-4 py-2 text-xs">
             <span className="mr-1 inline-flex items-center gap-1 font-semibold text-[hsl(var(--muted-foreground))]">
-              <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--primary))]" /> Koharu 扩展语法：
+              <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--primary))]" /> 扩展语法：
             </span>
             <button type="button" onClick={() => insert('\n:::note 提示\n', '\n:::\n', '内容...')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               提示块
@@ -1933,7 +1933,7 @@ function PostEditor() {
                   <MarkdownRenderer content={contentMd} />
                 ) : (
                   <p className="py-16 text-center text-sm text-[hsl(var(--muted-foreground))]">
-                    左侧输入 Markdown，这里将实时呈现 Koharu 排版效果 ✨
+                    左侧输入 Markdown，这里将实时呈现文章排版效果 ✨
                   </p>
                 )}
               </div>

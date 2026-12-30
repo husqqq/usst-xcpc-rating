@@ -692,7 +692,7 @@ class BlogSiteSettings(Base):
     hero_cover_url: Mapped[str | None] = mapped_column(String(512))
     footer_copyright: Mapped[str] = mapped_column(String(160), default="© USST XCPC", server_default="© USST XCPC")
     footer_note: Mapped[str] = mapped_column(
-        String(256), default="USST XCPC Blog Garden · Koharu Style", server_default="USST XCPC Blog Garden · Koharu Style"
+        String(256), default="USST XCPC Blog Garden", server_default="USST XCPC Blog Garden"
     )
     broadcast_enabled: Mapped[bool] = mapped_column(default=False, server_default="false")
     broadcast_title: Mapped[str] = mapped_column(String(128), default="", server_default="")

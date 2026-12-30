@@ -11,7 +11,7 @@ import { SiteConfigProvider } from './context/SiteConfigContext'
 import { AdminPlazaPage } from './pages/AdminPlazaPage'
 import { ArchivesPage, BloggersPage, CategoriesPage, TagsPage } from './pages/ArchiveBrowsePages'
 import { AuthorSpacePage } from './pages/AuthorSpacePage'
-import { AboutSitePage, BangumiHubPage, LoginPage, MusicHubPage } from './pages/CommunityExtraPages'
+import { BangumiHubPage, LoginPage, MusicHubPage } from './pages/CommunityExtraPages'
 import { HomePage } from './pages/HomePage'
 import { MediaLibraryPage } from './pages/MediaLibraryPage'
 import { MomentsPage } from './pages/MomentsPage'
@@ -60,7 +60,6 @@ const router = createBrowserRouter(
         { path: '/categories', element: <CategoriesPage /> },
         { path: '/tags', element: <TagsPage /> },
         { path: '/bloggers', element: <BloggersPage /> },
-        { path: '/about', element: <AboutSitePage /> },
         { path: '/music', element: <MusicHubPage /> },
         { path: '/bangumi', element: <BangumiHubPage /> },
         { path: '/studio', element: <StudioPage /> },

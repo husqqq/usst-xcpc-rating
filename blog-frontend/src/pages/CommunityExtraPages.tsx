@@ -12,52 +12,6 @@ function useOverview() {
   return useOverviewRequest().data ?? null
 }
 
-export function AboutSitePage() {
-  const overview = useOverview()
-  const { user, myProfile } = useAuth()
-  return (
-    <TwoColumnLayout
-      cover={
-        <HeroCover presetKey="sakura-spring" compact>
-          <h1 className="motion-rise cover-title-shadow font-koharu-round text-4xl font-extrabold tracking-widest">
-            关于 USST XCPC 博客园
-          </h1>
-        </HeroCover>
-      }
-      sider={
-        <HomeSider
-          stats={{
-            articles: overview?.total_posts ?? 0,
-            categories: overview?.total_categories ?? 0,
-            tags: overview?.total_tags ?? 0,
-          }}
-        />
-      }
-    >
-      <div className="koharu-surface koharu-prose rounded-2xl p-6 sm:p-9">
-        <h2>欢迎来到樱花与算法交织的集训队花园</h2>
-        <p>
-          <strong>USST XCPC 博客园</strong>是独立于 Rating 系统的上海理工大学 ICPC/XCPC 集训队多人技术博客社区，
-          致敬 <code>astro-koharu</code> 的樱花日系视觉与细腻交互动效，为每位队员提供专属的个人主页。
-        </p>
-        <h3>核心特性</h3>
-        <ul>
-          <li>每位队员拥有独立个人空间（<code>/u/学号</code>），可自由上传头图、自定义壁纸背景、强调色、鼠标点击动效、歌单与追番墙；</li>
-          <li>完整支持 Markdown、KaTeX 数学公式、Mac 风格高亮代码块一键复制、Ctrl+V 粘贴截图；</li>
-          <li>四级文章可见性：<strong>公开可见 / 仅队内可见 / 仅自己可见（严格私密）/ 草稿箱</strong>；</li>
-          <li>支持「杂谈」动态流、楼中楼评论、点赞收藏、Cmd+K 全站搜索与悬浮唱片 BGM 播放器。</li>
-        </ul>
-        {user && (
-          <p>
-            你已登录为 <strong>{myProfile?.nickname || user.display_name}</strong>，可前往{' '}
-            <Link to="/settings">主页与账号设置</Link> 装扮你的专属个人主页！
-          </p>
-        )}
-      </div>
-    </TwoColumnLayout>
-  )
-}
-
 export function MusicHubPage() {
   const overview = useOverview()
   const { user, myProfile } = useAuth()

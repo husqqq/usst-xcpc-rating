@@ -66,7 +66,7 @@ export function HomePage() {
   const cover = (
     <HeroCover coverUrl={myProfile?.hero_cover_url || siteConfig.hero_cover_url || 'preset:sakura-spring'}>
       <p className="motion-rise shadow-text text-xs font-semibold tracking-[0.28em] text-white/90 uppercase">
-        USST XCPC · Koharu Garden
+        USST XCPC
       </p>
       <h1
         className="motion-rise cover-title-shadow font-koharu-round mt-3 text-4xl font-extrabold tracking-widest sm:text-5xl"
