@@ -7,12 +7,15 @@ import { RatingBadge } from '../components/RatingBadge'
 import { TopThreePodium } from '../components/TopThreePodium'
 import { UpcomingContestsWidget } from '../components/UpcomingContestsWidget'
 import { UserAvatar } from '../components/UserAvatar'
-import type { LeaderboardResponse, SeasonOut } from '../types'
+import { useAuth } from '../context/AuthContext'
+import type { LeaderboardResponse, SeasonOut, UserProfileResponse } from '../types'
 import { formatDelta, getCfRatingTier, getExternalProfileUrl } from '../utils/colors'
 import {
   createDefaultPracticeConfig,
+  formatDeciNumber,
   formatHalfNumber,
   fromApiPracticeConfig,
+  fromApiPracticeSummary,
   type PracticeRatingConfig,
 } from '../utils/practiceRating'
 
@@ -71,10 +74,12 @@ function ExternalCell({
 }
 
 export function LeaderboardPage() {
+  const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [seasons, setSeasons] = useState<SeasonOut[]>([])
   const [selectedSeasonId, setSelectedSeasonId] = useState<number | undefined>(undefined)
   const [data, setData] = useState<LeaderboardResponse | null>(null)
+  const [myInactiveProfile, setMyInactiveProfile] = useState<UserProfileResponse | null>(null)
   const [availableGrades, setAvailableGrades] = useState<string[]>([])
   const [gradeCounts, setGradeCounts] = useState<Record<string, number>>({})
   const [totalCount, setTotalCount] = useState<number>(0)
@@ -149,6 +154,25 @@ export function LeaderboardPage() {
       cancelled = true
     }
   }, [selectedSeasonId, selectedGrade, search, onlyPlayed, ratingMode, practicePeriod, seasons.length])
+
+  useEffect(() => {
+    if (!user || user.role !== 'member' || user.is_active || !user.student_id) {
+      setMyInactiveProfile(null)
+      return
+    }
+    let cancelled = false
+    api
+      .getUserProfile(user.student_id, selectedSeasonId)
+      .then((res) => {
+        if (!cancelled) setMyInactiveProfile(res)
+      })
+      .catch(() => {
+        if (!cancelled) setMyInactiveProfile(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [user?.student_id, user?.role, user?.is_active, selectedSeasonId])
 
   const isReplaying =
     data?.season.replay_status === 'queued' || data?.season.replay_status === 'running'
@@ -483,6 +507,42 @@ export function LeaderboardPage() {
           </div>
         </div>
       )}
+
+      {isPracticeActive &&
+        user?.role === 'member' &&
+        !user.is_active &&
+        user.student_id &&
+        myInactiveProfile?.practice_rating_visible && (() => {
+          const myPractice = fromApiPracticeSummary(myInactiveProfile.practice_summary, practiceConfig)
+          return (
+            <div className="apple-card flex flex-wrap items-center justify-between gap-4 border border-emerald-200/80 bg-gradient-to-r from-emerald-50/60 via-white to-white px-5 py-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-[#8E4A65]">
+                    不活跃 · 仅本人可见
+                  </span>
+                  <span className="text-sm font-semibold text-[#1D1D1F]">
+                    {user.display_name}（{user.student_id}）本赛季训练分
+                  </span>
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 font-mono text-sm font-bold text-emerald-800 tabular-nums">
+                    +{formatDeciNumber(myPractice.totalPoints)} / {formatDeciNumber(myPractice.seasonCap)}
+                  </span>
+                </div>
+                <p className="text-xs text-[#6E6E73] tabular-nums">
+                  今日 {formatDeciNumber(myPractice.todayPoints)} / {formatDeciNumber(myPractice.dailyCap)} · 本周{' '}
+                  {formatDeciNumber(myPractice.thisWeekPoints)} / {formatDeciNumber(myPractice.weeklyCap)} · 达标比赛{' '}
+                  {myPractice.contestsScoredCount} 场 · 单题计分 {myPractice.problemsScoredCount} 题（账号当前不在公开总榜展示）
+                </p>
+              </div>
+              <Link
+                to={`/u/${encodeURIComponent(user.student_id)}${data ? `?season=${data.season.id}` : ''}`}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition-colors hover:bg-emerald-700"
+              >
+                查看我的训练分明细 →
+              </Link>
+            </div>
+          )
+        })()}
 
       {/* Top 3 Podium (PSTU-inspired, Apple HIG styling) */}
       {showPodium && data && (

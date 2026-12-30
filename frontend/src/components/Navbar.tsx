@@ -95,7 +95,8 @@ export function Navbar() {
               {user.student_id && (
                 <Link
                   to={`/u/${encodeURIComponent(user.student_id)}`}
-                  className="hidden items-center gap-1.5 rounded-full bg-black/[0.04] py-1 pr-3 pl-1.5 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] md:flex"
+                  title={`${user.display_name} (${user.student_id}) · 我的个人主页`}
+                  className="flex items-center gap-1.5 rounded-full bg-black/[0.04] py-1 pr-1.5 pl-1.5 text-sm font-medium text-[#1D1D1F] transition-colors hover:bg-black/[0.08] sm:pr-3"
                 >
                   <UserAvatar
                     name={user.display_name}
@@ -103,8 +104,8 @@ export function Navbar() {
                     isActive={user.is_active}
                     size="xs"
                   />
-                  <span className="max-w-[6.5rem] truncate">{user.display_name}</span>
-                  <span className="font-mono text-xs text-[#6E6E73]">{user.student_id}</span>
+                  <span className="hidden max-w-[6.5rem] truncate sm:inline">{user.display_name}</span>
+                  <span className="hidden font-mono text-xs text-[#6E6E73] md:inline">{user.student_id}</span>
                 </Link>
               )}
               {user.role === 'admin' && (

@@ -18,7 +18,11 @@ export function SolverButton({
   const { user } = useAuth()
   const solvers = item.solvers ?? []
   const count = item.solvers?.length ?? item.team_solved_count
-  const canOpen = solvers.length > 0 || (user?.role === 'admin' && (item.inactive_solvers?.length ?? 0) > 0)
+  const isInactiveSelfSolved = Boolean(user && user.role === 'member' && !user.is_active && item.solved)
+  const canOpen =
+    solvers.length > 0 ||
+    (user?.role === 'admin' && (item.inactive_solvers?.length ?? 0) > 0) ||
+    isInactiveSelfSolved
   return (
     <button
       disabled={!canOpen}
@@ -129,6 +133,11 @@ export function SheetSolversModal({ item, onClose }: { item: Item; onClose: () =
           </h2>
           <div className="flex items-center justify-between gap-2">
             <strong>{activeSolvers.length} 人通过</strong>
+            {user?.role === 'member' && !user.is_active && item.solved && (
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200/80">
+                你已通过此题（不活跃仅本人可见）
+              </span>
+            )}
             {inactiveSolvers.length > 0 && (
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#6E6E73]">
                 <input

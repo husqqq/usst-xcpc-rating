@@ -15,23 +15,53 @@ const medals = ['', 'text-amber-600', 'text-slate-500', 'text-orange-700']
 export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (item: Item) => void }) {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
+  const isInactiveSelf = Boolean(user && user.role === 'member' && !user.is_active && user.student_id)
   const [section, setSection] = useState('')
   const [grade, setGrade] = useState('')
   const [includeInactive, setIncludeInactive] = useState(false)
+  const [includeInactiveSelf, setIncludeInactiveSelf] = useState(true)
   const [query, setQuery] = useState('')
   const chapters = [...new Set(items.map((p) => p.section_name).filter(Boolean))]
   const hasInactive = useMemo(
     () => isAdmin && items.some((p) => (p.inactive_solvers?.length ?? 0) > 0),
     [isAdmin, items]
   )
+  const hasInactiveSelfSolves = useMemo(
+    () => isInactiveSelf && items.some((p) => p.solved),
+    [isInactiveSelf, items]
+  )
   const scoped = useMemo(() => {
     const filtered = section ? items.filter((p) => p.section_name === section) : items
-    if (!isAdmin || !includeInactive) return filtered
-    return filtered.map((p) => ({
-      ...p,
-      solvers: [...(p.solvers ?? []), ...(p.inactive_solvers ?? [])],
-    }))
-  }, [items, section, isAdmin, includeInactive])
+    if (isAdmin && includeInactive) {
+      return filtered.map((p) => ({
+        ...p,
+        solvers: [...(p.solvers ?? []), ...(p.inactive_solvers ?? [])],
+      }))
+    }
+    if (isInactiveSelf && includeInactiveSelf && user?.student_id) {
+      const selfSid = user.student_id
+      return filtered.map((p) => {
+        if (!p.solved) return p
+        const existing = p.solvers ?? []
+        if (existing.some((s) => s.student_id === selfSid)) return p
+        return {
+          ...p,
+          solvers: [
+            ...existing,
+            {
+              student_id: selfSid,
+              display_name: user.display_name,
+              grade: user.grade ?? null,
+              is_active: false,
+              avatar_url: user.avatar_url ?? null,
+              first_ac_at: p.first_ac_at ?? '',
+            },
+          ],
+        }
+      })
+    }
+    return filtered
+  }, [items, section, isAdmin, includeInactive, isInactiveSelf, includeInactiveSelf, user])
   const rows = useMemo(() => rankSolvers(scoped), [scoped])
   const grades = [...new Set(rows.map((row) => row.grade).filter(Boolean))].sort()
   const visible = rows.filter(
@@ -74,6 +104,17 @@ export function SheetLeaderboardMatrix({ items, open }: { items: Item[]; open: (
               onChange={(e) => setIncludeInactive(e.target.checked)}
             />
             包含不活跃队员
+          </label>
+        )}
+        {hasInactiveSelfSolves && (
+          <label className="flex items-center gap-2 text-sm text-[#424245]">
+            <input
+              type="checkbox"
+              className="accent-[#0071E3]"
+              checked={includeInactiveSelf}
+              onChange={(e) => setIncludeInactiveSelf(e.target.checked)}
+            />
+            在榜单中显示自己（仅本人可见）
           </label>
         )}
       </div>

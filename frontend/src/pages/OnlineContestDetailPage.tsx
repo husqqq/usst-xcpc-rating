@@ -221,7 +221,7 @@ export function OnlineContestDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [platform, externalId])
+  }, [platform, externalId, user?.student_id, user?.role])
 
   const handleRefresh = async () => {
     if (!platform || !externalId) return
