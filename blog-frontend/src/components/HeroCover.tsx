@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { resolveAssetUrl, resolvePresetCoverUrl } from '../api'
 import { useKoharu } from '../context/KoharuContext'
+import { useSiteConfig } from '../context/SiteConfigContext'
+import { resolveHeroCoverUrl, type HeroScope } from '../utils/themeScope'
 
 export function WaveSvg() {
   return (
@@ -27,15 +29,25 @@ export function WaveSvg() {
   )
 }
 
-interface HeroCoverProps {
+export interface HeroCoverProps {
   coverUrl?: string | null
+  fallbackCoverUrl?: string | null
+  scope?: HeroScope
   presetKey?: string
   compact?: boolean
   children: ReactNode
 }
 
-export function HeroCover({ coverUrl, presetKey, compact = false, children }: HeroCoverProps) {
-  const { dark, motionLevel } = useKoharu()
+export function HeroCover({
+  coverUrl,
+  fallbackCoverUrl,
+  scope,
+  presetKey,
+  compact = false,
+  children,
+}: HeroCoverProps) {
+  const { dark, motionLevel, routeScope, effectivePlazaStyle } = useKoharu()
+  const { siteConfig } = useSiteConfig()
   const [scrollY, setScrollY] = useState(0)
 
   useEffect(() => {
@@ -45,16 +57,28 @@ export function HeroCover({ coverUrl, presetKey, compact = false, children }: He
     return () => window.removeEventListener('scroll', onScroll)
   }, [motionLevel])
 
+  const resolvedScope: HeroScope =
+    scope ?? (routeScope.kind === 'space' ? 'space' : routeScope.kind === 'post' ? 'post' : 'plaza')
+
   const defaultKey = presetKey || (dark ? 'starry-night' : 'sakura-spring')
-  const imgSrc = resolveAssetUrl(coverUrl) || resolvePresetCoverUrl(defaultKey)
+  const rawCover = resolveHeroCoverUrl({
+    scope: resolvedScope,
+    coverUrl,
+    fallbackCoverUrl,
+    siteHeroCoverUrl: siteConfig.hero_cover_url,
+    effectivePlazaStyle,
+    presetKey: defaultKey,
+    dark,
+  })
+  const imgSrc = resolveAssetUrl(rawCover) || resolvePresetCoverUrl(defaultKey)
   const parallaxFactor = motionLevel === 'lively' ? 0.28 : motionLevel === 'subtle' ? 0.14 : 0
 
   return (
     <section
-      className={`cover-hero ${
+      className={`cover-hero h-auto ${
         compact
-          ? 'h-[42svh] min-h-[290px] max-h-[430px]'
-          : 'h-[58svh] min-h-[390px] max-h-[600px]'
+          ? 'min-h-[max(210px,34svh)] md:min-h-[max(290px,42svh)]'
+          : 'min-h-[max(280px,46svh)] md:min-h-[max(390px,58svh)]'
       }`}
     >
       {/* Parallax Anime Landscape Background */}
@@ -74,7 +98,7 @@ export function HeroCover({ coverUrl, presetKey, compact = false, children }: He
 
       {/* Centered Hero Copy */}
       <div
-        className="relative z-[5] mx-auto flex w-full max-w-5xl flex-col items-center justify-center px-5 pt-14 pb-20 text-center text-white"
+        className="relative z-[5] mx-auto flex w-full max-w-5xl flex-col items-center justify-center px-4 pt-20 pb-14 text-center text-white sm:px-5 sm:pt-16 sm:pb-20"
         style={{
           opacity: motionLevel === 'reduced' ? 1 : Math.max(0.15, 1 - scrollY / 420),
           transform:

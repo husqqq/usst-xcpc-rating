@@ -1,11 +1,20 @@
 import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Copy, Download, Printer } from 'lucide-react'
+import { Copy, Download, ListTree, Printer } from 'lucide-react'
 import { api } from '../api'
+import { useKoharu } from '../context/KoharuContext'
 import { useRequest } from './Pagination'
 import type { BlogPostDetail } from '../types'
 
+interface DiscoveryItem {
+  slug: string
+  category: string
+  title: string
+  authorName: string
+}
+
 export function ArticleTools({ post }: { post: BlogPostDetail }) {
+  const { setMobileDrawerOpen } = useKoharu()
   const [feedback, setFeedback] = useState('')
   const series = post.series_posts ?? []
   const index = series.findIndex(item => item.slug === post.slug)
@@ -43,6 +52,10 @@ export function ArticleTools({ post }: { post: BlogPostDetail }) {
         </nav>
       )}
       <div className="flex flex-wrap gap-2">
+        <button type="button" className={`${button} lg:hidden`} onClick={() => setMobileDrawerOpen(true)}>
+          <ListTree size={16} />
+          <span>目录 / 博主 / 专栏</span>
+        </button>
         <button type="button" className={button} onClick={copy}><Copy size={16} /><span aria-live="polite">{feedback || '复制 Markdown'}</span></button>
         <button type="button" className={button} onClick={download}><Download size={16} />下载 .md</button>
         <button type="button" className={button} onClick={() => window.print()}><Printer size={16} />打印 / 导出</button>
@@ -53,18 +66,32 @@ export function ArticleTools({ post }: { post: BlogPostDetail }) {
 
 export function Discovery({ post }: { post: BlogPostDetail }) {
   const { data } = useRequest(useCallback(() => api.randomPosts(post.slug), [post.slug]))
-  const random = data?.items ?? []
+  const relatedItems: DiscoveryItem[] = (post.related_posts ?? []).map((item) => ({
+    slug: item.slug,
+    category: item.category,
+    title: item.title,
+    authorName: item.author_name || '',
+  }))
+  const randomItems: DiscoveryItem[] = (data?.items ?? []).map((item) => ({
+    slug: item.slug,
+    category: item.category,
+    title: item.title,
+    authorName: item.author.nickname || item.author.display_name || '',
+  }))
+
   return <>
-    {([['相关推荐', post.related_posts], ['随机漫步', random]] as const).map(([title, items]) =>
-      items?.length ? (
-        <section key={title} className="koharu-surface rounded-2xl p-6">
+    {([['相关推荐', relatedItems], ['随机漫步', randomItems]] as const).map(([title, items]) =>
+      items.length ? (
+        <section key={title} className="koharu-surface rounded-2xl p-5 sm:p-6">
           <h2 className="mb-4 font-bold">{title}</h2>
           <div className="grid gap-3 sm:grid-cols-3">
             {items.map(item => (
               <Link key={item.slug} to={'/post/' + encodeURIComponent(item.slug)}
                 className="rounded-xl bg-[hsl(var(--muted))] p-4 hover:text-[hsl(var(--primary))]">
-                <span className="block text-sm text-[hsl(var(--muted-foreground))]">{item.category}</span>
-                <strong className="line-clamp-2">{item.title}</strong>
+                <span className="block truncate text-xs text-[hsl(var(--muted-foreground))] sm:text-sm">
+                  {item.authorName ? `${item.category} · ${item.authorName}` : item.category}
+                </span>
+                <strong className="mt-0.5 line-clamp-2">{item.title}</strong>
               </Link>
             ))}
           </div>

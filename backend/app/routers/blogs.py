@@ -198,7 +198,12 @@ def global_rss(request: Request, db: DB):
     posts = db.scalars(
         select(BlogPost)
         .options(defer(BlogPost.content_md))
-        .where(BlogPost.visibility == "public", BlogPost.password_hash.is_(None))
+        .where(
+            BlogPost.visibility == "public",
+            BlogPost.password_hash.is_(None),
+            BlogPost.show_in_plaza.is_(True),
+            BlogPost.plaza_hidden.is_(False),
+        )
         .order_by(func.coalesce(BlogPost.published_at, BlogPost.created_at).desc(), BlogPost.id.desc())
         .limit(50)
     ).all()
@@ -245,6 +250,14 @@ def my_profile(db: DB, user: Member):
     return result
 
 
+def _nested_jsonb_object(root_expr, key: str):
+    extracted = func.jsonb_extract_path(root_expr, key, type_=JSONB)
+    return case(
+        (func.jsonb_typeof(extracted) == "object", extracted),
+        else_=cast({}, JSONB),
+    )
+
+
 @router.patch("/profile/me")
 def update_profile(payload: schema.ProfilePatch, db: DB, user: Member):
     values = {}
@@ -284,22 +297,31 @@ def update_profile(payload: schema.ProfilePatch, db: DB, user: Member):
         BlogProfile.updated_at + text("interval '1 microsecond'"), values["updated_at"]
     )
     if "theme_config_json" in values:
-        # Merge both levels atomically so concurrent partial edits survive the upsert.
-        current = BlogProfile.theme_config_json
+        # Merge nested theme objects atomically so concurrent partial edits survive the upsert.
+        current = case(
+            (func.jsonb_typeof(BlogProfile.theme_config_json) == "object", BlogProfile.theme_config_json),
+            else_=cast({}, JSONB),
+        )
         merged = current.concat(stmt.excluded.theme_config_json)
         theme = values["theme_config_json"]
         if "petals_enabled" in theme and "ambient_effect" not in theme:
             if theme["petals_enabled"]:
                 merged = case(
-                    (current["ambient_effect"].astext == "off", merged.concat({"ambient_effect": "sakura"})),
+                    (func.jsonb_extract_path_text(current, "ambient_effect") == "off", merged.concat({"ambient_effect": "sakura"})),
                     else_=merged,
                 )
             else:
                 merged = merged.concat({"ambient_effect": "off"})
         if "visible_modules" in theme:
-            modules = func.coalesce(current["visible_modules"], cast({}, JSONB))
-            modules = modules.concat(stmt.excluded.theme_config_json["visible_modules"])
-            merged = func.jsonb_set(merged, array(["visible_modules"]), modules)
+            modules = _nested_jsonb_object(current, "visible_modules").concat(
+                stmt.excluded.theme_config_json["visible_modules"]
+            )
+            merged = func.jsonb_set(merged, array(["visible_modules"]), modules, True)
+        if "plaza_style" in theme:
+            plaza_merged = _nested_jsonb_object(current, "plaza_style").concat(
+                stmt.excluded.theme_config_json["plaza_style"]
+            )
+            merged = func.jsonb_set(merged, array(["plaza_style"]), plaza_merged, True)
         updates["theme_config_json"] = merged
     db.execute(stmt.on_conflict_do_update(index_elements=[BlogProfile.user_id], set_=updates))
     db.commit()
@@ -637,10 +659,42 @@ def list_posts(db: DB, viewer: Viewer, q: str | None = None, category: str | Non
                tag: str | None = None, series: str | None = None, author: str | None = None,
                visibility: schema.Visibility | None = None, mine: bool = False, bookmarked: bool = False,
                featured: bool | None = None, include_private: bool = False,
-               sort: Literal["latest", "hot", "likes", "updated"] = "latest",
+               sort: Literal["latest", "hot", "likes", "updated", "archive"] = "latest",
                page: Page = 1, page_size: PageSize = 20):
     p = BlogPost
-    stmt = service.feed(db, p, viewer, author, tag, visibility, mine, include_private).options(defer(p.content_md))
+    author_key = author.strip() if author and author.strip() else None
+    allow_own_private = include_private or visibility in ("private", "draft")
+    stmt = select(p).options(defer(p.content_md))
+    if mine:
+        if not viewer:
+            raise HTTPException(401)
+        stmt = stmt.where(p.author_id == viewer.id, service.visible(p, viewer, True))
+        pin_order = ()
+    elif bookmarked:
+        if not viewer:
+            raise HTTPException(401)
+        stmt = stmt.join(BlogPostBookmark, BlogPostBookmark.post_id == p.id).where(
+            BlogPostBookmark.user_id == viewer.id,
+            service.visible(p, viewer, allow_own_private),
+        )
+        pin_order = ()
+    elif author_key:
+        user = service.author_by_key(db, author_key)
+        stmt = stmt.where(
+            p.author_id == user.id,
+            service.visible(p, viewer, allow_own_private),
+        )
+        pin_order = (p.author_pinned.desc(),)
+    else:
+        plaza_cond = service.plaza_visible(viewer)
+        if viewer is not None and allow_own_private:
+            plaza_cond = or_(
+                plaza_cond,
+                and_(p.author_id == viewer.id, p.visibility.in_(("private", "draft"))),
+            )
+        stmt = stmt.where(plaza_cond)
+        pin_order = (p.is_pinned.desc(),)
+
     if q:
         term = q.strip()
         stmt = stmt.join(User, User.id == p.author_id).outerjoin(BlogProfile, BlogProfile.user_id == User.id)
@@ -661,20 +715,24 @@ def list_posts(db: DB, viewer: Viewer, q: str | None = None, category: str | Non
         )
     if category:
         stmt = stmt.where(p.category == category)
+    if tag:
+        stmt = stmt.where(p.tags_json.contains([tag]))
     if series:
         stmt = stmt.where(p.series_name == series)
+    if visibility:
+        stmt = stmt.where(p.visibility == visibility)
     if featured is not None:
         stmt = stmt.where(p.is_featured == featured)
-    if bookmarked:
-        if not viewer:
-            raise HTTPException(401)
-        stmt = stmt.join(BlogPostBookmark).where(BlogPostBookmark.user_id == viewer.id)
-    ranking = {
-        "latest": func.coalesce(p.published_at, p.created_at),
-        "hot": p.view_count + 5 * p.like_count + 3 * p.comment_count + 4 * p.bookmark_count,
-        "likes": p.like_count, "updated": p.updated_at,
-    }
-    stmt = stmt.order_by(p.is_pinned.desc(), ranking[sort].desc(), p.id.desc())
+
+    if sort == "archive":
+        stmt = stmt.order_by(func.coalesce(p.published_at, p.created_at).desc(), p.id.desc())
+    else:
+        ranking = {
+            "latest": func.coalesce(p.published_at, p.created_at),
+            "hot": p.view_count + 5 * p.like_count + 3 * p.comment_count + 4 * p.bookmark_count,
+            "likes": p.like_count, "updated": p.updated_at,
+        }
+        stmt = stmt.order_by(*pin_order, ranking[sort].desc(), p.id.desc())
     return service.paginate(db, stmt, page, page_size,
                             lambda rows, people: [service.summary(row, people, viewer=viewer) for row in rows])
 
@@ -698,7 +756,7 @@ def create_post(payload: schema.PostCreate, db: DB, user: Member):
 @router.get("/random")
 def random_posts(db: DB, viewer: Viewer, exclude_slug: str | None = None,
                  limit: int = Query(3, ge=1, le=10)):
-    stmt = select(BlogPost).options(defer(BlogPost.content_md)).where(service.visible(BlogPost, viewer))
+    stmt = select(BlogPost).options(defer(BlogPost.content_md)).where(service.plaza_visible(viewer))
     if exclude_slug is not None:
         stmt = stmt.where(BlogPost.slug != exclude_slug)
     posts = db.scalars(stmt.order_by(func.random()).limit(limit)).all()
@@ -713,8 +771,9 @@ def activity(db: DB, viewer: Viewer, author: str | None = None):
     end = datetime.combine(today + timedelta(days=1), time.min, zone)
     timestamp = func.coalesce(BlogPost.published_at, BlogPost.created_at)
     day = cast(func.timezone("Asia/Shanghai", timestamp), Date)
+    scope = service.visible(BlogPost, viewer) if author is not None else service.plaza_visible(viewer)
     stmt = select(day, func.count()).where(
-        service.visible(BlogPost, viewer), timestamp >= end - timedelta(days=365), timestamp < end,
+        scope, timestamp >= end - timedelta(days=365), timestamp < end,
     )
     if author is not None:
         user = service.author_by_key(db, author)
@@ -796,8 +855,29 @@ def moderate(
     post = service.lookup(db, BlogPost, post_id, user)
     if post.visibility not in service.COMMUNITY:
         raise HTTPException(403)
-    for key, value in payload.model_dump(exclude_unset=True).items():
+    values = payload.model_dump(exclude_unset=True)
+    expected = values.pop("expected_updated_at", None)
+    current = schema.normalize_utc(post.updated_at) if post.updated_at is not None else None
+    if expected is not None and current != expected:
+        raise HTTPException(409, "文章已被其他标签页或设备更新，请刷新并核对后再操作")
+
+    next_plaza_hidden = values.get("plaza_hidden", post.plaza_hidden)
+    effective_in_plaza = bool(post.show_in_plaza and not next_plaza_hidden)
+    if not effective_in_plaza and (values.get("is_pinned") is True or values.get("is_featured") is True):
+        raise HTTPException(400, "未在广场展示的文章不能设为全站置顶或精华")
+
+    if next_plaza_hidden:
+        values.setdefault("is_pinned", False)
+        values.setdefault("is_featured", False)
+
+    changed = any(getattr(post, key) != value for key, value in values.items())
+    for key, value in values.items():
         setattr(post, key, value)
+    if changed:
+        now = utcnow()
+        if current is not None and now <= current:
+            now = current + timedelta(microseconds=1)
+        post.updated_at = now
     db.commit()
     return service.detail(db, post, user, unlock_token=x_post_unlock_token)
 

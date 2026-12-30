@@ -7,10 +7,35 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useRef, useState,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
   type ReactNode,
 } from 'react'
-import type { BlogProfile, BlogProfilePatch, BlogThemeConfig, ClickEffectMode, PlaylistItem } from '../types'
+import type {
+  BlogPlazaStyle,
+  BlogProfile,
+  BlogProfilePatch,
+  BlogThemeConfig,
+  ClickEffectMode,
+  EffectiveVisualTheme,
+  PlaylistItem,
+} from '../types'
+import {
+  createDefaultSessionBgmState,
+  DEFAULT_PLAYLIST,
+  DEFAULT_VISUAL_THEME,
+  resolveEffectivePlazaStyle,
+  resolveEffectiveVisualTheme,
+  resolveSessionBgmState,
+  updateSessionBgmState,
+  type PlazaPreviewEntry,
+  type RouteScope,
+  type RouteScopeKind,
+  type SessionBgmState,
+  type SpaceThemeEntry,
+} from '../utils/themeScope.ts'
 
 export type MotionLevel = 'lively' | 'subtle' | 'reduced'
 
@@ -41,9 +66,23 @@ interface KoharuContextValue {
   setSearchOpen: (v: boolean) => void
   settingsOpen: boolean
   setSettingsOpen: (v: boolean) => void
+  mobileDrawerOpen: boolean
+  setMobileDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>
+  routeScope: RouteScope
+  setRouteScope: (kind: RouteScopeKind, key?: string | null) => void
+  spaceThemeEntry: SpaceThemeEntry | null
+  setSpaceThemeEntry: (entry: SpaceThemeEntry | null) => void
+  clearSpaceThemeEntry: (key?: string, sessionVersion?: number) => void
+  plazaPreviewEntry: PlazaPreviewEntry | null
+  setPlazaPreviewEntry: (entry: PlazaPreviewEntry | null) => void
+  clearPlazaPreviewEntry: (sessionVersion?: number) => void
+  effectivePlazaStyle: BlogPlazaStyle | null
+  effectiveVisualTheme: EffectiveVisualTheme
   bgmOpen: boolean
   setBgmOpen: (v: boolean) => void
-  activeSpaceTheme: BlogThemeConfig | null
+  /** @deprecated Use effectiveVisualTheme / setSpaceThemeEntry instead */
+  activeSpaceTheme: EffectiveVisualTheme | null
+  /** @deprecated Use setSpaceThemeEntry / setPlazaPreviewEntry instead */
   setActiveSpaceTheme: (cfg: BlogThemeConfig | null) => void
   currentTrackIndex: number
   isPlaying: boolean
@@ -53,27 +92,6 @@ interface KoharuContextValue {
   activePlaylist: PlaylistItem[]
   setActivePlaylist: (list: PlaylistItem[]) => void
 }
-
-const DEFAULT_PLAYLIST: PlaylistItem[] = [
-  {
-    id: 'sakura-breeze',
-    title: '春樱微风 (Lo-Fi)',
-    artist: 'USST XCPC Garden',
-    note: '内置轻音乐合成氛围音，刷题写博必备',
-  },
-  {
-    id: 'starry-night-ac',
-    title: '夜樱与星空 (Night Sakura)',
-    artist: 'USST Ambient',
-    note: '深夜补题陪伴旋律',
-  },
-  {
-    id: 'sunset-rooftop',
-    title: '天台晚霞 (Golden Hour)',
-    artist: 'Shoka Radio',
-    note: '赛后复盘放松纯音乐',
-  },
-]
 
 const KoharuContext = createContext<KoharuContextValue>({
   dark: false,
@@ -95,6 +113,18 @@ const KoharuContext = createContext<KoharuContextValue>({
   setSearchOpen: () => {},
   settingsOpen: false,
   setSettingsOpen: () => {},
+  mobileDrawerOpen: false,
+  setMobileDrawerOpen: () => {},
+  routeScope: { kind: 'plaza', key: null },
+  setRouteScope: () => {},
+  spaceThemeEntry: null,
+  setSpaceThemeEntry: () => {},
+  clearSpaceThemeEntry: () => {},
+  plazaPreviewEntry: null,
+  setPlazaPreviewEntry: () => {},
+  clearPlazaPreviewEntry: () => {},
+  effectivePlazaStyle: null,
+  effectiveVisualTheme: DEFAULT_VISUAL_THEME,
   bgmOpen: false,
   setBgmOpen: () => {},
   activeSpaceTheme: null,
@@ -328,22 +358,128 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
   }, [])
   const [searchOpen, setSearchOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [bgmOpen, setBgmOpen] = useState(false)
-  const [activeSpaceTheme, setActiveSpaceTheme] = useState<BlogThemeConfig | null>(null)
-  const [activePlaylist, setList] = useState<PlaylistItem[]>(DEFAULT_PLAYLIST)
-  const [currentTrackIndex, setTrackIndex] = useState(0)
-  const [isPlaying, setPlaying] = useState(false)
-  const setActivePlaylist = (list: PlaylistItem[]) => {
-    setList(list)
-    setTrackIndex(i => list.length ? i % list.length : 0)
-    if (!list.length) setPlaying(false)
-  }
-  const playTrack = (list: PlaylistItem[], index: number) => {
-    setActivePlaylist(list)
-    setTrackIndex(list.length ? Math.max(0, index) % list.length : 0)
-    setPlaying(!!list.length)
-    setBgmOpen(true)
-  }
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false)
+  const [routeScope, setRouteScopeState] = useState<RouteScope>({ kind: 'plaza', key: null })
+  const [spaceThemeEntry, setSpaceThemeEntry] = useState<SpaceThemeEntry | null>(null)
+  const [plazaPreviewEntry, setPlazaPreviewEntry] = useState<PlazaPreviewEntry | null>(null)
+
+  const sessionVersionRef = useRef(sessionVersion)
+  sessionVersionRef.current = sessionVersion
+
+  const [bgmState, setBgmState] = useState<SessionBgmState>(() =>
+    createDefaultSessionBgmState(sessionVersion)
+  )
+
+  useEffect(() => {
+    setBgmState((prev) =>
+      prev.sessionVersion === sessionVersion ? prev : createDefaultSessionBgmState(sessionVersion)
+    )
+    setMobileDrawerOpen(false)
+  }, [sessionVersion])
+
+  useEffect(() => {
+    const media = window.matchMedia?.('(min-width: 1024px)')
+    if (!media) return
+    const onMatch = () => {
+      if (media.matches) setMobileDrawerOpen(false)
+    }
+    onMatch()
+    if (media.addEventListener) {
+      media.addEventListener('change', onMatch)
+      return () => media.removeEventListener('change', onMatch)
+    }
+    media.addListener(onMatch)
+    return () => media.removeListener(onMatch)
+  }, [])
+
+  const setRouteScope = useCallback((kind: RouteScopeKind, key: string | null = null) => {
+    const normalizedKey = key ?? null
+    setRouteScopeState((prev) =>
+      prev.kind === kind && prev.key === normalizedKey
+        ? prev
+        : { kind, key: normalizedKey }
+    )
+  }, [])
+
+  const clearSpaceThemeEntry = useCallback((key?: string, targetSession?: number) => {
+    setSpaceThemeEntry((prev) => {
+      if (!prev) return null
+      if (key !== undefined && prev.key !== key) return prev
+      if (targetSession !== undefined && prev.sessionVersion !== targetSession) return prev
+      return null
+    })
+  }, [])
+
+  const clearPlazaPreviewEntry = useCallback((targetSession?: number) => {
+    setPlazaPreviewEntry((prev) => {
+      if (!prev) return null
+      if (targetSession !== undefined && prev.sessionVersion !== targetSession) return prev
+      return null
+    })
+  }, [])
+
+  const effectivePlazaStyle = useMemo(
+    () =>
+      resolveEffectivePlazaStyle({
+        routeScope,
+        sessionVersion,
+        savedTheme: saved,
+        plazaPreviewEntry,
+      }),
+    [routeScope, sessionVersion, saved, plazaPreviewEntry]
+  )
+
+  const effectiveVisualTheme = useMemo(
+    () =>
+      resolveEffectiveVisualTheme({
+        routeScope,
+        sessionVersion,
+        savedTheme: saved,
+        spaceThemeEntry,
+        plazaPreviewEntry,
+      }),
+    [routeScope, sessionVersion, saved, spaceThemeEntry, plazaPreviewEntry]
+  )
+
+  const resolvedBgm = resolveSessionBgmState(bgmState, sessionVersion)
+
+  const setBgmOpen = useCallback((open: boolean) => {
+    setBgmState((prev) =>
+      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setOpen', open })
+    )
+  }, [])
+
+  const setPlaying: React.Dispatch<React.SetStateAction<boolean>> = useCallback((value) => {
+    setBgmState((prev) =>
+      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setPlaying', playing: value })
+    )
+  }, [])
+
+  const setTrackIndex: React.Dispatch<React.SetStateAction<number>> = useCallback((value) => {
+    setBgmState((prev) =>
+      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setTrackIndex', index: value })
+    )
+  }, [])
+
+  const setActivePlaylist = useCallback((list: PlaylistItem[]) => {
+    setBgmState((prev) =>
+      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setPlaylist', playlist: list })
+    )
+  }, [])
+
+  const playTrack = useCallback((list: PlaylistItem[], index: number) => {
+    setBgmState((prev) =>
+      updateSessionBgmState(prev, sessionVersionRef.current, {
+        type: 'playTrack',
+        playlist: list,
+        index,
+      })
+    )
+  }, [])
+
+  const setActiveSpaceTheme = useCallback((_cfg: BlogThemeConfig | null) => {
+    // Deprecated no-op shim; callers migrate to setSpaceThemeEntry / setPlazaPreviewEntry.
+  }, [])
 
   useEffect(() => {
     const root = document.documentElement
@@ -360,10 +496,10 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle('wave-off', !wave)
   }, [wave])
 
-  // Apply per-user custom accent hue smoothly when viewing a blogger's custom homepage
-  useEffect(() => {
+  // Apply custom accent hue before paint when viewing a blogger space or custom plaza appearance
+  useLayoutEffect(() => {
     const root = document.documentElement
-    const accent = activeSpaceTheme?.accent_color
+    const accent = effectiveVisualTheme.accent_color
     if (accent) {
       const hsl = hexToHslTriplet(accent)
       if (hsl) {
@@ -376,7 +512,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
     root.style.removeProperty('--primary')
     root.style.removeProperty('--color-pink')
     root.style.removeProperty('--gradient-shoka-button-start')
-  }, [activeSpaceTheme?.accent_color])
+  }, [effectiveVisualTheme.accent_color])
 
   // Cmd/Ctrl + K search shortcut
   useEffect(() => {
@@ -458,12 +594,28 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
         setSearchOpen,
         settingsOpen,
         setSettingsOpen,
-        bgmOpen,
+        mobileDrawerOpen,
+        setMobileDrawerOpen,
+        routeScope,
+        setRouteScope,
+        spaceThemeEntry,
+        setSpaceThemeEntry,
+        clearSpaceThemeEntry,
+        plazaPreviewEntry,
+        setPlazaPreviewEntry,
+        clearPlazaPreviewEntry,
+        effectivePlazaStyle,
+        effectiveVisualTheme,
+        bgmOpen: resolvedBgm.bgmOpen,
         setBgmOpen,
-        activeSpaceTheme,
+        activeSpaceTheme: effectiveVisualTheme,
         setActiveSpaceTheme,
-        currentTrackIndex, isPlaying, setPlaying, setTrackIndex, playTrack,
-        activePlaylist,
+        currentTrackIndex: resolvedBgm.currentTrackIndex,
+        isPlaying: resolvedBgm.isPlaying,
+        setPlaying,
+        setTrackIndex,
+        playTrack,
+        activePlaylist: resolvedBgm.activePlaylist,
         setActivePlaylist,
       }}
     >

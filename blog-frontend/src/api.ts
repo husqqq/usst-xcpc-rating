@@ -25,15 +25,32 @@ import type {
   MomentVisibility,
   UserSummary,
 } from './types'
+import {
+  isSameOriginAssetUrl as isSameOriginAssetUrlWithEnv,
+  normalizeApiBase,
+  normalizeBasePrefix,
+  resolveApiUrlWithEnv,
+  resolveAssetUrlWithEnv,
+  resolvePresetCoverUrlWithEnv,
+  type AssetUrlEnv,
+} from './utils/assetUrl.ts'
 
 export const TOKEN_KEY = 'usst_rating_token'
-const BASE_PREFIX = import.meta.env.BASE_URL.replace(/\/+$/, '')
+const BASE_PREFIX = normalizeBasePrefix(import.meta.env.BASE_URL)
 
 const RAW_API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '').trim().replace(/\/+$/, '')
-const API_BASE = RAW_API_BASE || BASE_PREFIX
+const API_BASE = normalizeApiBase(RAW_API_BASE, BASE_PREFIX)
+
+function getAssetUrlEnv(): AssetUrlEnv {
+  return {
+    baseUrl: import.meta.env.BASE_URL,
+    apiBase: RAW_API_BASE,
+    presets: COVER_PRESETS,
+  }
+}
 
 function apiUrl(path: string) {
-  return path.startsWith('/api/') && API_BASE && !path.startsWith(`${API_BASE}/`) ? API_BASE + path : path
+  return resolveApiUrlWithEnv(path, getAssetUrlEnv())
 }
 
 export function rssUrl(authorKey?: string): string {
@@ -84,17 +101,12 @@ export function clearAllPostUnlockTokens(): void {
 }
 
 export function resolveAssetUrl(url: string | null | undefined): string | null {
-  if (!url) return null
-  if (url.startsWith('http://') || url.startsWith('https://')) return url
-  if (url.startsWith('preset:')) {
-    const key = url.slice('preset:'.length)
-    return resolvePresetCoverUrl(key)
-  }
-  if (url.startsWith('/api/')) return apiUrl(url)
-  if (url.startsWith('/') && BASE_PREFIX && !url.startsWith(`${BASE_PREFIX}/`)) {
-    return `${BASE_PREFIX}${url}`
-  }
-  return url
+  return resolveAssetUrlWithEnv(url, getAssetUrlEnv())
+}
+
+export function isSameOriginAssetUrl(url: string | null | undefined, pageOrigin?: string): boolean {
+  const origin = pageOrigin ?? (typeof window !== 'undefined' ? window.location.origin : '')
+  return isSameOriginAssetUrlWithEnv(url, origin, getAssetUrlEnv())
 }
 
 export const COVER_PRESETS = [
@@ -125,8 +137,7 @@ export const COVER_PRESETS = [
 ] as const
 
 export function resolvePresetCoverUrl(key: string): string {
-  const found = COVER_PRESETS.find((c) => c.key === key)
-  return found ? found.url : COVER_PRESETS[0].url
+  return resolvePresetCoverUrlWithEnv(key, getAssetUrlEnv())
 }
 
 export interface ApiSessionState {
@@ -388,8 +399,17 @@ export const api = {
     })
   },
 
-  getAuthorSpace(authorKey: string): Promise<BlogAuthorSpaceResponse> {
-    return request(`/api/blogs/authors/${encodeURIComponent(authorKey)}`)
+  getAuthorSpace(
+    authorKey: string,
+    explicitToken?: string | null,
+    sessionVersion?: number,
+    requiresAuthSession = false
+  ): Promise<BlogAuthorSpaceResponse> {
+    return request(`/api/blogs/authors/${encodeURIComponent(authorKey)}`, {
+      explicitToken,
+      sessionVersion,
+      requiresAuthSession,
+    })
   },
 
   listAuthors(page = 1, page_size = 24, q?: string): Promise<BlogAuthorListResponse> {
@@ -464,7 +484,12 @@ export const api = {
 
   moderatePost(
     postId: number,
-    patch: { is_pinned?: boolean; is_featured?: boolean },
+    patch: {
+      is_pinned?: boolean
+      is_featured?: boolean
+      plaza_hidden?: boolean
+      expected_updated_at?: string | null
+    },
     unlockToken?: string | null
   ): Promise<BlogPostDetail> {
     return request(`/api/blogs/${postId}/moderate`, {
@@ -550,10 +575,20 @@ export const api = {
     return request(`/api/blogs/moments/${momentId}`, { method: 'DELETE', requiresAuthSession: true })
   },
 
-  uploadImage(file: File): Promise<{ id: string; url: string; content_type: string; size_bytes: number }> {
+  uploadImage(
+    file: File,
+    explicitToken?: string | null,
+    sessionVersion?: number
+  ): Promise<{ id: string; url: string; content_type: string; size_bytes: number }> {
     const form = new FormData()
     form.append('file', file)
-    return request('/api/blogs/images', { method: 'POST', requiresAuthSession: true, body: form })
+    return request('/api/blogs/images', {
+      method: 'POST',
+      explicitToken,
+      sessionVersion,
+      requiresAuthSession: true,
+      body: form,
+    })
   },
 
   listMyMedia(page = 1, pageSize = 20): Promise<BlogMediaListResponse> {

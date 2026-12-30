@@ -1414,3 +1414,461 @@ def test_site_config_optimistic_concurrency(client, actors, monkeypatch):
 
     legacy = client.patch(f"{ROOT}/admin/site-config", headers=admin, json={"site_subtitle": "无版本兼容"})
     assert legacy.status_code == 200 and legacy.json()["site_subtitle"] == "无版本兼容"
+
+
+def test_0021_migration_roundtrip_and_downgrade_cleanup(client, actors, migrated_pg):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from pydantic import BaseModel, ConfigDict
+    from sqlalchemy import create_engine, inspect
+
+    me = actors[0]
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", migrated_pg)
+
+    class LegacyVisibleModules(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        moments: bool = True
+        music: bool = True
+        bangumi: bool = True
+        about: bool = True
+        archives: bool = True
+        social: bool = True
+        stats: bool = True
+
+    class LegacyTheme(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        bg_mode: str = "default"
+        bg_image_url: str | None = None
+        bg_blur: int = 0
+        bg_opacity: float = 1
+        accent_color: str = "#ff91af"
+        default_mode: str = "light"
+        click_effect: str = "sakura"
+        petals_enabled: bool = True
+        wave_enabled: bool = True
+        ambient_effect: str = "sakura"
+        font_family: str = "rounded"
+        custom_font: str | None = None
+        font_scale: str = "standard"
+        announcement: str | None = None
+        visible_modules: LegacyVisibleModules = LegacyVisibleModules()
+
+    engine = create_engine(migrated_pg)
+    try:
+        # 1. Start at 0020 and insert a legacy post row before upgrading to 0021.
+        command.downgrade(alembic_cfg, "0020_blog_legacy_summary_provenance")
+        with SessionLocal() as db:
+            me_id = db.scalar(select(User.id).where(User.username == "1001"))
+            db.execute(
+                text(
+                    "INSERT INTO blog_posts (slug, author_id, title, visibility) "
+                    "VALUES ('legacy-pre-0021', :uid, 'Legacy Pre 0021', 'public')"
+                ),
+                {"uid": me_id},
+            )
+            db.commit()
+
+        # 2. Upgrade to 0021 and verify legacy row gets defaults + new indexes exist.
+        command.upgrade(alembic_cfg, "0021_blog_space_permissions")
+        insp = inspect(engine)
+        cols = {c["name"]: c for c in insp.get_columns("blog_posts")}
+        for col_name in ("author_pinned", "show_in_plaza", "plaza_hidden"):
+            assert col_name in cols and cols[col_name]["nullable"] is False
+        idxs = {i["name"] for i in insp.get_indexes("blog_posts")}
+        assert {
+            "ix_blog_posts_feed",
+            "ix_blog_posts_author_visibility",
+            "ix_blog_posts_plaza_feed",
+            "ix_blog_posts_author_pinned",
+        } <= idxs
+
+        with SessionLocal() as db:
+            row = db.execute(
+                text(
+                    "SELECT author_pinned, show_in_plaza, plaza_hidden "
+                    "FROM blog_posts WHERE slug = 'legacy-pre-0021'"
+                )
+            ).one()
+            assert tuple(row) == (False, True, False)
+
+        # 3. In 0021, write non-default plaza_style + other theme fields.
+        saved = client.patch(
+            f"{ROOT}/profile/me",
+            headers=me,
+            json={
+                "theme_config": {
+                    "bg_blur": 15,
+                    "accent_color": "#123456",
+                    "visible_modules": {"music": False},
+                    "plaza_style": {
+                        "enabled": True,
+                        "hero_cover_url": "preset:sakura-night",
+                        "bg_mode": "dots",
+                        "bg_blur": 10,
+                        "bg_opacity": 0.4,
+                        "accent_color": "#abcdef",
+                    },
+                }
+            },
+        )
+        assert saved.status_code == 200 and saved.json()["theme_config"]["plaza_style"]["enabled"] is True
+
+        # 4. Downgrade to 0020: verify 3 cols & 2 new indexes dropped, old indexes kept, and plaza_style cleaned.
+        command.downgrade(alembic_cfg, "0020_blog_legacy_summary_provenance")
+        insp = inspect(engine)
+        col_names = {c["name"] for c in insp.get_columns("blog_posts")}
+        assert not ({"author_pinned", "show_in_plaza", "plaza_hidden"} & col_names)
+        idxs = {i["name"] for i in insp.get_indexes("blog_posts")}
+        assert {"ix_blog_posts_feed", "ix_blog_posts_author_visibility"} <= idxs
+        assert not ({"ix_blog_posts_plaza_feed", "ix_blog_posts_author_pinned"} & idxs)
+
+        with SessionLocal() as db:
+            theme_json = db.execute(
+                text("SELECT theme_config_json FROM blog_profiles WHERE user_id = :uid"),
+                {"uid": me_id},
+            ).scalar_one()
+            assert "plaza_style" not in theme_json
+            validated = LegacyTheme(**theme_json)
+            assert validated.bg_blur == 15
+            assert validated.accent_color == "#123456"
+            assert validated.visible_modules.music is False
+    finally:
+        command.upgrade(alembic_cfg, "head")
+        engine.dispose()
+
+
+def test_author_pinned_and_archive_sort(client, actors):
+    me, _, admin = actors
+    t0 = utcnow() - timedelta(days=3)
+    p1 = create(client, me, slug="space-pinned", title="Pinned Older", author_pinned=True)
+    p2 = create(client, me, slug="plaza-pinned", title="Plaza Pinned Newer", author_pinned=False)
+    p3 = create(client, me, slug="newest-normal", title="Newest Normal", author_pinned=False)
+
+    with SessionLocal() as db:
+        for post, offset in ((p1, 0), (p2, 1), (p3, 2)):
+            row = db.get(BlogPost, post["id"])
+            row.published_at = t0 + timedelta(hours=offset)
+            row.created_at = t0 + timedelta(hours=offset)
+        db.commit()
+
+    # Author cannot set admin moderation or plaza_hidden fields.
+    for forbidden in ({"is_pinned": True}, {"is_featured": True}, {"plaza_hidden": True}):
+        assert client.post(ROOT, headers=me, json={"title": "X", **forbidden}).status_code == 422
+        assert client.patch(f"{ROOT}/{p1['id']}", headers=me, json=forbidden).status_code == 422
+
+    # Admin pins p2 in plaza.
+    assert client.patch(f"{ROOT}/{p2['id']}/moderate", headers=admin, json={"is_pinned": True}).status_code == 200
+
+    # Plaza feed sorts by is_pinned first, ignoring author_pinned.
+    plaza_slugs = [item["slug"] for item in client.get(ROOT).json()["items"]]
+    assert plaza_slugs == ["plaza-pinned", "newest-normal", "space-pinned"]
+
+    # Author space feed sorts by author_pinned first, ignoring is_pinned.
+    space_slugs = [item["slug"] for item in client.get(ROOT, params={"author": "1001"}).json()["items"]]
+    assert space_slugs == ["space-pinned", "newest-normal", "plaza-pinned"]
+
+    # sort=archive ignores both is_pinned and author_pinned BEFORE offset/limit pagination.
+    for params in ({}, {"author": "1001"}):
+        archive_pages = [
+            client.get(ROOT, params={**params, "sort": "archive", "page": page, "page_size": 1}).json()["items"][0]["slug"]
+            for page in (1, 2, 3)
+        ]
+        assert archive_pages == ["newest-normal", "plaza-pinned", "space-pinned"]
+
+    # Converting pinned post to draft clears author_pinned; creating a draft with author_pinned=True also clears it.
+    drafted = client.patch(f"{ROOT}/{p1['id']}", headers=me, json={"visibility": "draft"}).json()
+    assert drafted["author_pinned"] is False
+    draft_created = create(client, me, "draft", slug="draft-pin", author_pinned=True)
+    assert draft_created["author_pinned"] is False
+
+
+def test_show_in_plaza_and_plaza_hidden_isolation(client, actors):
+    me, other, admin = actors
+    pub_plaza = create(client, me, "public", slug="pub-plaza", show_in_plaza=True)
+    pub_space = create(client, me, "public", slug="pub-space-only", show_in_plaza=False)
+    pub_hidden = create(client, me, "public", slug="pub-hidden", show_in_plaza=True)
+    priv_own = create(client, me, "private", slug="priv-own")
+    draft_own = create(client, me, "draft", slug="draft-own")
+    other_pub = create(client, other, "public", slug="other-pub")
+
+    # Admin pins & features pub_hidden first, then hides it from plaza -> auto-clears pin/feature.
+    assert client.patch(
+        f"{ROOT}/{pub_hidden['id']}/moderate",
+        headers=admin,
+        json={"is_pinned": True, "is_featured": True},
+    ).status_code == 200
+    hidden_res = client.patch(
+        f"{ROOT}/{pub_hidden['id']}/moderate",
+        headers=admin,
+        json={"plaza_hidden": True},
+    ).json()
+    assert hidden_res["plaza_hidden"] is True
+    assert hidden_res["is_pinned"] is False and hidden_res["is_featured"] is False
+
+    # Other bookmarks pub_space, pub_hidden, and other_pub.
+    for pid in (pub_space["id"], pub_hidden["id"], other_pub["id"]):
+        assert client.post(f"{ROOT}/{pid}/bookmark", headers=other).status_code == 200
+
+    # Anon cannot bypass plaza isolation with include_private=true.
+    for qs in ("", "?include_private=true", "?author=", "?author=%20%20"):
+        slugs = {item["slug"] for item in client.get(ROOT + qs).json()["items"]}
+        assert slugs == {"pub-plaza", "other-pub"}
+
+    # Logged-in include_private=true in plaza adds only own private/draft, NEVER show_in_plaza=False or plaza_hidden=True.
+    me_plaza_priv = {
+        item["slug"] for item in client.get(ROOT, headers=me, params={"include_private": "true"}).json()["items"]
+    }
+    assert me_plaza_priv == {"pub-plaza", "other-pub", "priv-own", "draft-own"}
+
+    # Author space includes show_in_plaza=False and plaza_hidden=True.
+    assert {item["slug"] for item in client.get(ROOT, params={"author": "1001"}).json()["items"]} == {
+        "pub-plaza", "pub-space-only", "pub-hidden",
+    }
+    assert {
+        item["slug"]
+        for item in client.get(ROOT, headers=me, params={"author": "1001", "include_private": "true"}).json()["items"]
+    } == {"pub-plaza", "pub-space-only", "pub-hidden", "priv-own", "draft-own"}
+
+    # Mutually exclusive precedence: mine > bookmarked > author > plaza.
+    mine_res = {
+        item["slug"]
+        for item in client.get(ROOT, headers=me, params={"mine": "true", "bookmarked": "true", "author": "1002"}).json()["items"]
+    }
+    assert mine_res == {"pub-plaza", "pub-space-only", "pub-hidden", "priv-own", "draft-own"}
+
+    bookmarked_res = {
+        item["slug"]
+        for item in client.get(ROOT, headers=other, params={"bookmarked": "true", "author": "1001"}).json()["items"]
+    }
+    assert bookmarked_res == {"pub-space-only", "pub-hidden", "other-pub"}
+
+    # Author toggling plaza_hidden post to draft and back to public does NOT launder plaza_hidden.
+    assert client.patch(f"{ROOT}/{pub_hidden['id']}", headers=me, json={"visibility": "draft"}).json()["plaza_hidden"] is True
+    laundered = client.patch(f"{ROOT}/{pub_hidden['id']}", headers=me, json={"visibility": "public"}).json()
+    assert laundered["plaza_hidden"] is True
+
+    # Author toggling pinned/featured post to show_in_plaza=False clears is_pinned & is_featured.
+    assert client.patch(
+        f"{ROOT}/{pub_plaza['id']}/moderate",
+        headers=admin,
+        json={"is_pinned": True, "is_featured": True},
+    ).status_code == 200
+    unlisted = client.patch(f"{ROOT}/{pub_plaza['id']}", headers=me, json={"show_in_plaza": False}).json()
+    assert unlisted["show_in_plaza"] is False
+    assert unlisted["is_pinned"] is False and unlisted["is_featured"] is False
+
+
+def test_moderate_invariants_and_concurrency(client, actors, monkeypatch):
+    me, _, admin = actors
+    space_only = create(client, me, "public", slug="mod-space-only", show_in_plaza=False)
+    normal = create(client, me, "public", slug="mod-normal", show_in_plaza=True, password="pw", content_md="Locked secret")
+
+    # Reject explicit null in Moderate booleans.
+    for key in ("is_pinned", "is_featured", "plaza_hidden"):
+        assert client.patch(f"{ROOT}/{normal['id']}/moderate", headers=admin, json={key: None}).status_code == 422
+
+    # Cannot pin/feature show_in_plaza=False post.
+    for flags in ({"is_pinned": True}, {"is_featured": True}):
+        assert client.patch(f"{ROOT}/{space_only['id']}/moderate", headers=admin, json=flags).status_code == 400
+    assert client.patch(f"{ROOT}/{space_only['id']}/moderate", headers=admin, json={"plaza_hidden": True}).status_code == 200
+
+    # Optimistic concurrency & monotonic updated_at bump + unlock_token preservation.
+    t0 = datetime.fromisoformat(normal["updated_at"])
+    monkeypatch.setattr("app.routers.blogs.utcnow", lambda: t0)
+    token = client.post(f"{ROOT}/{normal['id']}/unlock", headers=admin, json={"password": "pw"}).json()["unlock_token"]
+
+    res1 = client.patch(
+        f"{ROOT}/{normal['id']}/moderate",
+        headers={**admin, "X-Post-Unlock-Token": token},
+        json={"is_pinned": True, "expected_updated_at": t0.astimezone(timezone(timedelta(hours=8))).isoformat()},
+    )
+    assert res1.status_code == 200
+    t1 = datetime.fromisoformat(res1.json()["updated_at"])
+    assert t1 == t0 + timedelta(microseconds=1)
+    assert res1.json()["is_unlocked"] is True and res1.json()["content_md"] == "Locked secret"
+
+    # Stale timestamp -> 409.
+    assert client.patch(
+        f"{ROOT}/{normal['id']}/moderate",
+        headers=admin,
+        json={"is_featured": True, "expected_updated_at": normal["updated_at"]},
+    ).status_code == 409
+
+    # Idempotent no-op does not bump updated_at.
+    noop = client.patch(
+        f"{ROOT}/{normal['id']}/moderate",
+        headers=admin,
+        json={"is_pinned": True, "expected_updated_at": t1.isoformat()},
+    )
+    assert noop.status_code == 200 and datetime.fromisoformat(noop.json()["updated_at"]) == t1
+
+    # Cannot hide and pin/feature simultaneously; cannot pin while plaza_hidden=True unless un-hiding.
+    assert client.patch(
+        f"{ROOT}/{normal['id']}/moderate",
+        headers=admin,
+        json={"plaza_hidden": True, "is_pinned": True},
+    ).status_code == 400
+    hidden = client.patch(f"{ROOT}/{normal['id']}/moderate", headers=admin, json={"plaza_hidden": True}).json()
+    assert hidden["plaza_hidden"] is True and hidden["is_pinned"] is False
+    assert client.patch(f"{ROOT}/{normal['id']}/moderate", headers=admin, json={"is_featured": True}).status_code == 400
+
+    restored = client.patch(
+        f"{ROOT}/{normal['id']}/moderate",
+        headers=admin,
+        json={"plaza_hidden": False, "is_pinned": True, "expected_updated_at": hidden["updated_at"]},
+    )
+    assert restored.status_code == 200 and restored.json()["plaza_hidden"] is False and restored.json()["is_pinned"] is True
+
+
+def test_scope_matrix_overview_activity_random_rss_related(client, actors):
+    me, other, admin = actors
+    me_space = create(client, me, "public", slug="me-space", title="Me Space Only", category="题解", tags=["DP"], show_in_plaza=False)
+    other_plaza_1 = create(client, other, "public", slug="other-p1", title="Other Plaza 1", category="题解", tags=["DP"], series_name="S")
+    other_plaza_2 = create(client, other, "public", slug="other-p2", title="Other Plaza 2", category="题解", tags=["DP"], series_name="S")
+    other_hidden = create(client, other, "public", slug="other-hidden", title="Other Hidden", category="题解", tags=["DP"], series_name="S")
+    assert client.patch(f"{ROOT}/{other_hidden['id']}/moderate", headers=admin, json={"plaza_hidden": True}).status_code == 200
+
+    # Overview aggregates plaza_visible only, while directory_authors reflects visible authors.
+    ov = client.get(ROOT + "/overview").json()
+    assert ov["total_posts"] == 2
+    assert ov["total_authors"] == 1
+    assert ov["directory_authors"] == 2
+    assert [a["author_key"] for a in ov["top_authors"]] == ["1002"]
+
+    # Directory & author overview include me_space and other_hidden.
+    assert {item["author_key"] for item in client.get(ROOT + "/authors").json()["items"]} == {"1001", "1002"}
+    assert client.get(ROOT + "/authors/1001").json()["post_count"] == 1
+    assert client.get(ROOT + "/authors/1002").json()["post_count"] == 3
+
+    # Activity: global uses plaza_visible; author uses visible.
+    assert client.get(ROOT + "/activity").json()["total"] == 2
+    assert client.get(ROOT + "/activity?author=1001").json()["total"] == 1
+    assert client.get(ROOT + "/activity?author=1002").json()["total"] == 3
+
+    # Random keeps {"items": ...} and only returns plaza_visible posts.
+    rand = client.get(ROOT + "/random?limit=10").json()
+    assert {item["slug"] for item in rand["items"]} == {"other-p1", "other-p2"}
+
+    # Detail: related_posts excludes me_space & other_hidden and carries author_name & author_key (no author_id).
+    d1 = client.get(f"{ROOT}/{other_plaza_1['slug']}").json()
+    assert [r["slug"] for r in d1["related_posts"]] == ["other-p2"]
+    assert d1["related_posts"][0]["author_name"] == "同学1002"
+    assert d1["related_posts"][0]["author_key"] == "1002"
+    assert "author_id" not in d1["related_posts"][0]
+    assert {r["slug"] for r in d1["series_posts"]} == {"other-p1", "other-p2", "other-hidden"}
+    assert d1["next_post"]["author_key"] == "1002" and "author_id" not in d1["next_post"]
+
+    # RSS & sitemap scope matrix.
+    global_rss = client.get(ROOT + "/rss.xml").text
+    assert "/post/other-p1" in global_rss and "/post/other-p2" in global_rss
+    assert "/post/me-space" not in global_rss and "/post/other-hidden" not in global_rss
+
+    author_rss = client.get(ROOT + "/authors/1001/rss.xml").text
+    assert "/post/me-space" in author_rss
+
+    sm = client.get(ROOT + "/sitemap.xml").text
+    assert "/post/me-space" in sm and "/post/other-hidden" in sm and "/u/1001" in sm
+    assert me_space["id"]
+
+
+def test_plaza_style_validation_redaction_refs_and_concurrent_jsonb_merge(client, actors):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from app.blog_schemas import PlazaStyle
+    from app.models import BlogProfile
+
+    me, other, _ = actors
+    path = ROOT + "/profile/me"
+
+    # Explicit null plaza_style -> 422.
+    assert client.patch(path, headers=me, json={"theme_config": {"plaza_style": None}}).status_code == 422
+
+    # Upload images for plaza_style ref_count check.
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 24
+    img_hero = client.post(ROOT + "/images", headers=me, files={"file": ("plaza-hero.png", png)}).json()
+    img_bg = client.post(ROOT + "/images", headers=me, files={"file": ("plaza-bg.png", png)}).json()
+
+    saved = client.patch(
+        path,
+        headers=me,
+        json={
+            "theme_config": {
+                "plaza_style": {
+                    "enabled": True,
+                    "hero_cover_url": img_hero["url"],
+                    "bg_mode": "wallpaper",
+                    "bg_image_url": img_bg["url"],
+                    "bg_blur": 12,
+                    "bg_opacity": 0.35,
+                    "accent_color": "#abc",
+                }
+            }
+        },
+    )
+    assert saved.status_code == 200
+    ps = saved.json()["theme_config"]["plaza_style"]
+    assert ps["enabled"] is True and ps["accent_color"] == "#aabbcc"
+    assert ps["hero_cover_url"] == img_hero["url"] and ps["bg_image_url"] == img_bg["url"]
+
+    # image_ref_counts counts images referenced in plaza_style.
+    refs = {item["id"]: item["ref_count"] for item in client.get(ROOT + "/images/mine", headers=me).json()["items"]}
+    assert refs[img_hero["id"]] == 1 and refs[img_bg["id"]] == 1
+
+    # Nullable subfields clear with null while preserving sibling plaza_style fields.
+    cleared = client.patch(
+        path,
+        headers=me,
+        json={"theme_config": {"plaza_style": {"hero_cover_url": None, "accent_color": None}}},
+    )
+    assert cleared.status_code == 200
+    ps_cleared = cleared.json()["theme_config"]["plaza_style"]
+    assert ps_cleared["hero_cover_url"] is None and ps_cleared["accent_color"] is None
+    assert ps_cleared["enabled"] is True and ps_cleared["bg_image_url"] == img_bg["url"] and ps_cleared["bg_blur"] == 12
+
+    # Non-owner gets redacted default plaza_style; owner gets real plaza_style.
+    default_plaza = PlazaStyle().model_dump()
+    for headers in ({}, other):
+        assert client.get(f"{ROOT}/authors/1001", headers=headers).json()["profile"]["theme_config"]["plaza_style"] == default_plaza
+    assert client.get(f"{ROOT}/authors/1001", headers=me).json()["profile"]["theme_config"]["plaza_style"] == ps_cleared
+
+    # Real two-session concurrent JSONB merge against PostgreSQL.
+    barrier = threading.Barrier(2)
+
+    def worker(payload):
+        barrier.wait(timeout=5)
+        return client.patch(path, headers=me, json={"theme_config": payload})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(worker, {"plaza_style": {"bg_blur": 18, "accent_color": "#112233"}})
+        f2 = pool.submit(worker, {"bg_blur": 9, "visible_modules": {"music": False}})
+        r1, r2 = f1.result(), f2.result()
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    final_theme = client.get(path, headers=me).json()["theme_config"]
+    assert final_theme["bg_blur"] == 9
+    assert final_theme["visible_modules"]["music"] is False
+    assert final_theme["plaza_style"]["enabled"] is True
+    assert final_theme["plaza_style"]["bg_blur"] == 18
+    assert final_theme["plaza_style"]["accent_color"] == "#112233"
+
+    # Defensive normalization when DB contains non-dict theme_config / nested objects.
+    with SessionLocal() as db:
+        me_id = db.scalar(select(User.id).where(User.username == "1001"))
+        row = db.get(BlogProfile, me_id)
+        row.theme_config_json = {"bg_blur": 7, "plaza_style": "corrupted", "visible_modules": None}
+        db.commit()
+    recovered = client.get(path, headers=me)
+    assert recovered.status_code == 200
+    assert recovered.json()["theme_config"]["bg_blur"] == 7
+    assert recovered.json()["theme_config"]["plaza_style"] == default_plaza
+
+    with SessionLocal() as db:
+        row = db.get(BlogProfile, me_id)
+        row.theme_config_json = ["not", "an", "object"]
+        db.commit()
+    assert client.get(path, headers=me).status_code == 200
+

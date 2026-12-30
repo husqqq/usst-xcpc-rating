@@ -1,6 +1,6 @@
 export type BlogVisibility = 'public' | 'team' | 'private' | 'draft'
 export type MomentVisibility = 'public' | 'team' | 'private'
-export type BlogSortOption = 'latest' | 'hot' | 'likes' | 'updated'
+export type BlogSortOption = 'latest' | 'hot' | 'likes' | 'updated' | 'archive'
 export type ClickEffectMode = 'sakura' | 'sparkle' | 'ripple' | 'hearts' | 'off'
 export type PageBgMode = 'default' | 'wallpaper' | 'dots' | 'sakura-mesh'
 export type BroadcastLevel = 'info' | 'tip' | 'warning'
@@ -45,6 +45,24 @@ export type FontFamily = 'rounded' | 'sans' | 'serif' | 'kaiti' | 'mono' | 'cust
 export type FontScale = 'compact' | 'standard' | 'large' | 'xlarge'
 export type ModuleKey = 'moments' | 'music' | 'bangumi' | 'about' | 'archives' | 'social' | 'stats'
 
+export interface BlogPlazaStyle {
+  enabled: boolean
+  hero_cover_url: string | null
+  bg_mode: PageBgMode
+  bg_image_url: string | null
+  bg_blur: number
+  bg_opacity: number
+  accent_color: string | null
+}
+
+export interface EffectiveVisualTheme {
+  bg_mode: PageBgMode
+  bg_image_url: string | null
+  bg_blur: number
+  bg_opacity: number
+  accent_color: string | null
+}
+
 export interface BlogThemeConfig {
   visible_modules?: Partial<Record<ModuleKey, boolean>>
   announcement?: string | null
@@ -61,6 +79,11 @@ export interface BlogThemeConfig {
   click_effect?: ClickEffectMode
   petals_enabled?: boolean
   wave_enabled?: boolean
+  plaza_style?: BlogPlazaStyle
+}
+
+export type BlogThemePatch = Omit<BlogThemeConfig, 'plaza_style'> & {
+  plaza_style?: Partial<BlogPlazaStyle>
 }
 
 export interface PlaylistItem {
@@ -101,7 +124,10 @@ export interface BlogProfile {
   updated_at: string | null
 }
 
-export type BlogProfilePatch = Partial<BlogProfile> & {
+export type BlogProfilePatch = Partial<
+  Omit<BlogProfile, 'user_id' | 'author_key' | 'updated_at' | 'theme_config'>
+> & {
+  theme_config?: BlogThemePatch
   expected_updated_at?: string | null
   expect_uninitialized?: boolean
 }
@@ -115,6 +141,7 @@ export interface BlogPostRef {
   cover_url?: string | null
   created_at?: string
   author_name?: string
+  author_key?: string
 }
 
 export interface BlogPostSummary {
@@ -129,6 +156,9 @@ export interface BlogPostSummary {
   visibility: BlogVisibility
   is_pinned: boolean
   is_featured: boolean
+  author_pinned: boolean
+  show_in_plaza: boolean
+  plaza_hidden: boolean
   is_password_protected?: boolean
   comments_enabled?: boolean
   related_contest_slug: string | null
@@ -172,6 +202,7 @@ export interface BlogListResponse {
 export interface BlogOverviewResponse {
   total_posts: number
   total_authors: number
+  directory_authors?: number
   total_categories: number
   total_tags: number
   total_views: number
@@ -252,6 +283,14 @@ export interface BlogComment {
   can_delete: boolean
 }
 
+export interface MySpaceStats {
+  articles: number
+  categories: number
+  tags: number
+}
+
+export type MySpaceStatsStatus = 'idle' | 'loading' | 'ready' | 'error'
+
 export interface BlogPostPayload {
   title: string
   summary?: string
@@ -261,6 +300,8 @@ export interface BlogPostPayload {
   series_name?: string | null
   tags: string[]
   visibility: BlogVisibility
+  author_pinned?: boolean
+  show_in_plaza?: boolean
   slug?: string | null
   comments_enabled?: boolean
   password?: string | null

@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback } from 'react'
 import { usePage, useRequest, ErrorCard, useOverviewRequest } from '../components/Pagination'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -20,6 +20,10 @@ import { useKoharu } from '../context/KoharuContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import type { BlogSortOption } from '../types'
+import {
+  resolvePlazaDirectoryAuthorCount,
+  shouldShowPlazaAuthorsSection,
+} from '../utils/blogLinks'
 
 const SORTS: { id: BlogSortOption; label: string }[] = [
   { id: 'latest', label: '最新发布' },
@@ -29,8 +33,8 @@ const SORTS: { id: BlogSortOption; label: string }[] = [
 ]
 
 export function HomePage() {
-  const { user, myProfile } = useAuth()
-  const { setActiveSpaceTheme, setSearchOpen } = useKoharu()
+  const { user } = useAuth()
+  const { setSearchOpen } = useKoharu()
   const { siteConfig } = useSiteConfig()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -39,7 +43,7 @@ export function HomePage() {
     description: siteConfig.site_subtitle,
   })
 
-  const { data: overview, error: overviewError } = useOverviewRequest()
+  const { data: overview, error: overviewError, loading: overviewLoading } = useOverviewRequest()
   const sort = SORTS.find(option => option.id === searchParams.get('sort'))?.id ?? 'latest'
   const featured = searchParams.get('featured') === '1'
   const { page } = usePage()
@@ -47,11 +51,6 @@ export function HomePage() {
     () => api.listPosts({ sort, featured: featured || undefined, page, page_size: 10 }),
     [sort, featured, page]
   ))
-
-  useEffect(() => {
-    setActiveSpaceTheme(myProfile?.theme_config ?? null)
-    return () => setActiveSpaceTheme(null)
-  }, [myProfile?.theme_config, setActiveSpaceTheme])
 
   const patchParams = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams)
@@ -64,12 +63,12 @@ export function HomePage() {
   }
 
   const cover = (
-    <HeroCover coverUrl={myProfile?.hero_cover_url || siteConfig.hero_cover_url || 'preset:sakura-spring'}>
+    <HeroCover scope="plaza">
       <p className="motion-rise shadow-text text-xs font-semibold tracking-[0.28em] text-white/90 uppercase">
         USST XCPC
       </p>
       <h1
-        className="motion-rise cover-title-shadow font-koharu-round mt-3 text-4xl font-extrabold tracking-widest sm:text-5xl"
+        className="motion-rise cover-title-shadow font-koharu-round mt-3 max-w-full break-words text-2xl font-extrabold tracking-widest sm:text-4xl md:text-5xl"
         style={{ '--i': 1 } as React.CSSProperties}
       >
         {siteConfig.site_title || 'USST XCPC 博客园'}
@@ -114,7 +113,8 @@ export function HomePage() {
 
   const sider = (
     <HomeSider
-      mode="home"
+      variant="plaza"
+      statsStatus={overviewLoading ? 'loading' : overviewError ? 'error' : 'ready'}
       stats={{
         articles: overview?.total_posts ?? 0,
         categories: overview?.total_categories ?? 0,
@@ -145,50 +145,59 @@ export function HomePage() {
       )}
 
       {/* Active Bloggers Strip */}
-      {page === 1 && overview && overview.top_authors.length > 0 && (
+      {page === 1 && shouldShowPlazaAuthorsSection(overview) && overview && (
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-koharu-round flex items-center gap-2 text-lg font-bold">
               <span className="h-5 w-1.5 rounded-full bg-[hsl(var(--primary))]" />
-              活跃博主空间
+              广场活跃博主
             </h2>
             <Link
               to="/bloggers"
               className="inline-flex items-center gap-1 text-xs font-medium text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]"
             >
               <Users className="h-3.5 w-3.5" />
-              全部博主 ({overview.total_authors}) →
+              全部博主 ({resolvePlazaDirectoryAuthorCount(overview)}) →
             </Link>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-            {overview.top_authors.slice(0, 4).map((item) => {
-              const av = resolveAssetUrl(item.author.avatar_url)
-              const name = item.author.nickname || item.author.display_name
-              return (
-                <Link
-                  key={item.author.id}
-                  to={`/u/${encodeURIComponent(item.author_key)}`}
-                  className="koharu-surface group flex items-center gap-3 rounded-xl p-3 transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
-                >
-                  {av ? (
-                    <img src={av} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-[hsl(var(--primary)/0.25)]" />
-                  ) : (
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-sm font-bold text-white">
-                      {name.slice(0, 1)}
-                    </span>
-                  )}
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-bold group-hover:text-[hsl(var(--primary))]">
-                      {name}
-                    </p>
-                    <p className="truncate text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
-                      {item.post_count} 篇 · {item.total_likes} 赞
-                    </p>
-                  </div>
-                </Link>
-              )
-            })}
-          </div>
+          {overview.top_authors.length > 0 ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {overview.top_authors.slice(0, 4).map((item) => {
+                const av = resolveAssetUrl(item.author.avatar_url)
+                const name = item.author.nickname || item.author.display_name
+                return (
+                  <Link
+                    key={item.author.id}
+                    to={`/u/${encodeURIComponent(item.author_key)}`}
+                    className="koharu-surface group flex items-center gap-3 rounded-xl p-3 transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
+                  >
+                    {av ? (
+                      <img src={av} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover ring-2 ring-[hsl(var(--primary)/0.25)]" />
+                    ) : (
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-sm font-bold text-white">
+                        {name.slice(0, 1)}
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold group-hover:text-[hsl(var(--primary))]">
+                        {name}
+                      </p>
+                      <p className="truncate text-xs text-[hsl(var(--muted-foreground))] tabular-nums">
+                        {item.post_count} 篇 · {item.total_likes} 赞
+                      </p>
+                    </div>
+                  </Link>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="koharu-surface flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3 text-xs text-[hsl(var(--muted-foreground))]">
+              <span>当前广场暂无公开发布的文章，前往博主目录看看各位成员的个人主页吧</span>
+              <Link to="/bloggers" className="font-semibold text-[hsl(var(--primary))] hover:underline">
+                浏览全部博主 →
+              </Link>
+            </div>
+          )}
         </section>
       )}
 
@@ -220,13 +229,13 @@ export function HomePage() {
               <Sparkles className="h-3.5 w-3.5" />
               精华
             </button>
-            <div className="flex items-center rounded-full bg-[hsl(var(--muted))] p-0.5">
+            <div className="flex flex-wrap items-center rounded-full bg-[hsl(var(--muted))] p-0.5">
               {SORTS.map((s) => (
                 <button
                   key={s.id}
                   type="button"
                   onClick={() => patchParams({ sort: s.id === 'latest' ? null : s.id })}
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium transition ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition sm:px-3 ${
                     sort === s.id
                       ? 'bg-[hsl(var(--card))] text-[hsl(var(--primary))] shadow-xs'
                       : 'text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]'
@@ -250,7 +259,7 @@ export function HomePage() {
         ) : listData && listData.items.length > 0 ? (
           <div className="space-y-5">
             {listData.items.map((post, idx) => (
-              <PostCard key={post.id} post={post} index={idx} />
+              <PostCard key={post.id} post={post} index={idx} pinScope="plaza" />
             ))}
           </div>
         ) : (

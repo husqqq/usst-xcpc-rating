@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BarChart3,
   Check,
+  Crop,
   Edit3,
   FolderOpen,
   Info,
@@ -21,6 +22,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
+import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
 import { ErrorCard, Pagination, usePage, useRequest } from '../components/Pagination'
 import { formatDateTime, visibilityLabel } from '../components/PostCard'
@@ -28,6 +30,11 @@ import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import { usePageMeta } from '../hooks/usePageMeta'
+import {
+  createOperationGuard,
+  createScopedBusyTracker,
+  type OperationHandle,
+} from '../utils/uploadGuard'
 import type {
   BlogCategoryItem,
   BlogSiteConfigPatch,
@@ -89,18 +96,18 @@ export function AdminPlazaPage() {
   }
 
   const cover = (
-    <HeroCover presetKey="starry-night" compact>
+    <HeroCover scope="plaza" presetKey="starry-night" compact>
       <p className="motion-rise shadow-text text-xs font-semibold tracking-[0.25em] text-white/90 uppercase">
         Plaza Console · Admin
       </p>
       <h1
-        className="motion-rise cover-title-shadow font-koharu-round mt-2 text-3xl font-extrabold tracking-widest sm:text-4xl"
+        className="motion-rise cover-title-shadow font-koharu-round mt-2 text-2xl font-extrabold tracking-widest sm:text-4xl"
         style={{ '--i': 1 } as React.CSSProperties}
       >
         广场管理后台
       </h1>
       <p
-        className="motion-rise shadow-text mt-2 text-sm text-white/90"
+        className="motion-rise shadow-text mt-2 text-xs text-white/90 sm:text-sm"
         style={{ '--i': 2 } as React.CSSProperties}
       >
         站点信息 · 广场广播 · 分类管理 · 评论审核 · 统计概览
@@ -111,7 +118,7 @@ export function AdminPlazaPage() {
   if (authLoading) {
     return (
       <TwoColumnLayout cover={cover}>
-        <div className="koharu-surface mx-auto max-w-lg rounded-2xl p-10 text-center text-sm text-[hsl(var(--muted-foreground))]">
+        <div className="koharu-surface mx-auto max-w-lg rounded-2xl p-6 text-center text-sm text-[hsl(var(--muted-foreground))] sm:p-10">
           正在验证管理员身份…
         </div>
       </TwoColumnLayout>
@@ -121,7 +128,7 @@ export function AdminPlazaPage() {
   if (!user) {
     return (
       <TwoColumnLayout cover={cover}>
-        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-10 text-center">
+        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-6 text-center sm:p-10">
           <Lock className="mx-auto h-10 w-10 text-[hsl(var(--primary))]" />
           <h2 className="font-koharu-round mt-3 text-lg font-bold">请先登录</h2>
           <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">
@@ -138,7 +145,7 @@ export function AdminPlazaPage() {
   if (user.role !== 'admin') {
     return (
       <TwoColumnLayout cover={cover}>
-        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-10 text-center">
+        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-6 text-center sm:p-10">
           <ShieldAlert className="mx-auto h-10 w-10 text-rose-500" />
           <h2 className="font-koharu-round mt-3 text-lg font-bold">仅管理员可访问广场管理后台</h2>
           <p className="mt-2 text-sm text-[hsl(var(--muted-foreground))]">
@@ -162,7 +169,7 @@ export function AdminPlazaPage() {
   return (
     <TwoColumnLayout cover={cover}>
       {/* Navigation Tabs */}
-      <div className="koharu-surface flex flex-wrap items-center gap-2 rounded-2xl p-3">
+      <div className="koharu-surface flex items-center gap-2 overflow-x-auto rounded-2xl p-3 sm:flex-wrap sm:overflow-visible">
         {tabs.map((item) => {
           const Icon = item.icon
           const active = tab === item.id
@@ -171,7 +178,7 @@ export function AdminPlazaPage() {
               key={item.id}
               type="button"
               onClick={() => switchTab(item.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold transition sm:text-sm ${
                 active
                   ? 'btn-shoka shadow-xs'
                   : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]'
@@ -193,6 +200,7 @@ export function AdminPlazaPage() {
 }
 
 function SiteConfigTab() {
+  const { getSessionVersion, getActiveToken } = useAuth()
   const { siteConfig, siteConfigLoaded, siteConfigLoading, applySiteConfig, refreshSiteConfig } = useSiteConfig()
   const [siteTitle, setSiteTitle] = useState(siteConfig.site_title)
   const [siteSubtitle, setSiteSubtitle] = useState(siteConfig.site_subtitle)
@@ -212,7 +220,24 @@ function SiteConfigTab() {
   const [festivalMode, setFestivalMode] = useState<FestivalMode>(siteConfig.festival_mode)
   const [analyticsEnabled, setAnalyticsEnabled] = useState(siteConfig.analytics_enabled)
 
-  const [uploadingCover, setUploadingCover] = useState(false)
+  const coverGuardRef = useRef(createOperationGuard<'admin-cover'>())
+  const coverBusyRef = useRef(createScopedBusyTracker<'admin-cover'>())
+  const [, setCoverBusyTick] = useState(0)
+  const uploadingCover = coverBusyRef.current.isBusy('admin-cover')
+  const [cropModalState, setCropModalState] = useState<{
+    source: CoverCropSource
+    handle: OperationHandle<'admin-cover'>
+  } | null>(null)
+  const cropCompletedRef = useRef(false)
+
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -250,22 +275,65 @@ function SiteConfigTab() {
     hydrateFromConfig(siteConfig)
   }, [siteConfig, siteConfigLoaded, hydrated])
 
-  const handleCoverUpload = async (file: File) => {
+  const openCoverCropModal = (source: CoverCropSource) => {
     if (!hydrated || savingRef.current) return
-    setUploadingCover(true)
+    setError(null)
+    cropCompletedRef.current = false
+    const handle = coverGuardRef.current.begin(
+      getSessionVersion(),
+      getActiveToken(),
+      'admin-cover'
+    )
+    setCropModalState({ source, handle })
+  }
+
+  const handleCloseCoverCropModal = () => {
+    if (cropModalState) {
+      coverGuardRef.current.finish(cropModalState.handle)
+      if (!cropCompletedRef.current) {
+        coverGuardRef.current.invalidate()
+      }
+    }
+    cropCompletedRef.current = false
+    setCropModalState(null)
+  }
+
+  const handleConfirmCroppedCover = async (croppedFile: File) => {
+    if (!cropModalState) return
+    const { handle } = cropModalState
+    if (
+      !coverGuardRef.current.isCurrent(
+        handle,
+        getSessionVersion(),
+        getActiveToken(),
+        mountedRef.current
+      )
+    ) {
+      return
+    }
+    const release = coverBusyRef.current.start('admin-cover')
+    setCoverBusyTick((t) => t + 1)
     setError(null)
     try {
-      const res = await api.uploadImage(file)
-      if (!savingRef.current) {
-        dirtyRef.current = true
-        setHeroCoverUrl(res.url)
-        setMsg('封面图片已上传，记得点击底部「保存站点配置」生效')
+      const res = await api.uploadImage(croppedFile, handle.token, handle.sessionVersion)
+      if (
+        !coverGuardRef.current.isCurrent(
+          handle,
+          getSessionVersion(),
+          getActiveToken(),
+          mountedRef.current
+        ) ||
+        savingRef.current
+      ) {
+        return
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '封面上传失败')
+      cropCompletedRef.current = true
+      dirtyRef.current = true
+      setHeroCoverUrl(res.url)
+      setMsg('封面图片已上传，记得点击底部「保存站点配置」生效')
     } finally {
-      setUploadingCover(false)
-      if (fileRef.current) fileRef.current.value = ''
+      release()
+      if (mountedRef.current) setCoverBusyTick((t) => t + 1)
     }
   }
 
@@ -362,9 +430,11 @@ function SiteConfigTab() {
     )
   }
 
-  const previewCover = resolveAssetUrl(heroCoverUrl || 'preset:sakura-spring')
+  const rawPreviewCover = heroCoverUrl.trim() || 'preset:sakura-spring'
+  const previewCover = resolveAssetUrl(rawPreviewCover)
 
   return (
+    <>
     <form
       onSubmit={handleSave}
       onChangeCapture={() => { if (hydrated && !savingRef.current) dirtyRef.current = true }}
@@ -400,7 +470,7 @@ function SiteConfigTab() {
       )}
 
       {/* Basic Site Settings */}
-      <section className="koharu-surface space-y-5 rounded-2xl p-6">
+      <section className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] pb-3">
           <Settings className="h-5 w-5 text-[hsl(var(--primary))]" />
           <h2 className="font-koharu-round text-lg font-bold">站点基础信息与头图</h2>
@@ -436,15 +506,16 @@ function SiteConfigTab() {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold">广场默认封面图 (`hero_cover_url`)</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,image/gif"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0]
-                  if (f) void handleCoverUpload(f)
+                  if (fileRef.current) fileRef.current.value = ''
+                  if (f) openCoverCropModal({ kind: 'file', file: f })
                 }}
               />
               <button
@@ -454,7 +525,16 @@ function SiteConfigTab() {
                 className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--muted))] px-3.5 py-1.5 text-xs font-semibold transition hover:text-[hsl(var(--primary))] disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" />
-                {uploadingCover ? '上传中…' : '上传自定义封面'}
+                {uploadingCover ? '上传中…' : '上传广场默认封面'}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => openCoverCropModal({ kind: 'url', url: rawPreviewCover })}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3.5 py-1.5 text-xs font-semibold transition hover:text-[hsl(var(--primary))] disabled:opacity-50"
+              >
+                <Crop className="h-3.5 w-3.5" />
+                预览与框选当前封面
               </button>
             </div>
           </div>
@@ -479,7 +559,11 @@ function SiteConfigTab() {
                     <button
                       key={preset.key}
                       type="button"
-                      onClick={() => setHeroCoverUrl(presetVal)}
+                      onClick={() => {
+                        coverGuardRef.current.invalidate()
+                        dirtyRef.current = true
+                        setHeroCoverUrl(presetVal)
+                      }}
                       className={`group overflow-hidden rounded-xl border text-left transition ${
                         selected
                           ? 'border-[hsl(var(--primary))] ring-2 ring-[hsl(var(--primary)/0.3)]'
@@ -495,7 +579,11 @@ function SiteConfigTab() {
               <input
                 type="text"
                 value={heroCoverUrl}
-                onChange={(e) => setHeroCoverUrl(e.target.value)}
+                onChange={(e) => {
+                  coverGuardRef.current.invalidate()
+                  dirtyRef.current = true
+                  setHeroCoverUrl(e.target.value)
+                }}
                 className={inputCls}
                 placeholder="preset:sakura-spring 或图片 URL"
               />
@@ -530,7 +618,7 @@ function SiteConfigTab() {
       </section>
 
       {/* Plaza Broadcast */}
-      <section className="koharu-surface space-y-5 rounded-2xl p-6">
+      <section className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[hsl(var(--border))] pb-3">
           <div className="flex items-center gap-2">
             <Megaphone className="h-5 w-5 text-[hsl(var(--primary))]" />
@@ -629,7 +717,7 @@ function SiteConfigTab() {
       </section>
 
       {/* Global Feature Toggles */}
-      <section className="koharu-surface space-y-5 rounded-2xl p-6">
+      <section className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
         <div className="flex items-center gap-2 border-b border-[hsl(var(--border))] pb-3">
           <Sparkles className="h-5 w-5 text-[hsl(var(--primary))]" />
           <h2 className="font-koharu-round text-lg font-bold">全站功能开关</h2>
@@ -700,6 +788,16 @@ function SiteConfigTab() {
       </div>
       </fieldset>
     </form>
+    <CoverCropModal
+      open={cropModalState !== null}
+      source={cropModalState?.source ?? null}
+      title="广场默认头图预览与框选裁剪"
+      previewTitle={siteTitle.trim() || 'USST XCPC 博客园'}
+      previewSubtitle={siteSubtitle.trim() || '记录每一道 AC 与每一次成长'}
+      onClose={handleCloseCoverCropModal}
+      onConfirmFile={handleConfirmCroppedCover}
+    />
+    </>
   )
 }
 
@@ -921,7 +1019,7 @@ function CategoriesTab() {
       )}
 
       {/* Inline Create Form */}
-      <form onSubmit={handleCreate} className="koharu-surface space-y-4 rounded-2xl p-6">
+      <form onSubmit={handleCreate} className="koharu-surface space-y-4 rounded-2xl p-4 sm:p-6">
         <h2 className="font-koharu-round flex items-center gap-2 text-lg font-bold">
           <Plus className="h-5 w-5 text-[hsl(var(--primary))]" />
           新建全局分类
@@ -1026,7 +1124,7 @@ function CategoriesTab() {
 
       {/* Categories List */}
       <ErrorCard error={error} />
-      <div className="koharu-surface space-y-4 rounded-2xl p-6">
+      <div className="koharu-surface space-y-4 rounded-2xl p-4 sm:p-6">
         <div className="flex items-center justify-between">
           <h2 className="font-koharu-round text-lg font-bold">
             现有分类 ({data?.items.length ?? 0})
@@ -1248,7 +1346,7 @@ function CommentsTab() {
   return (
     <div className="space-y-5">
       <ErrorCard error={error || actionErr} />
-      <div className="koharu-surface space-y-4 rounded-2xl p-6">
+      <div className="koharu-surface space-y-4 rounded-2xl p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-koharu-round flex items-center gap-2 text-lg font-bold">
             <MessageSquare className="h-5 w-5 text-[hsl(var(--primary))]" />
@@ -1447,7 +1545,7 @@ function AnalyticsTab() {
           </div>
 
           {/* 14-day Trend Inline SVG Chart */}
-          <section className="koharu-surface space-y-4 rounded-2xl p-6">
+          <section className="koharu-surface space-y-4 rounded-2xl p-4 sm:p-6">
             <h3 className="font-koharu-round text-base font-bold">近 14 日访问趋势</h3>
             {daily.length === 0 ? (
               <p className="py-8 text-center text-sm text-[hsl(var(--muted-foreground))]">
@@ -1554,7 +1652,7 @@ function AnalyticsTab() {
           </section>
 
           {/* Top Pages Table */}
-          <section className="koharu-surface space-y-4 rounded-2xl p-6">
+          <section className="koharu-surface space-y-4 rounded-2xl p-4 sm:p-6">
             <h3 className="font-koharu-round text-base font-bold">热门页面 Top Pages</h3>
             {data.top_paths.length === 0 ? (
               <p className="py-6 text-center text-sm text-[hsl(var(--muted-foreground))]">

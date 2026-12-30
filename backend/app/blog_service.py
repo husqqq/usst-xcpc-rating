@@ -16,7 +16,7 @@ from sqlalchemy import ARRAY, Text, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
-from app.blog_schemas import Theme
+from app.blog_schemas import PlazaStyle, Theme
 from app.config import get_settings
 from app.models import (
     BlogCategory, BlogImage, BlogMoment, BlogMomentLike, BlogPost, BlogPostBookmark, BlogPostLike,
@@ -46,6 +46,14 @@ def visible(model, viewer, include_private=False):
         if include_private:
             allowed = or_(allowed, model.author_id == viewer.id)
     return and_(allowed, ~moment_hidden(viewer)) if model is BlogMoment else allowed
+
+
+def plaza_visible(viewer):
+    return and_(
+        visible(BlogPost, viewer, include_private=False),
+        BlogPost.show_in_plaza.is_(True),
+        BlogPost.plaza_hidden.is_(False),
+    )
 
 
 def lookup(db, model, key, viewer, lock=True):
@@ -97,6 +105,16 @@ def authors(db, ids):
     }
 
 
+def _normalize_theme_dict(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = dict(raw)
+    for nested_key in ("visible_modules", "plaza_style"):
+        if nested_key in cleaned and not isinstance(cleaned[nested_key], dict):
+            cleaned[nested_key] = {}
+    return cleaned
+
+
 def profile(db, user):
     row = db.get(BlogProfile, user.id)
     return dict(
@@ -106,10 +124,10 @@ def profile(db, user):
         site_subtitle=(row and row.site_subtitle) or "",
         bio=row.bio if row else "", about_md=row.about_md if row else "",
         hero_cover_url=row.hero_cover_url if row else None,
-        social_links=row.social_links_json if row else {},
-        theme_config=Theme(**(row.theme_config_json if row else {})).model_dump(),
-        playlist=[dict(item, id=str(item["id"])) for item in row.playlist_json] if row else [],
-        bangumi=[dict(item, id=str(item["id"])) for item in row.bangumi_json] if row else [],
+        social_links=row.social_links_json if row and isinstance(row.social_links_json, dict) else {},
+        theme_config=Theme(**(_normalize_theme_dict(row.theme_config_json) if row else {})).model_dump(),
+        playlist=[dict(item, id=str(item["id"])) for item in row.playlist_json] if row and isinstance(row.playlist_json, list) else [],
+        bangumi=[dict(item, id=str(item["id"])) for item in row.bangumi_json] if row and isinstance(row.bangumi_json, list) else [],
         updated_at=row.updated_at if row else user.updated_at,
     )
 
@@ -154,9 +172,9 @@ def moments(db, rows, people, viewer):
 
 def summary(post, people, viewer=None):
     data = dict(fields(post, "id slug title summary cover_url category series_name visibility is_pinned "
-                       "is_featured related_contest_slug related_problem_url word_count reading_minutes "
-                       "view_count like_count comment_count bookmark_count comments_enabled "
-                       "published_at created_at updated_at"),
+                       "is_featured author_pinned show_in_plaza plaza_hidden related_contest_slug "
+                       "related_problem_url word_count reading_minutes view_count like_count "
+                       "comment_count bookmark_count comments_enabled published_at created_at updated_at"),
                 tags=post.tags_json, author=people[post.author_id],
                 is_password_protected=bool(post.password_hash))
     is_author = bool(viewer and viewer.id == post.author_id)
@@ -220,24 +238,57 @@ def detail(db, post, viewer, unlock_token=None):
         viewer_has_bookmarked=bool(viewer and db.get(BlogPostBookmark, (post.id, viewer.id))),
     )
     p = BlogPost
-    refs = select(p.id, p.slug, p.title, p.cover_url, p.published_at, p.category).where(visible(p, viewer))
-    by_author = refs.where(p.author_id == post.author_id)
+    refs = select(p.id, p.slug, p.title, p.cover_url, p.published_at, p.category, p.author_id)
+    by_author = refs.where(visible(p, viewer), p.author_id == post.author_id)
     order = (p.published_at, p.id)
-    result.update(prev_post=None, next_post=None, series_posts=[])
+    prev_row = next_row = None
+    series_rows = []
     if post.published_at:
         position = tuple_(post.published_at, post.id)
-        for name, condition, ordering in (
-            ("prev_post", tuple_(*order) < position, (p.published_at.desc(), p.id.desc())),
-            ("next_post", tuple_(*order) > position, order),
-        ):
-            result[name] = db.execute(by_author.where(condition).order_by(*ordering).limit(1)).mappings().first()
+        prev_row = db.execute(
+            by_author.where(tuple_(*order) < position).order_by(p.published_at.desc(), p.id.desc()).limit(1)
+        ).mappings().first()
+        next_row = db.execute(
+            by_author.where(tuple_(*order) > position).order_by(*order).limit(1)
+        ).mappings().first()
     if post.series_name:
-        result["series_posts"] = db.execute(by_author.where(
-            p.series_name == post.series_name).order_by(*order)).mappings().all()
-    result["related_posts"] = db.execute(refs.where(
-        p.id != post.id, or_(p.category == post.category, p.tags_json.op("?|")(
-            cast(post.tags_json, ARRAY(Text))))
-    ).order_by(p.published_at.desc(), p.id.desc()).limit(5)).mappings().all()
+        series_rows = db.execute(
+            by_author.where(p.series_name == post.series_name).order_by(*order)
+        ).mappings().all()
+    related_rows = db.execute(
+        refs.where(
+            plaza_visible(viewer),
+            p.id != post.id,
+            or_(p.category == post.category, p.tags_json.op("?|")(cast(post.tags_json, ARRAY(Text)))),
+        ).order_by(p.published_at.desc(), p.id.desc()).limit(5)
+    ).mappings().all()
+
+    ref_author_ids = {
+        row["author_id"]
+        for row in (prev_row, next_row, *series_rows, *related_rows)
+        if row is not None
+    }
+    ref_people = authors(db, ref_author_ids)
+
+    def _format_ref(row) -> dict:
+        person = ref_people.get(row["author_id"], {})
+        return {
+            "id": row["id"],
+            "slug": row["slug"],
+            "title": row["title"],
+            "cover_url": row["cover_url"],
+            "published_at": row["published_at"],
+            "category": row["category"],
+            "author_name": person.get("nickname") or person.get("display_name") or "",
+            "author_key": person.get("student_id") or person.get("username") or "",
+        }
+
+    result.update(
+        prev_post=_format_ref(prev_row) if prev_row else None,
+        next_post=_format_ref(next_row) if next_row else None,
+        series_posts=[_format_ref(r) for r in series_rows],
+        related_posts=[_format_ref(r) for r in related_rows],
+    )
     return result
 
 
@@ -285,11 +336,15 @@ def save_post(db, post, payload, viewer):
     if current is not None and now <= current:
         now = current + timedelta(microseconds=1)
     post.updated_at = now
+    if post.visibility == "draft":
+        post.author_pinned = False
     if post.visibility not in COMMUNITY:
         post.is_pinned = post.is_featured = False
         post.published_at = None
     elif not post.published_at:
         post.published_at = post.updated_at
+    if not post.show_in_plaza:
+        post.is_pinned = post.is_featured = False
     if is_new or has_summary:
         post.summary_confirmed = True
     if is_new:
@@ -383,9 +438,10 @@ def author_directory(db, viewer, page, page_size, q=None):
 
 def overview(db, viewer, user=None):
     p = BlogPost
+    post_scope = visible(p, viewer) if user else plaza_visible(viewer)
     posts = select(p.id, p.slug, p.title, p.cover_url, p.published_at, p.author_id,
                    p.category, p.series_name, p.tags_json, p.view_count, p.like_count,
-                   p.comment_count).where(visible(p, viewer))
+                   p.comment_count).where(post_scope)
     moment_count = select(func.count(BlogMoment.id)).where(visible(BlogMoment, viewer))
     if user:
         posts = posts.where(p.author_id == user.id)
@@ -424,6 +480,7 @@ def overview(db, viewer, user=None):
                 p.author_id == user.id).group_by(p.visibility)).all())
             own["total"] = sum(own.values())
         else:
+            author_profile["theme_config"]["plaza_style"] = PlazaStyle().model_dump()
             modules = author_profile["theme_config"]["visible_modules"]
             if not modules["music"]:
                 author_profile["playlist"] = []
@@ -443,13 +500,14 @@ def overview(db, viewer, user=None):
                     moment_count=db.scalar(moment_count) if show_moments else 0,
                     own_counts=own)
     total_posts = sum(counts.values())
+    directory_authors = int(db.scalar(select(func.count(func.distinct(p.author_id))).where(visible(p, viewer))) or 0)
     hidden = select(BlogProfile.user_id).where(
         BlogProfile.user_id.in_(counts.keys()), module_hidden("stats", BlogProfile.user_id, viewer),
     )
     for author_id in db.scalars(hidden):
         counts[author_id] = views[author_id] = likes[author_id] = 0
     ranked = sorted(counts, key=lambda i: (-counts[i], -views[i], i))
-    return dict(result, total_posts=total_posts, total_authors=len(counts),
+    return dict(result, total_posts=total_posts, total_authors=len(counts), directory_authors=directory_authors,
                 total_categories=len(categories), total_tags=len(tags), total_moments=db.scalar(moment_count),
                 top_authors=[dict(author=people[i], author_key=people[i]["student_id"] or people[i]["username"],
                                   post_count=counts[i], total_views=views[i], total_likes=likes[i])

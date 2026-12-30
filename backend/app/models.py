@@ -562,6 +562,8 @@ class BlogPost(Base):
         CheckConstraint("visibility IN ('public','team','private','draft')", name="chk_blog_post_visibility"),
         Index("ix_blog_posts_feed", "visibility", "is_pinned", "published_at"),
         Index("ix_blog_posts_author_visibility", "author_id", "visibility", "updated_at"),
+        Index("ix_blog_posts_plaza_feed", "visibility", "show_in_plaza", "plaza_hidden", "is_pinned", "published_at"),
+        Index("ix_blog_posts_author_pinned", "author_id", "author_pinned", "published_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -579,6 +581,9 @@ class BlogPost(Base):
     visibility: Mapped[str] = mapped_column(String(16), default="public", server_default="public")
     is_pinned: Mapped[bool] = mapped_column(default=False, server_default="false")
     is_featured: Mapped[bool] = mapped_column(default=False, server_default="false")
+    author_pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    show_in_plaza: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    plaza_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     comments_enabled: Mapped[bool] = mapped_column(default=True, server_default="true")
     password_hash: Mapped[str | None] = mapped_column(String(255))
     related_contest_slug: Mapped[str | None] = mapped_column(String(128))

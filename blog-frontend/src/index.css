@@ -951,8 +951,9 @@ li.quiz.quiz-enhanced::before {
   background: var(--bgm-panel-bg);
   scrollbar-width: none;
   -ms-overflow-style: none;
-  height: min(560px, 100dvh - 10rem);
-  overflow: hidden;
+  height: auto;
+  max-height: min(560px, calc(100dvh - 5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  overflow-y: auto;
 }
 
 .bgm-panel::-webkit-scrollbar {

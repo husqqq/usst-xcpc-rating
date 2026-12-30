@@ -39,6 +39,12 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _expand_hex_color(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return "#" + "".join(c * 2 for c in value[1:]) if len(value) == 4 else value
+
+
 class VisibleModules(Input):
     moments: bool = True
     music: bool = True
@@ -47,6 +53,21 @@ class VisibleModules(Input):
     archives: bool = True
     social: bool = True
     stats: bool = True
+
+
+class PlazaStyle(Input):
+    enabled: bool = False
+    hero_cover_url: Cover | None = None
+    bg_mode: Literal["default", "wallpaper", "dots", "sakura-mesh"] = "default"
+    bg_image_url: Cover | None = None
+    bg_blur: int = Field(6, ge=0, le=24)
+    bg_opacity: float = Field(0.16, ge=0, le=1)
+    accent_color: str | None = Field(None, pattern=r"^#(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{6})$")
+
+    @field_validator("accent_color")
+    @classmethod
+    def expand_accent(cls, value):
+        return _expand_hex_color(value)
 
 
 class Theme(Input):
@@ -67,11 +88,19 @@ class Theme(Input):
     font_scale: Literal["compact", "standard", "large", "xlarge"] = "standard"
     announcement: str | None = Field(None, max_length=240)
     visible_modules: VisibleModules = Field(default_factory=VisibleModules)
+    plaza_style: PlazaStyle = Field(default_factory=PlazaStyle)
+
+    @field_validator("plaza_style", mode="before")
+    @classmethod
+    def reject_null_plaza_style(cls, value):
+        if value is None:
+            raise ValueError("plaza_style cannot be null")
+        return value
 
     @field_validator("accent_color")
     @classmethod
     def expand_color(cls, value):
-        return "#" + "".join(c * 2 for c in value[1:]) if len(value) == 4 else value
+        return _expand_hex_color(value)
 
     @field_validator("custom_font", mode="before")
     @classmethod
@@ -176,6 +205,8 @@ class PostPatch(Tagged):
     series_name: str | None = Field(None, max_length=128)
     tags: list[Tag] = Field(default_factory=list)
     visibility: Visibility = "public"
+    author_pinned: bool = False
+    show_in_plaza: bool = True
     comments_enabled: bool = True
     password: str | None = Field(None, min_length=1, max_length=64)
     clear_password: bool = False
@@ -209,19 +240,22 @@ class PostCreate(PostPatch):
 
 
 class Moderate(Input):
-    is_pinned: bool = False
-    is_featured: bool = False
+    expected_updated_at: ExpectedUpdatedAt = None
+    is_pinned: bool | None = None
+    is_featured: bool | None = None
+    plaza_hidden: bool | None = None
+
+    @field_validator("is_pinned", "is_featured", "plaza_hidden")
+    @classmethod
+    def not_null(cls, value):
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value
 
 
 class CommentCreate(Input):
     content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
     parent_id: int | None = Field(None, gt=0, le=2**63 - 1)
-
-
-def _expand_hex_color(value: str | None) -> str | None:
-    if value is None:
-        return None
-    return "#" + "".join(c * 2 for c in value[1:]) if len(value) == 4 else value
 
 
 class SiteSettingsPatch(Input):

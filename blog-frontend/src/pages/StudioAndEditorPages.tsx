@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { usePage, useRequest, Pagination, ErrorCard, useOverviewRequest } from '../components/Pagination'
+import { usePage, useRequest, Pagination, ErrorCard } from '../components/Pagination'
 import { Link, UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Code,
   Columns2,
+  Crop,
   Edit3,
   Eye,
   EyeOff,
@@ -19,6 +20,7 @@ import {
   Heading2,
   Heart,
   HelpCircle,
+  Home,
   Image as ImageIcon,
   Italic,
   KeyRound,
@@ -28,6 +30,8 @@ import {
   Lock,
   MessageCircle,
   PenSquare,
+  Pin,
+  PinOff,
   Quote,
   RotateCcw,
   Save,
@@ -40,6 +44,7 @@ import {
   X,
 } from 'lucide-react'
 import { api, COVER_PRESETS } from '../api'
+import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
@@ -48,6 +53,19 @@ import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import type { BlogPostPayload, BlogPostSummary, BlogVisibility } from '../types'
+import {
+  buildEditPostPatch,
+  draftsDiffer,
+  normalizeDraftSnapshot,
+  resolveEffectiveSaveFlags,
+  type DraftSnapshotCore,
+} from '../utils/draftNormalize'
+import {
+  classifyUploadError,
+  createOperationGuard,
+  createScopedBusyTracker,
+  type OperationHandle,
+} from '../utils/uploadGuard'
 
 interface RetiredDraftSource {
   storageKey: string
@@ -58,17 +76,7 @@ interface RetiredDraftSource {
 
 type DraftOwnerStatus = 'live' | 'abandoned' | 'uncertain'
 
-interface LocalDraftSnapshot {
-  title: string
-  summary: string
-  contentMd: string
-  coverUrl: string
-  category: string
-  seriesName: string
-  tags: string[]
-  visibility: BlogVisibility
-  relatedUrl: string
-  commentsEnabled: boolean
+interface LocalDraftSnapshot extends DraftSnapshotCore {
   savedAt: string
   rev?: string
   ownerId?: string
@@ -282,22 +290,6 @@ function formatDraftDateTime(iso: string): string {
   return `${y}-${mo}-${day} ${formatHms(iso)}`
 }
 
-function draftsDiffer(a: Omit<LocalDraftSnapshot, 'savedAt'>, b: Omit<LocalDraftSnapshot, 'savedAt'>): boolean {
-  return (
-    a.title !== b.title ||
-    a.summary !== b.summary ||
-    a.contentMd !== b.contentMd ||
-    a.coverUrl !== b.coverUrl ||
-    a.category !== b.category ||
-    a.seriesName !== b.seriesName ||
-    a.visibility !== b.visibility ||
-    a.relatedUrl !== b.relatedUrl ||
-    a.commentsEnabled !== b.commentsEnabled ||
-    a.tags.length !== b.tags.length ||
-    a.tags.some((t, i) => t !== b.tags[i])
-  )
-}
-
 const DEFAULT_CATEGORIES = ['题解', '算法笔记', '比赛游记', '模板整理', '学习随笔', '经验分享']
 
 const VISIBILITY_CARDS: {
@@ -306,7 +298,7 @@ const VISIBILITY_CARDS: {
   desc: string
   icon: typeof Globe
 }[] = [
-  { id: 'public', label: '公开可见', desc: '所有人可见，展示在博客园广场', icon: Globe },
+  { id: 'public', label: '公开可见', desc: '所有人可通过文章链接或个人主页阅读', icon: Globe },
   { id: 'team', label: '仅队内可见', desc: '仅登录后的集训队成员可见', icon: Users },
   { id: 'private', label: '仅自己可见', desc: '严格私密，他人与管理员均不可见', icon: Lock },
   { id: 'draft', label: '保存草稿', desc: '未发布草稿，仅自己在写作室可见', icon: FilePenLine },
@@ -318,11 +310,10 @@ export function StudioPage() {
 }
 
 function StudioContent() {
-  const { user, sessionVersion, getSessionVersion } = useAuth()
+  const { user, sessionVersion, getSessionVersion, refreshMySpaceStats } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = (searchParams.get('tab') || 'all') as 'all' | BlogVisibility | 'bookmarked'
   const { page, go } = usePage()
-  const { data: overview, error: overviewError, refresh: refreshOverview } = useOverviewRequest()
   const [busyId, setBusyId] = useState<number | null>(null)
   const [actionErrorState, setActionErrorState] = useState<{ context: string; message: string } | null>(null)
   const mountedRef = useRef(true)
@@ -346,29 +337,29 @@ function StudioContent() {
     if (page > maxPage) go(maxPage, true)
   }, [data, page, go])
 
-  const changeVis = async (post: BlogPostSummary, v: BlogVisibility) => {
+  const patchPostQuick = async (
+    post: BlogPostSummary,
+    patch: Partial<BlogPostPayload>,
+    conflictMsg: string
+  ) => {
     const startSession = getSessionVersion()
     const startContext = activeContextRef.current
     setActionErrorState(null)
     setBusyId(post.id)
     try {
-      await api.updatePost(post.id, { visibility: v, expected_updated_at: post.updated_at })
+      await api.updatePost(post.id, { ...patch, expected_updated_at: post.updated_at })
       if (mountedRef.current && startSession === getSessionVersion()) {
         refresh()
-        refreshOverview()
+        void refreshMySpaceStats()
       }
     } catch (err) {
       if (!mountedRef.current || startSession !== getSessionVersion()) return
       const status = (err as { status?: number })?.status
       if (status === 409) {
         if (activeContextRef.current === startContext) {
-          setActionErrorState({
-            context: startContext,
-            message: '文章已在其他标签页或设备被更新，列表已刷新，请重新核对内容与可见性后再修改',
-          })
+          setActionErrorState({ context: startContext, message: conflictMsg })
         }
         refresh()
-        refreshOverview()
       } else if (activeContextRef.current === startContext) {
         setActionErrorState({
           context: startContext,
@@ -378,6 +369,31 @@ function StudioContent() {
     } finally {
       if (mountedRef.current && startSession === getSessionVersion()) setBusyId(null)
     }
+  }
+
+  const changeVis = (post: BlogPostSummary, v: BlogVisibility) =>
+    patchPostQuick(
+      post,
+      { visibility: v },
+      '文章已在其他标签页或设备被更新，列表已刷新，请重新核对内容与可见性后再修改'
+    )
+
+  const toggleAuthorPinned = (post: BlogPostSummary) => {
+    if (post.visibility === 'draft') return
+    return patchPostQuick(
+      post,
+      { author_pinned: !post.author_pinned },
+      '文章已在其他标签页或设备被更新，列表已刷新，请重新核对置顶状态后再修改'
+    )
+  }
+
+  const toggleShowInPlaza = (post: BlogPostSummary) => {
+    if ((post.visibility !== 'public' && post.visibility !== 'team') || post.plaza_hidden) return
+    return patchPostQuick(
+      post,
+      { show_in_plaza: !post.show_in_plaza },
+      '文章已在其他标签页或设备被更新，列表已刷新，请重新核对广场展示设置后再修改'
+    )
   }
 
   const del = async (post: BlogPostSummary) => {
@@ -390,7 +406,7 @@ function StudioContent() {
       await api.deletePost(post.id, post.updated_at)
       if (mountedRef.current && startSession === getSessionVersion()) {
         refresh()
-        refreshOverview()
+        void refreshMySpaceStats()
       }
     } catch (err) {
       if (!mountedRef.current || startSession !== getSessionVersion()) return
@@ -403,7 +419,6 @@ function StudioContent() {
           })
         }
         refresh()
-        refreshOverview()
       } else if (activeContextRef.current === startContext) {
         setActionErrorState({
           context: startContext,
@@ -416,11 +431,11 @@ function StudioContent() {
   }
 
   const cover = (
-    <HeroCover presetKey="sakura-spring" compact>
-      <h1 className="motion-rise cover-title-shadow font-koharu-round text-4xl font-extrabold tracking-widest">
+    <HeroCover scope="plaza" presetKey="sakura-spring" compact>
+      <h1 className="motion-rise cover-title-shadow font-koharu-round text-2xl font-extrabold tracking-widest sm:text-4xl">
         写作室 · Studio
       </h1>
-      <p className="motion-rise shadow-text mt-3 text-sm text-white/90" style={{ '--i': 1 } as React.CSSProperties}>
+      <p className="motion-rise shadow-text mt-3 text-xs text-white/90 sm:text-sm" style={{ '--i': 1 } as React.CSSProperties}>
         = 管理你的公开文章、队内分享、仅自己可见私密笔记与草稿箱 =
       </p>
       {user && (
@@ -442,7 +457,7 @@ function StudioContent() {
   if (!user) {
     return (
       <TwoColumnLayout cover={cover}>
-        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-10 text-center">
+        <div className="koharu-surface mx-auto max-w-md rounded-2xl p-6 text-center sm:p-10">
           <Lock className="mx-auto h-10 w-10 text-[hsl(var(--primary))]" />
           <p className="mt-3 text-sm text-[hsl(var(--muted-foreground))]">登录集训队账号后即可进入写作室</p>
           <Link to="/login" className="btn-shoka mt-5 inline-flex rounded-full px-6 py-2 text-xs font-semibold">
@@ -465,17 +480,9 @@ function StudioContent() {
   return (
     <TwoColumnLayout
       cover={cover}
-      sider={
-        <HomeSider
-          stats={{
-            articles: overview?.total_posts ?? 0,
-            categories: overview?.total_categories ?? 0,
-            tags: overview?.total_tags ?? 0,
-          }}
-        />
-      }
+      sider={<HomeSider variant="plaza" />}
     >
-      <div className="koharu-surface flex flex-wrap gap-2 rounded-2xl p-3.5">
+      <div className="koharu-surface flex items-center gap-2 overflow-x-auto rounded-2xl p-3.5 sm:flex-wrap sm:overflow-visible">
         {tabs.map((t) => {
           const Icon = t.icon
           return (
@@ -483,7 +490,7 @@ function StudioContent() {
               key={t.id}
               type="button"
               onClick={() => setSearchParams(t.id === 'all' ? {} : { tab: t.id })}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                 tab === t.id ? 'btn-shoka shadow-xs' : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]'
               }`}
             >
@@ -493,26 +500,63 @@ function StudioContent() {
         })}
       </div>
 
-      <ErrorCard error={overviewError || visibleActionError} />
+      <ErrorCard error={visibleActionError} />
       {error ? <ErrorCard error={error} /> : loading ? (
         <div className="koharu-surface h-40 animate-pulse rounded-2xl opacity-70" />
       ) : data && data.items.length > 0 ? (
         <div className="space-y-3.5">
           {data.items.map((p) => {
             const vis = visibilityLabel(p.visibility)
+            const isCommunity = p.visibility === 'public' || p.visibility === 'team'
+            const isSpaceOnly = isCommunity && !p.show_in_plaza
+            const pinDisabled = busyId === p.id || p.visibility === 'draft'
+            const plazaDisabled = busyId === p.id || !isCommunity || p.plaza_hidden
+            const pinTitle =
+              p.visibility === 'draft'
+                ? '草稿不支持个人主页置顶'
+                : p.author_pinned
+                  ? '取消在个人主页置顶'
+                  : '在我的个人主页置顶'
+            const plazaTitle = !isCommunity
+              ? '私密与草稿文章不会进入全站广场'
+              : p.plaza_hidden
+                ? '管理员已将本文撤出广场，无法恢复广场展示'
+                : p.show_in_plaza
+                  ? '切换为仅个人主页展示'
+                  : '恢复同时展示到全站广场'
             return (
               <div
                 key={p.id}
-                className="koharu-surface flex flex-col justify-between gap-4 rounded-2xl p-5 sm:flex-row sm:items-center"
+                className="koharu-surface flex flex-col justify-between gap-4 rounded-2xl p-4 sm:flex-row sm:items-center sm:p-5"
               >
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
                       {vis.label}
                     </span>
                     <span className="rounded-full bg-[hsl(var(--muted))] px-2.5 py-0.5 text-xs">
                       {p.category}
                     </span>
+                    {p.author_pinned && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#e9546b]/15 px-2.5 py-0.5 text-xs font-semibold text-[#e9546b]">
+                        <Pin className="h-3 w-3" /> 个人置顶
+                      </span>
+                    )}
+                    {p.is_pinned && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
+                        <Sparkles className="h-3 w-3" /> 全站置顶
+                      </span>
+                    )}
+                    {p.plaza_hidden && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/12 px-2.5 py-0.5 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                        <EyeOff className="h-3 w-3" /> 已被管理员撤出广场
+                      </span>
+                    )}
+                    {!p.plaza_hidden && isSpaceOnly && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 bg-slate-500/12 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        <Home className="h-3 w-3" /> 仅个人主页
+                      </span>
+                    )}
                   </div>
                   <Link
                     to={`/post/${encodeURIComponent(p.slug)}`}
@@ -542,6 +586,41 @@ function StudioContent() {
                       <option value="private">仅自己可见</option>
                       <option value="draft">草稿</option>
                     </select>
+                    <button
+                      type="button"
+                      disabled={pinDisabled}
+                      title={pinTitle}
+                      onClick={() => void toggleAuthorPinned(p)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        p.author_pinned
+                          ? 'border-[#e9546b]/40 bg-[#e9546b]/12 text-[#e9546b]'
+                          : 'border-[hsl(var(--border))] hover:text-[hsl(var(--primary))]'
+                      }`}
+                    >
+                      {p.author_pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                      {p.author_pinned ? '取消个人置顶' : '个人置顶'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={plazaDisabled}
+                      title={plazaTitle}
+                      onClick={() => void toggleShowInPlaza(p)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        isCommunity && p.show_in_plaza && !p.plaza_hidden
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                          : 'border-[hsl(var(--border))] hover:text-[hsl(var(--primary))]'
+                      }`}
+                    >
+                      {p.show_in_plaza && !p.plaza_hidden ? (
+                        <>
+                          <Globe className="h-3.5 w-3.5" /> 展示在广场
+                        </>
+                      ) : (
+                        <>
+                          <Home className="h-3.5 w-3.5" /> 仅个人主页
+                        </>
+                      )}
+                    </button>
                     <Link
                       to={`/write/${p.id}`}
                       className="inline-flex items-center gap-1 rounded-xl border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))]"
@@ -599,7 +678,15 @@ function PostEditor() {
   const location = useLocation()
   const legacyNavAlias = (location.state as { legacyDraftAlias?: string } | null)?.legacyDraftAlias
   const isEdit = Boolean(id)
-  const { user, verifyActiveSession, refreshMe } = useAuth()
+  const {
+    user,
+    myProfile,
+    verifyActiveSession,
+    refreshMe,
+    getSessionVersion,
+    getActiveToken,
+    refreshMySpaceStats,
+  } = useAuth()
   const { categories: siteCategories, categoriesLoaded, loading: siteConfigLoading } = useSiteConfig()
   const navigate = useNavigate()
   const inDataRouter = useContext(UNSAFE_DataRouterContext) !== null
@@ -622,7 +709,9 @@ function PostEditor() {
   const allCategoriesDisabled =
     !isEdit && categoriesLoaded && enabledCategoryNames.length === 0
 
-  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>('split')
+  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(() =>
+    typeof window !== 'undefined' && window.matchMedia?.('(min-width: 768px)').matches ? 'split' : 'edit'
+  )
   const [ready, setReady] = useState(!isEdit)
   const [resolvedPostId, setResolvedPostId] = useState<number | null>(null)
   const [resolvedSlug, setResolvedSlug] = useState<string | null>(null)
@@ -635,6 +724,9 @@ function PostEditor() {
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState('')
   const [visibility, setVisibility] = useState<BlogVisibility>('public')
+  const [authorPinned, setAuthorPinned] = useState(false)
+  const [showInPlaza, setShowInPlaza] = useState(true)
+  const [plazaHidden, setPlazaHidden] = useState(false)
   const [relatedUrl, setRelatedUrl] = useState('')
   const [commentsEnabled, setCommentsEnabled] = useState(true)
   const [isPasswordProtected, setIsPasswordProtected] = useState(false)
@@ -651,7 +743,7 @@ function PostEditor() {
     summary_confirmed: boolean
     is_password_protected: boolean
   }) | null>(null)
-  const baselineDraftRef = useRef<Omit<LocalDraftSnapshot, 'savedAt'>>({
+  const baselineDraftRef = useRef<DraftSnapshotCore>({
     title: '',
     summary: '',
     contentMd: '',
@@ -660,6 +752,8 @@ function PostEditor() {
     seriesName: '',
     tags: [],
     visibility: 'public',
+    authorPinned: false,
+    showInPlaza: true,
     relatedUrl: '',
     commentsEnabled: true,
   })
@@ -679,9 +773,16 @@ function PostEditor() {
   const draftBaseUpdatedAtRef = useRef<string | null>(null)
   const recoveredSourcesRef = useRef<RetiredDraftSource[]>([])
 
-  const uploadingCountRef = useRef(0)
-  const [uploadingCount, setUploadingCount] = useState(0)
-  const coverSelectionSeqRef = useRef(0)
+  const coverGuardRef = useRef(createOperationGuard<'cover'>())
+  const busyTrackerRef = useRef(createScopedBusyTracker<'cover' | 'body'>())
+  const [, setBusyTick] = useState(0)
+  const uploadingCount = busyTrackerRef.current.totalCount()
+  const coverUploading = busyTrackerRef.current.isBusy('cover')
+  const [cropModalState, setCropModalState] = useState<{
+    source: CoverCropSource
+    handle: OperationHandle<'cover'>
+  } | null>(null)
+  const cropCompletedRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   const instanceIdRef = useRef<string | null>(null)
@@ -743,6 +844,8 @@ function PostEditor() {
         const loadedSummaryIsAuto = Boolean(p.summary_is_auto)
         const loadedSummaryConfirmed = p.summary_confirmed !== false
         const editorSummary = loadedSummaryIsAuto ? '' : (p.summary || '')
+        const loadedAuthorPinned = Boolean(p.author_pinned)
+        const loadedShowInPlaza = p.show_in_plaza !== false
         initialPostRef.current = {
           id: p.id,
           slug: p.slug,
@@ -758,6 +861,8 @@ function PostEditor() {
           series_name: p.series_name?.trim() || null,
           tags: p.tags || [],
           visibility: p.visibility,
+          author_pinned: loadedAuthorPinned,
+          show_in_plaza: loadedShowInPlaza,
           related_problem_url: p.related_problem_url?.trim() || null,
           comments_enabled: loadedCommentsEnabled,
         }
@@ -776,6 +881,8 @@ function PostEditor() {
           seriesName: p.series_name || '',
           tags: p.tags || [],
           visibility: p.visibility,
+          authorPinned: loadedAuthorPinned,
+          showInPlaza: loadedShowInPlaza,
           relatedUrl: p.related_problem_url || '',
           commentsEnabled: loadedCommentsEnabled,
         }
@@ -789,6 +896,9 @@ function PostEditor() {
         setSeriesName(p.series_name || '')
         setTags(p.tags || [])
         setVisibility(p.visibility)
+        setAuthorPinned(loadedAuthorPinned)
+        setShowInPlaza(loadedShowInPlaza)
+        setPlazaHidden(Boolean(p.plaza_hidden))
         setRelatedUrl(p.related_problem_url || '')
         setCommentsEnabled(loadedCommentsEnabled)
         setIsPasswordProtected(Boolean(p.is_password_protected))
@@ -840,47 +950,26 @@ function PostEditor() {
             if (!legacyExactSet.has(baseKey)) continue
           }
           const baseUpdatedAt = typeof parsed.baseUpdatedAt === 'string' ? parsed.baseUpdatedAt : null
-          const isOutdated = isEdit && (!baseUpdatedAt || baseUpdatedAt !== currentServerUpdatedAt)
-          const parsedSummaryTouched = typeof parsed.summaryTouched === 'boolean' ? parsed.summaryTouched : undefined
-          const rawSummary = typeof parsed.summary === 'string' ? parsed.summary : ''
-          const legacySummaryCandidate =
-            isEdit &&
-            parsedSummaryTouched === undefined &&
-            rawSummary.trim() !== baselineDraftRef.current.summary.trim()
-              ? rawSummary
-              : undefined
-          const normalizedSummary =
-            parsedSummaryTouched === true
-              ? rawSummary
-              : isEdit
-                ? baselineDraftRef.current.summary
-                : (parsedSummaryTouched !== false ? rawSummary : '')
+          const normalizedResult = normalizeDraftSnapshot({
+            raw: parsed,
+            isEdit,
+            baseline: baselineDraftRef.current,
+            currentServerUpdatedAt,
+          })
           const normalized: LocalDraftSnapshot = {
-            title: typeof parsed.title === 'string' ? parsed.title : '',
-            summary: normalizedSummary,
-            contentMd: typeof parsed.contentMd === 'string' ? parsed.contentMd : '',
-            coverUrl: typeof parsed.coverUrl === 'string' ? parsed.coverUrl : '',
-            category: typeof parsed.category === 'string' ? parsed.category : baselineDraftRef.current.category,
-            seriesName: typeof parsed.seriesName === 'string' ? parsed.seriesName : '',
-            tags: Array.isArray(parsed.tags) ? parsed.tags.filter((x): x is string => typeof x === 'string') : [],
-            visibility: parsed.visibility === 'public' || parsed.visibility === 'team' || parsed.visibility === 'private' || parsed.visibility === 'draft'
-              ? parsed.visibility
-              : 'public',
-            relatedUrl: typeof parsed.relatedUrl === 'string' ? parsed.relatedUrl : '',
-            commentsEnabled: typeof parsed.commentsEnabled === 'boolean' ? parsed.commentsEnabled : true,
-            savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+            ...normalizedResult.snapshot,
             rev: typeof parsed.rev === 'string' ? parsed.rev : undefined,
             ownerId,
             draftSubject,
-            summaryTouched: parsedSummaryTouched,
+            summaryTouched: normalizedResult.snapshot.summaryTouched,
             baseUpdatedAt,
             retiredSources: sanitizeRetiredSources(parsed.retiredSources),
             storageKey: k,
             ownerStatus: classifyDraftOwnerSync(ownerId, instanceId),
-            isOutdated,
-            legacySummaryCandidate,
+            isOutdated: normalizedResult.isOutdated,
+            legacySummaryCandidate: normalizedResult.legacySummaryCandidate,
           }
-          if (!draftsDiffer(normalized, baselineDraftRef.current) && legacySummaryCandidate === undefined) continue
+          if (!draftsDiffer(normalized, baselineDraftRef.current) && normalized.legacySummaryCandidate === undefined) continue
           const ts = Date.parse(normalized.savedAt)
           const score = (Number.isFinite(ts) ? ts : 0) + (k === draftKey ? 1 : 0)
           if (score > bestScore) {
@@ -900,7 +989,7 @@ function PostEditor() {
     }
   }, [ready, isEdit, siteConfigLoading, user?.id, draftV2Prefix, draftSubject, legacyExactKeys, draftKey, draftChecked, instanceId])
 
-  const currentSnapshot = useMemo<Omit<LocalDraftSnapshot, 'savedAt'>>(
+  const currentSnapshot = useMemo<DraftSnapshotCore>(
     () => ({
       title,
       summary,
@@ -910,10 +999,12 @@ function PostEditor() {
       seriesName,
       tags,
       visibility,
+      authorPinned,
+      showInPlaza,
       relatedUrl,
       commentsEnabled,
     }),
-    [title, summary, contentMd, coverUrl, category, seriesName, tags, visibility, relatedUrl, commentsEnabled]
+    [title, summary, contentMd, coverUrl, category, seriesName, tags, visibility, authorPinned, showInPlaza, relatedUrl, commentsEnabled]
   )
 
   const hasUnsavedFieldEdits = useMemo(
@@ -1232,6 +1323,8 @@ function PostEditor() {
     setSeriesName(pendingDraft.seriesName)
     setTags(pendingDraft.tags)
     setVisibility(pendingDraft.visibility)
+    setAuthorPinned(pendingDraft.authorPinned)
+    setShowInPlaza(pendingDraft.showInPlaza)
     setRelatedUrl(pendingDraft.relatedUrl)
     setCommentsEnabled(pendingDraft.commentsEnabled)
     setLocalSavedAt(pendingDraft.savedAt)
@@ -1278,7 +1371,72 @@ function PostEditor() {
     })
   }
 
-  const upload = async (file: File, target: 'body' | 'cover') => {
+  const openCoverCropModal = (source: CoverCropSource) => {
+    if (savingRef.current) return
+    if (!verifyActiveSession()) {
+      flushLocalDraft()
+      setError('当前登录状态已在其他标签页变更，请确认账号后再操作')
+      void refreshMe()
+      return
+    }
+    setError(null)
+    cropCompletedRef.current = false
+    const handle = coverGuardRef.current.begin(
+      getSessionVersion(),
+      getActiveToken(),
+      'cover'
+    )
+    setCropModalState({ source, handle })
+  }
+
+  const handleCloseCoverCropModal = () => {
+    if (cropModalState) {
+      coverGuardRef.current.finish(cropModalState.handle)
+      if (!cropCompletedRef.current) {
+        coverGuardRef.current.invalidate()
+      }
+    }
+    cropCompletedRef.current = false
+    setCropModalState(null)
+  }
+
+  const handleConfirmCroppedCover = async (croppedFile: File) => {
+    if (!cropModalState) return
+    const { handle } = cropModalState
+    if (
+      !coverGuardRef.current.isCurrent(
+        handle,
+        getSessionVersion(),
+        getActiveToken(),
+        mounted.current
+      )
+    ) {
+      return
+    }
+    const release = busyTrackerRef.current.start('cover')
+    setBusyTick((t) => t + 1)
+    setError(null)
+    try {
+      const res = await api.uploadImage(croppedFile, handle.token, handle.sessionVersion)
+      if (
+        !coverGuardRef.current.isCurrent(
+          handle,
+          getSessionVersion(),
+          getActiveToken(),
+          mounted.current
+        )
+      ) {
+        return
+      }
+      cropCompletedRef.current = true
+      setCoverUrl(res.url)
+    } finally {
+      release()
+      if (mounted.current) setBusyTick((t) => t + 1)
+    }
+  }
+
+  const uploadBodyImage = async (file: File) => {
     if (savingRef.current) return
     if (!verifyActiveSession()) {
       flushLocalDraft()
@@ -1286,38 +1444,58 @@ function PostEditor() {
       void refreshMe()
       return
     }
-    const coverSeq = target === 'cover' ? ++coverSelectionSeqRef.current : 0
-    setUploadingCount(++uploadingCountRef.current)
+    const startSession = getSessionVersion()
+    const startToken = getActiveToken()
+    const release = busyTrackerRef.current.start('body')
+    setBusyTick((t) => t + 1)
     setError(null)
     try {
-      const res = await api.uploadImage(file)
-      if (!mounted.current) return
-      if (target === 'cover') {
-        if (coverSeq !== coverSelectionSeqRef.current) return
-        setCoverUrl(res.url)
-      } else {
-        insert(`![image](${res.url})\n`)
+      const res = await api.uploadImage(file, startToken, startSession)
+      if (!mounted.current || startSession !== getSessionVersion() || startToken !== getActiveToken()) {
+        return
       }
+      insert(`![image](${res.url})\n`)
     } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err.message : '上传图片失败')
+      if (mounted.current && startSession === getSessionVersion()) {
+        setError(classifyUploadError(err).message)
+      }
     } finally {
-      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1)
-      if (mounted.current) setUploadingCount(uploadingCountRef.current)
+      release()
+      if (mounted.current) setBusyTick((t) => t + 1)
     }
   }
 
   const save = async (overrideVis?: BlogVisibility) => {
     if (!ready || !draftChecked || pendingDraft !== null || savingRef.current) return
-    const effectiveVis = overrideVis ?? visibility
-    if (overrideVis !== undefined && overrideVis !== visibility) {
-      setVisibility(overrideVis)
+    const { effectiveVis, effectiveAuthorPinned, effectiveShowInPlaza } = resolveEffectiveSaveFlags({
+      visibility,
+      overrideVis,
+      authorPinned,
+      showInPlaza,
+    })
+    const snapshotOverride: Partial<DraftSnapshotCore> | undefined =
+      overrideVis !== undefined || effectiveAuthorPinned !== authorPinned
+        ? {
+            visibility: effectiveVis,
+            authorPinned: effectiveAuthorPinned,
+            showInPlaza: effectiveShowInPlaza,
+          }
+        : undefined
+    if (overrideVis !== undefined) {
+      if (effectiveVis !== visibility) setVisibility(effectiveVis)
+      if (effectiveAuthorPinned !== authorPinned) setAuthorPinned(effectiveAuthorPinned)
       flushDraftStateRef.current = {
         ...flushDraftStateRef.current,
-        snapshot: { ...flushDraftStateRef.current.snapshot, visibility: effectiveVis },
+        snapshot: {
+          ...flushDraftStateRef.current.snapshot,
+          visibility: effectiveVis,
+          authorPinned: effectiveAuthorPinned,
+          showInPlaza: effectiveShowInPlaza,
+        },
       }
     }
     if (!verifyActiveSession()) {
-      flushLocalDraft({ snapshotOverride: overrideVis !== undefined ? { visibility: effectiveVis } : undefined })
+      flushLocalDraft({ snapshotOverride })
       setError('当前登录状态已在其他标签页变更，已暂存草稿并暂停发布，正在刷新登录状态')
       void refreshMe()
       return
@@ -1326,13 +1504,11 @@ function PostEditor() {
     if (isEdit && staleDraftNeedsConfirm && !staleDraftConfirmed) {
       return setError('当前恢复的草稿基于较旧的服务端版本，请先核对正文与可见性设置并勾选上方确认覆盖后再保存')
     }
-    if (uploadingCountRef.current > 0) return setError('图片正在上传中，请稍候完成后再保存')
+    if (busyTrackerRef.current.totalCount() > 0) return setError('图片正在上传中，请稍候完成后再保存')
     if (!title.trim()) return setError('请先填写标题')
     // Persist the latest snapshot (including any draft visibility override) synchronously BEFORE entering
     // saving state so navigating away or retrying after a failed save never restores public visibility.
-    const flushed = flushLocalDraft({
-      snapshotOverride: overrideVis !== undefined ? { visibility: effectiveVis } : undefined,
-    })
+    const flushed = flushLocalDraft({ snapshotOverride })
     const submittedDraftRev = flushed.rev ?? ownedDraftRevRef.current
     const submittedDraftAt = flushed.savedAt
     savingRef.current = true
@@ -1345,7 +1521,7 @@ function PostEditor() {
       setError('本地草稿暂存失败，正在尝试直接提交至服务器，保存完成前请勿离开页面')
     }
     const trimmedPassword = postPassword.trim()
-    const payload = {
+    const payload: BlogPostPayload = {
       title: title.trim(),
       summary: summary.trim(),
       content_md: contentMd,
@@ -1357,6 +1533,8 @@ function PostEditor() {
       series_name: seriesName.trim() || null,
       tags,
       visibility: effectiveVis,
+      author_pinned: effectiveAuthorPinned,
+      show_in_plaza: effectiveShowInPlaza,
       related_problem_url: relatedUrl.trim() || null,
       comments_enabled: commentsEnabled,
     }
@@ -1377,38 +1555,66 @@ function PostEditor() {
       }
     }
     try {
-      let saved
+      let savedPost
       if (isEdit && id) {
         const initial = initialPostRef.current
         if (!initial) throw new Error('文章尚未加载完成')
-        const patch: Partial<BlogPostPayload> = {}
-        for (const field of Object.keys(payload) as (keyof typeof payload)[]) {
-          // Preserve auto-generated / unconfirmed summary provenance unless the author explicitly edited summary.
-          if (field === 'summary' && !summaryTouchedRef.current) continue
-          const changed = field === 'tags'
-            ? tags.length !== initial.tags.length || tags.some((tag, i) => tag !== initial.tags[i])
-            : payload[field] !== initial[field]
-          if (changed) Object.assign(patch, { [field]: payload[field] })
-        }
-        if (clearPassword && isPasswordProtected) {
-          patch.clear_password = true
-        } else if (trimmedPassword) {
-          patch.password = trimmedPassword
-        }
+        const patch = buildEditPostPatch(payload, initial, {
+          summaryTouched: summaryTouchedRef.current,
+          clearPassword,
+          isPasswordProtected,
+          trimmedPassword,
+        })
         if (!Object.keys(patch).length) {
           await clearDraftAndLeave(initial.slug)
           return
         }
         patch.expected_updated_at = initial.updated_at
-        saved = await api.updatePost(initial.id, patch)
+        savedPost = await api.updatePost(initial.id, patch)
       } else {
         const createPayload: BlogPostPayload = { ...payload }
         if (trimmedPassword) {
           createPayload.password = trimmedPassword
         }
-        saved = await api.createPost(createPayload)
+        savedPost = await api.createPost(createPayload)
       }
-      await clearDraftAndLeave(saved.slug)
+      const nextSummary = savedPost.summary_is_auto ? '' : (savedPost.summary || '')
+      initialPostRef.current = {
+        id: savedPost.id,
+        slug: savedPost.slug,
+        updated_at: savedPost.updated_at,
+        summary_is_auto: Boolean(savedPost.summary_is_auto),
+        summary_confirmed: savedPost.summary_confirmed !== false,
+        is_password_protected: Boolean(savedPost.is_password_protected),
+        title: savedPost.title.trim(),
+        summary: nextSummary.trim(),
+        content_md: savedPost.content_md || '',
+        cover_url: savedPost.cover_url?.trim() || null,
+        category: savedPost.category?.trim() || DEFAULT_CATEGORIES[0],
+        series_name: savedPost.series_name?.trim() || null,
+        tags: savedPost.tags || [],
+        visibility: savedPost.visibility,
+        author_pinned: Boolean(savedPost.author_pinned),
+        show_in_plaza: savedPost.show_in_plaza !== false,
+        related_problem_url: savedPost.related_problem_url?.trim() || null,
+        comments_enabled: savedPost.comments_enabled ?? true,
+      }
+      baselineDraftRef.current = {
+        title: savedPost.title,
+        summary: nextSummary,
+        contentMd: savedPost.content_md || '',
+        coverUrl: savedPost.cover_url || '',
+        category: savedPost.category || DEFAULT_CATEGORIES[0],
+        seriesName: savedPost.series_name || '',
+        tags: savedPost.tags || [],
+        visibility: savedPost.visibility,
+        authorPinned: Boolean(savedPost.author_pinned),
+        showInPlaza: savedPost.show_in_plaza !== false,
+        relatedUrl: savedPost.related_problem_url || '',
+        commentsEnabled: savedPost.comments_enabled ?? true,
+      }
+      void refreshMySpaceStats()
+      await clearDraftAndLeave(savedPost.slug)
     } catch (err) {
       skipBeforeUnloadRef.current = false
       const status = (err as { status?: number })?.status
@@ -1425,8 +1631,13 @@ function PostEditor() {
   }
 
   const cover = (
-    <HeroCover coverUrl={coverUrl || null} compact>
-      <h1 className="motion-rise cover-title-shadow font-koharu-round text-3xl font-extrabold sm:text-4xl">
+    <HeroCover
+      scope="post"
+      coverUrl={coverUrl || null}
+      fallbackCoverUrl={myProfile?.hero_cover_url}
+      compact
+    >
+      <h1 className="motion-rise cover-title-shadow font-koharu-round text-2xl font-extrabold sm:text-4xl">
         {isEdit ? '编辑文章' : '创作新文章'}
       </h1>
       <p className="motion-rise shadow-text mt-2 text-xs text-white/90 sm:text-sm" style={{ '--i': 1 } as React.CSSProperties}>
@@ -1531,7 +1742,7 @@ function PostEditor() {
         </div>
       )}
       <fieldset disabled={saving || pendingDraft !== null} className="min-w-0 space-y-5">
-        <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3">
+        <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 sm:px-5">
           <Link
             to="/studio"
             className="inline-flex items-center gap-1.5 text-sm font-medium text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--primary))]"
@@ -1597,7 +1808,7 @@ function PostEditor() {
         )}
 
         {/* Metadata */}
-        <div className="koharu-surface space-y-5 rounded-2xl p-6">
+        <div className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
           <input
             type="text"
             value={title}
@@ -1741,6 +1952,71 @@ function PostEditor() {
             </div>
           </div>
 
+          {/* Space Pinning & Plaza Distribution Switches */}
+          <div className="grid grid-cols-1 gap-4 border-t border-[hsl(var(--border))] pt-4 md:grid-cols-2">
+            <div className="space-y-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3">
+              <label
+                className={`flex items-center justify-between gap-3 text-sm ${
+                  visibility === 'public' || visibility === 'team'
+                    ? 'cursor-pointer'
+                    : 'cursor-not-allowed opacity-60'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-semibold">
+                  <Globe className="h-4 w-4 text-[hsl(var(--primary))]" />
+                  同时发布到全站广场
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  disabled={visibility !== 'public' && visibility !== 'team'}
+                  checked={showInPlaza}
+                  onChange={(e) => setShowInPlaza(e.target.checked)}
+                  className="h-6 w-11 shrink-0 appearance-none rounded-full bg-slate-400 p-1 transition before:block before:size-4 before:rounded-full before:bg-white before:transition checked:bg-[hsl(var(--primary))] checked:before:translate-x-5"
+                />
+              </label>
+              {visibility !== 'public' && visibility !== 'team' ? (
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                  私密与草稿文章仅自己可见，不会进入全站广场
+                </p>
+              ) : isEdit && plazaHidden ? (
+                <p className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-300">
+                  管理员已将本文撤出广场，个人主页与直链仍可正常访问
+                </p>
+              ) : (
+                <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                  关闭后本文仅在你的个人主页与直链中展示，不进入全站广场流
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3">
+              <label
+                className={`flex items-center justify-between gap-3 text-sm ${
+                  visibility === 'draft' ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+                }`}
+              >
+                <span className="flex items-center gap-2 font-semibold">
+                  <Pin className="h-4 w-4 text-[hsl(var(--primary))]" />
+                  在我的个人主页置顶
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  disabled={visibility === 'draft'}
+                  checked={visibility === 'draft' ? false : authorPinned}
+                  onChange={(e) => setAuthorPinned(e.target.checked)}
+                  className="h-6 w-11 shrink-0 appearance-none rounded-full bg-slate-400 p-1 transition before:block before:size-4 before:rounded-full before:bg-white before:transition checked:bg-[hsl(var(--primary))] checked:before:translate-x-5"
+                />
+              </label>
+              <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                {visibility === 'draft'
+                  ? '草稿不支持置顶'
+                  : '置顶文章将优先展示在你的个人空间列表顶部'}
+              </p>
+            </div>
+          </div>
+
           {/* Comments Toggle & Optional Post Password Protection */}
           <div className="grid grid-cols-1 gap-4 border-t border-[hsl(var(--border))] pt-4 md:grid-cols-2">
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm">
@@ -1807,7 +2083,7 @@ function PostEditor() {
                 type="button"
                 disabled={saving}
                 onClick={() => {
-                  ++coverSelectionSeqRef.current
+                  coverGuardRef.current.invalidate()
                   setCoverUrl(`preset:${p.key}`)
                 }}
                 className={`overflow-hidden rounded-lg border-2 transition ${
@@ -1819,7 +2095,7 @@ function PostEditor() {
               </button>
             ))}
             <label className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-3 py-1.5 font-semibold hover:text-[hsl(var(--primary))]">
-              <Upload className="h-3.5 w-3.5" /> 上传自定义封面
+              <Upload className="h-3.5 w-3.5" /> {coverUploading ? '上传中...' : '上传自定义封面'}
               <input
                 type="file"
                 disabled={saving}
@@ -1829,7 +2105,7 @@ function PostEditor() {
                   if (savingRef.current) return
                   const f = e.target.files?.[0]
                   e.target.value = ''
-                  if (f) void upload(f, 'cover')
+                  if (f) openCoverCropModal({ kind: 'file', file: f })
                 }}
               />
             </label>
@@ -1837,8 +2113,18 @@ function PostEditor() {
               <button
                 type="button"
                 disabled={saving}
+                onClick={() => openCoverCropModal({ kind: 'url', url: coverUrl })}
+                className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--border))] px-3 py-1.5 font-semibold hover:text-[hsl(var(--primary))] disabled:opacity-50"
+              >
+                <Crop className="h-3.5 w-3.5" /> 预览与框选当前封面
+              </button>
+            )}
+            {coverUrl && (
+              <button
+                type="button"
+                disabled={saving}
                 onClick={() => {
-                  ++coverSelectionSeqRef.current
+                  coverGuardRef.current.invalidate()
                   setCoverUrl('')
                 }}
                 className="text-rose-500 hover:underline"
@@ -1852,16 +2138,16 @@ function PostEditor() {
         <div className="text-sm">正文 {Array.from(contentMd).length.toLocaleString('en-US')}/200,000</div>
         {/* Split Editor */}
         <div className="koharu-surface overflow-hidden rounded-2xl">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] px-4 py-2">
-            <div className="flex flex-wrap items-center gap-1">
-              <button type="button" onClick={() => insert('## ', '', '小节标题')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Heading2 className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('**', '**', '加粗')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Bold className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('*', '*', '斜体')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Italic className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('`', '`', 'code')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Code className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('\n```cpp\n', '\n```\n', '#include <bits/stdc++.h>')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><FileCode2 className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('\n$$\n', '\n$$\n', 'dp[i] = \\min_{j<i}(dp[j] + w(j,i))')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Sigma className="h-4 w-4" /></button>
-              <button type="button" onClick={() => insert('\n> ', '\n', '引用说明')} className="rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Quote className="h-4 w-4" /></button>
-              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.12)]">
+          <div className="flex flex-col gap-2 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.45)] px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-4">
+            <div className="flex flex-nowrap items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+              <button type="button" onClick={() => insert('## ', '', '小节标题')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Heading2 className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('**', '**', '加粗')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Bold className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('*', '*', '斜体')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Italic className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('`', '`', 'code')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Code className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('\n```cpp\n', '\n```\n', '#include <bits/stdc++.h>')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><FileCode2 className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('\n$$\n', '\n$$\n', 'dp[i] = \\min_{j<i}(dp[j] + w(j,i))')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Sigma className="h-4 w-4" /></button>
+              <button type="button" onClick={() => insert('\n> ', '\n', '引用说明')} className="shrink-0 rounded-lg p-2 hover:bg-[hsl(var(--primary)/0.12)]"><Quote className="h-4 w-4" /></button>
+              <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.12)]">
                 <ImageIcon className="h-4 w-4" /> 插图
                 <input
                   type="file"
@@ -1871,39 +2157,39 @@ function PostEditor() {
                     if (savingRef.current) return
                     const f = e.target.files?.[0]
                     e.target.value = ''
-                    if (f) void upload(f, 'body')
+                    if (f) void uploadBodyImage(f)
                   }}
                 />
               </label>
             </div>
             <span className="text-xs text-[hsl(var(--muted-foreground))]">支持直接 Ctrl/Cmd+V 粘贴截图</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] px-4 py-2 text-xs">
-            <span className="mr-1 inline-flex items-center gap-1 font-semibold text-[hsl(var(--muted-foreground))]">
+          <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] px-3 py-2 text-xs sm:flex-wrap sm:overflow-visible sm:px-4">
+            <span className="mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-[hsl(var(--muted-foreground))]">
               <Sparkles className="h-3.5 w-3.5 text-[hsl(var(--primary))]" /> 扩展语法：
             </span>
-            <button type="button" onClick={() => insert('\n:::note 提示\n', '\n:::\n', '内容...')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n:::note 提示\n', '\n:::\n', '内容...')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               提示块
             </button>
-            <button type="button" onClick={() => insert('\n:::details 点击展开详情\n', '\n:::\n', '内容...')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n:::details 点击展开详情\n', '\n:::\n', '内容...')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <ChevronDown className="h-3.5 w-3.5" /> 折叠块
             </button>
-            <button type="button" onClick={() => insert('\n:::tabs\n@tab C++\n```cpp\n// code\n```\n@tab Python\n```python\n# code\n```\n:::\n')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n:::tabs\n@tab C++\n```cpp\n// code\n```\n@tab Python\n```python\n# code\n```\n:::\n')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <Layers className="h-3.5 w-3.5" /> 标签卡
             </button>
-            <button type="button" onClick={() => insert('\n```mermaid\ngraph LR\n  A[Start] --> B[AC]\n```\n')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n```mermaid\ngraph LR\n  A[Start] --> B[AC]\n```\n')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <GitBranch className="h-3.5 w-3.5" /> Mermaid
             </button>
-            <button type="button" onClick={() => insert('\n```quiz\nQ: 快速排序的平均时间复杂度是？\n- [ ] O(n)\n- [x] O(n log n)\n- [ ] O(n^2)\n> 平均情况下为 O(n log n)。\n```\n')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n```quiz\nQ: 快速排序的平均时间复杂度是？\n- [ ] O(n)\n- [x] O(n log n)\n- [ ] O(n^2)\n> 平均情况下为 O(n log n)。\n```\n')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <HelpCircle className="h-3.5 w-3.5" /> Quiz
             </button>
-            <button type="button" onClick={() => insert('||', '||', '隐藏内容')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('||', '||', '隐藏内容')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <EyeOff className="h-3.5 w-3.5" /> 剧透
             </button>
-            <button type="button" onClick={() => insert('{', '}(zhù yīn)', '汉字')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('{', '}(zhù yīn)', '汉字')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <Languages className="h-3.5 w-3.5" /> 注音
             </button>
-            <button type="button" onClick={() => insert('\n:::card\ntitle: USST XCPC\nurl: https://example.com\ndesc: 算法竞赛学习资料\n:::\n')} className="inline-flex items-center gap-1 rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
+            <button type="button" onClick={() => insert('\n:::card\ntitle: USST XCPC\nurl: https://example.com\ndesc: 算法竞赛学习资料\n:::\n')} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 font-medium hover:border-[hsl(var(--primary)/0.5)] hover:text-[hsl(var(--primary))]">
               <Link2 className="h-3.5 w-3.5" /> 链接卡
             </button>
           </div>
@@ -1920,15 +2206,15 @@ function PostEditor() {
                   const f = img?.getAsFile()
                   if (f) {
                     e.preventDefault()
-                    void upload(f, 'body')
+                    void uploadBodyImage(f)
                   }
                 }}
                 placeholder="## 思路分析\n\n支持 LaTeX 公式 $O(n\\log n)$ 与 Mac 代码块..."
-                className="min-h-[540px] w-full resize-y bg-[hsl(var(--card))] p-5 font-mono text-sm leading-7 focus:outline-none"
+                className="min-h-[540px] w-full resize-y bg-[hsl(var(--card))] p-4 font-mono text-sm leading-7 focus:outline-none sm:p-5"
               />
             )}
             {viewMode !== 'edit' && (
-              <div className="max-h-[760px] overflow-y-auto bg-[hsl(var(--card))] p-6">
+              <div className="max-h-[760px] overflow-y-auto bg-[hsl(var(--card))] p-4 sm:p-6">
                 {contentMd.trim() ? (
                   <MarkdownRenderer content={contentMd} />
                 ) : (
@@ -1941,6 +2227,15 @@ function PostEditor() {
           </div>
         </div>
       </fieldset>
+      <CoverCropModal
+        open={cropModalState !== null}
+        source={cropModalState?.source ?? null}
+        title="文章封面预览与框选裁剪"
+        previewTitle={title.trim() || (isEdit ? '编辑文章' : '创作新文章')}
+        previewSubtitle={summary.trim() || 'Markdown · KaTeX 数学公式 · Mac 代码高亮'}
+        onClose={handleCloseCoverCropModal}
+        onConfirmFile={handleConfirmCroppedCover}
+      />
     </TwoColumnLayout>
   )
 }

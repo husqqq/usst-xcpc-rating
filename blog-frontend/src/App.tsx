@@ -1,12 +1,13 @@
+import { useEffect, useLayoutEffect } from 'react'
 import { FloatingGroup, GlobalBGMPlayer, SearchDialog, SettingsDrawer } from './components/InteractiveWidgets'
 import { TwoColumnLayout } from './components/TwoColumnLayout'
 import { HeroCover } from './components/HeroCover'
 import { AmbientEffects } from "./components/AmbientEffects"
-import { createBrowserRouter, Link, Outlet, RouterProvider, useMatch } from 'react-router-dom'
+import { createBrowserRouter, Link, Outlet, RouterProvider, useLocation, useMatch } from 'react-router-dom'
 import { ClickEffectsCanvas } from './components/ClickEffectsCanvas'
-import { AuthProvider } from './context/AuthContext'
+import { AuthProvider, useAuth } from './context/AuthContext'
 import { I18nProvider } from './context/I18nContext'
-import { KoharuProvider } from './context/KoharuContext'
+import { KoharuProvider, useKoharu } from './context/KoharuContext'
 import { SiteConfigProvider } from './context/SiteConfigContext'
 import { AdminPlazaPage } from './pages/AdminPlazaPage'
 import { ArchivesPage, BloggersPage, CategoriesPage, TagsPage } from './pages/ArchiveBrowsePages'
@@ -30,19 +31,51 @@ function NotFoundPage() {
   </TwoColumnLayout>
 }
 
+function RouteScopeBridge() {
+  const spaceMatch = useMatch('/u/:authorKey/*')
+  const postMatch = useMatch('/post/:slug')
+  const settingsMatch = useMatch('/settings')
+  const location = useLocation()
+  const { setRouteScope, setMobileDrawerOpen } = useKoharu()
+
+  const spaceAuthorKey = spaceMatch?.params.authorKey ?? null
+  const postSlug = postMatch?.params.slug ?? null
+  const isSettings = Boolean(settingsMatch)
+
+  useLayoutEffect(() => {
+    if (spaceAuthorKey) {
+      setRouteScope('space', `space:${spaceAuthorKey}`)
+    } else if (postSlug) {
+      setRouteScope('post', `post:${postSlug}`)
+    } else if (isSettings) {
+      setRouteScope('settings', 'settings')
+    } else {
+      setRouteScope('plaza', null)
+    }
+  }, [spaceAuthorKey, postSlug, isSettings, setRouteScope])
+
+  useEffect(() => {
+    setMobileDrawerOpen(false)
+  }, [location.pathname, setMobileDrawerOpen])
+
+  return null
+}
+
 function Widgets() {
   const post = useMatch('/post/:slug')
+  const { sessionVersion } = useAuth()
   return <>
     <FloatingGroup showCommentsJump={!!post} />
     <SettingsDrawer />
     <SearchDialog />
-    <GlobalBGMPlayer />
+    <GlobalBGMPlayer key={sessionVersion} />
   </>
 }
 
 function RootLayout() {
   return (
     <>
+      <RouteScopeBridge />
       <Outlet />
       <Widgets />
     </>

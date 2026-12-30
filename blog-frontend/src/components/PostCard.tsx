@@ -1,21 +1,26 @@
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Calendar,
   Clock,
   Eye,
+  EyeOff,
   FilePenLine,
   FileText,
   Flag,
   Heart,
+  Home,
   Lock,
   MessageCircle,
   Pin,
+  RotateCcw,
   Sparkles,
   Tag,
   Users,
 } from 'lucide-react'
 import { COVER_PRESETS, resolveAssetUrl } from '../api'
 import type { BlogOverviewResponse, BlogPostSummary, BlogVisibility } from '../types'
+import { categoryHref, tagHref } from '../utils/blogLinks'
 
 function pickPresetUrl(seed: string): string {
   let h = 2166136261
@@ -53,21 +58,35 @@ export function visibilityLabel(v: BlogVisibility): { label: string; cls: string
   }
 }
 
+export interface PostCardProps {
+  post: BlogPostSummary
+  index: number
+  showVisibility?: boolean
+  linkSpaceBase?: string
+  pinScope?: 'plaza' | 'space'
+  showPlazaStatus?: boolean
+}
+
 export function PostCard({
   post,
   index,
   showVisibility = false,
-}: {
-  post: BlogPostSummary
-  index: number
-  showVisibility?: boolean
-}) {
+  linkSpaceBase,
+  pinScope = 'plaza',
+  showPlazaStatus = false,
+}: PostCardProps) {
   const leftClip = index % 2 === 0
   const coverSrc = resolveAssetUrl(post.cover_url) || pickPresetUrl(post.slug + post.category)
   const authorKey = post.author.student_id || post.author.username
   const avatarSrc = resolveAssetUrl(post.author.avatar_url)
   const vis = visibilityLabel(post.visibility)
   const href = `/post/${encodeURIComponent(post.slug)}`
+
+  const showPinned = pinScope === 'space' ? post.author_pinned : post.is_pinned
+  const showFeatured = pinScope !== 'space' && post.is_featured
+  const showPlazaBadges = showVisibility || showPlazaStatus
+  const isSpaceOnly =
+    (post.visibility === 'public' || post.visibility === 'team') && !post.show_in_plaza
 
   return (
     <article
@@ -79,7 +98,7 @@ export function PostCard({
         to={href}
         tabIndex={-1}
         aria-hidden="true"
-        className={`post-item-cover relative block h-48 w-full shrink-0 overflow-hidden md:h-auto md:w-[45%] ${
+        className={`post-item-cover relative block h-44 w-full shrink-0 overflow-hidden sm:h-48 md:h-auto md:w-[45%] ${
           leftClip ? 'clip-path-post-img-left md:order-1' : 'clip-path-post-img-right md:order-2'
         }`}
       >
@@ -89,14 +108,14 @@ export function PostCard({
           loading="lazy"
           className="post-item-cover-media h-full w-full object-cover"
         />
-        {(post.is_pinned || post.is_featured) && (
+        {(showPinned || showFeatured) && (
           <div className={`absolute top-2.5 z-10 flex gap-1.5 ${leftClip ? 'left-2.5' : 'right-2.5'}`}>
-            {post.is_pinned && (
+            {showPinned && (
               <span className="inline-flex items-center gap-1 rounded-full bg-[#e9546b]/90 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-sm">
-                <Pin className="h-3 w-3" /> 置顶
+                <Pin className="h-3 w-3" /> {pinScope === 'space' ? '个人置顶' : '置顶'}
               </span>
             )}
-            {post.is_featured && (
+            {showFeatured && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-sm">
                 <Sparkles className="h-3 w-3" /> 精华
               </span>
@@ -107,7 +126,7 @@ export function PostCard({
 
       {/* Content */}
       <div
-        className={`relative flex min-w-0 flex-1 flex-col justify-between gap-2.5 px-5 pt-4 pb-11 md:py-4 ${
+        className={`relative flex min-w-0 flex-1 flex-col justify-between gap-2.5 px-4 pt-4 pb-12 sm:px-5 md:py-4 md:pb-11 ${
           leftClip ? 'md:order-2 md:pr-5 md:pl-2' : 'md:order-1 md:pr-2 md:pl-5'
         }`}
       >
@@ -131,7 +150,7 @@ export function PostCard({
                 </span>
               </Link>
               <Link
-                to={`/categories?name=${encodeURIComponent(post.category)}`}
+                to={categoryHref(post.category, linkSpaceBase)}
                 className="inline-flex items-center gap-1 transition hover:text-[var(--color-blue)]"
               >
                 <Flag className="h-3 w-3 text-[hsl(var(--primary))]" />
@@ -154,45 +173,59 @@ export function PostCard({
             </div>
           </div>
 
-          {/* Title + Visibility */}
-          <div className="flex items-center gap-2">
+          {/* Title + Visibility + Plaza Status */}
+          <div className="flex flex-wrap items-start gap-2">
             <Link to={href} className="min-w-0 flex-1">
-              <h2 className="line-clamp-1 font-koharu-round text-2xl font-bold text-[hsl(var(--primary))] transition-colors hover:text-[var(--color-blue)]">
+              <h2 className="line-clamp-2 font-koharu-round text-lg font-bold text-[hsl(var(--primary))] transition-colors hover:text-[var(--color-blue)] sm:text-2xl">
                 {post.title}
               </h2>
             </Link>
-            {post.is_password_protected && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
-                <Lock className="h-3.5 w-3.5" />
-                加密
-              </span>
-            )}
-            {(showVisibility || post.visibility !== 'public') && (
-              <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
-                {post.visibility === 'private' && <Lock className="h-3.5 w-3.5" />}
-                {post.visibility === 'team' && <Users className="h-3.5 w-3.5" />}
-                {post.visibility === 'draft' && <FilePenLine className="h-3.5 w-3.5" />}
-                {vis.label}
-              </span>
-            )}
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {post.is_password_protected && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
+                  <Lock className="h-3.5 w-3.5" />
+                  加密
+                </span>
+              )}
+              {(showVisibility || post.visibility !== 'public') && (
+                <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${vis.cls}`}>
+                  {post.visibility === 'private' && <Lock className="h-3.5 w-3.5" />}
+                  {post.visibility === 'team' && <Users className="h-3.5 w-3.5" />}
+                  {post.visibility === 'draft' && <FilePenLine className="h-3.5 w-3.5" />}
+                  {vis.label}
+                </span>
+              )}
+              {showPlazaBadges && post.plaza_hidden && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                  <EyeOff className="h-3.5 w-3.5" />
+                  已被管理员撤出广场
+                </span>
+              )}
+              {showPlazaBadges && !post.plaza_hidden && isSpaceOnly && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 bg-slate-500/12 px-2.5 py-0.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <Home className="h-3.5 w-3.5" />
+                  仅个人主页
+                </span>
+              )}
+            </div>
           </div>
 
-          <p className="line-clamp-3 min-h-[4.5rem] text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
+          <p className="line-clamp-3 min-h-[3.75rem] text-sm leading-relaxed text-[hsl(var(--muted-foreground))] sm:min-h-[4.5rem]">
             {post.summary || '点击阅读完整内容、代码模板与讨论。'}
           </p>
         </div>
 
         {/* Tags & Counts */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 pt-1 ${
-            leftClip ? 'md:pr-20' : 'md:pl-20'
+          className={`flex flex-wrap items-center justify-between gap-2 pt-1 pr-20 sm:pr-24 ${
+            leftClip ? 'md:pr-24' : 'md:pr-0 md:pl-24'
           }`}
         >
           <div className="flex flex-wrap items-center gap-1.5">
             {post.tags.slice(0, 4).map((t) => (
               <Link
                 key={t}
-                to={`/tags?name=${encodeURIComponent(t)}`}
+                to={tagHref(t, linkSpaceBase)}
                 className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold text-[hsl(var(--muted-foreground))] transition hover:text-[hsl(var(--primary))]"
               >
                 <Tag className="h-3 w-3 text-[hsl(var(--primary))]" />
@@ -228,6 +261,121 @@ export function PostCard({
   )
 }
 
+function FlipCategoryCard({
+  cat,
+  index,
+}: {
+  cat: BlogOverviewResponse['categories'][number]
+  index: number
+}) {
+  const [hovered, setHovered] = useState(false)
+  const [clickedFlipped, setClickedFlipped] = useState(false)
+  const [hoverSuppressed, setHoverSuppressed] = useState(false)
+  const frontBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  const isFlipped = clickedFlipped || (hovered && !hoverSuppressed)
+
+  return (
+    <div
+      className="flip-card motion-rise"
+      data-flipped={isFlipped ? 'true' : 'false'}
+      style={{ '--i': index } as React.CSSProperties}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setHovered(true)
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') {
+          setHovered(false)
+          setHoverSuppressed(false)
+        }
+      }}
+    >
+      <div className="flip-card-inner">
+        <div
+          className="flip-card-front"
+          inert={isFlipped}
+        >
+          <button
+            ref={frontBtnRef}
+            type="button"
+            aria-expanded={isFlipped}
+            aria-label={`${cat.name}，共 ${cat.post_count} 篇文章，点击翻转查看近期文章`}
+            onClick={() => {
+              setHoverSuppressed(false)
+              setClickedFlipped(true)
+            }}
+            className="relative flex h-full w-full cursor-pointer flex-col items-center justify-center p-5 text-white focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-white"
+          >
+            <img
+              src={COVER_PRESETS[index % COVER_PRESETS.length].url}
+              alt=""
+              className="absolute inset-0 -z-10 h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 -z-10 bg-black/28" />
+            <span className="absolute top-3 right-3 rounded-full bg-black/30 px-2.5 py-0.5 text-xs font-medium backdrop-blur-sm">
+              {cat.post_count} 篇
+            </span>
+            <h3 className="cover-title-shadow font-koharu-round text-2xl font-bold tracking-wider">
+              {cat.name}
+            </h3>
+            <span className="mt-2 rounded-full bg-black/25 px-2.5 py-0.5 text-xs text-white/85 sm:hidden">
+              点击查看文章
+            </span>
+          </button>
+        </div>
+
+        <div
+          className="flip-card-back relative flex flex-col justify-between px-5 pt-14 pb-4 text-left"
+          inert={!isFlipped}
+        >
+          <Link
+            to={categoryHref(cat.name)}
+            className="shoka-ribbon text-sm"
+          >
+            {cat.name}
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              setClickedFlipped(false)
+              setHoverSuppressed(true)
+              window.requestAnimationFrame(() => {
+                frontBtnRef.current?.focus()
+              })
+            }}
+            aria-label={`翻回 ${cat.name} 封面`}
+            className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-full bg-[hsl(var(--muted))] px-2.5 py-1 text-xs font-medium text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--primary)/0.14)] hover:text-[hsl(var(--primary))]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>翻回</span>
+          </button>
+          <div className="grid max-h-[5.5rem] grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto">
+            {cat.recent_posts.slice(0, 6).map((p) => (
+              <Link
+                key={p.id}
+                to={`/post/${encodeURIComponent(p.slug)}`}
+                className="truncate text-sm font-medium text-[hsl(var(--primary))] hover:text-[var(--color-blue)]"
+              >
+                {p.title}
+              </Link>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]">
+            <FileText className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+            共 {cat.post_count} 篇文章
+          </div>
+          <Link
+            to={categoryHref(cat.name)}
+            className="btn-shoka absolute right-0 bottom-0 rounded-tl-2xl rounded-br-xl px-4 py-1.5 text-xs font-semibold"
+          >
+            more...
+          </Link>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function CategoryFlipCards({
   categories,
 }: {
@@ -237,59 +385,7 @@ export function CategoryFlipCards({
   return (
     <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
       {categories.slice(0, 4).map((cat, i) => (
-        <div
-          key={cat.name}
-          className="flip-card motion-rise"
-          style={{ '--i': i } as React.CSSProperties}
-          tabIndex={0}
-        >
-          <div className="flip-card-inner">
-            <div className="flip-card-front flex flex-col items-center justify-center p-5 text-white">
-              <img
-                src={COVER_PRESETS[i % COVER_PRESETS.length].url}
-                alt=""
-                className="absolute inset-0 -z-10 h-full w-full object-cover"
-              />
-              <div className="absolute inset-0 -z-10 bg-black/28" />
-              <span className="absolute top-3 right-3 rounded-full bg-black/30 px-2.5 py-0.5 text-xs font-medium backdrop-blur-sm">
-                {cat.post_count} 篇
-              </span>
-              <h3 className="cover-title-shadow font-koharu-round text-2xl font-bold tracking-wider">
-                {cat.name}
-              </h3>
-            </div>
-
-            <div className="flip-card-back relative flex flex-col justify-between px-5 pt-14 pb-4 text-left">
-              <Link
-                to={`/categories?name=${encodeURIComponent(cat.name)}`}
-                className="shoka-ribbon text-sm"
-              >
-                {cat.name}
-              </Link>
-              <div className="grid max-h-[5.5rem] grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto">
-                {cat.recent_posts.slice(0, 6).map((p) => (
-                  <Link
-                    key={p.id}
-                    to={`/post/${encodeURIComponent(p.slug)}`}
-                    className="truncate text-sm font-medium text-[hsl(var(--primary))] hover:text-[var(--color-blue)]"
-                  >
-                    {p.title}
-                  </Link>
-                ))}
-              </div>
-              <div className="flex items-center gap-1 text-xs text-[hsl(var(--muted-foreground))]">
-                <FileText className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
-                共 {cat.post_count} 篇文章
-              </div>
-              <Link
-                to={`/categories?name=${encodeURIComponent(cat.name)}`}
-                className="btn-shoka absolute right-0 bottom-0 rounded-tl-2xl rounded-br-xl px-4 py-1.5 text-xs font-semibold"
-              >
-                more...
-              </Link>
-            </div>
-          </div>
-        </div>
+        <FlipCategoryCard key={cat.name} cat={cat} index={i} />
       ))}
     </div>
   )

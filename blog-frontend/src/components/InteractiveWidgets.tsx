@@ -1,6 +1,6 @@
 import { ReaderSettings } from './ReaderSettings'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useMatch, useNavigate } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Disc3,
   ListMusic,
+  ListTree,
   MessageSquare,
   Moon,
   Music,
@@ -24,6 +25,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Users,
   Volume2,
   VolumeX,
   Waves,
@@ -32,20 +34,50 @@ import {
 import { api, resolveAssetUrl } from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useKoharu, type MotionLevel } from '../context/KoharuContext'
-import type { BlogPostSummary, ClickEffectMode } from '../types'
+import type { BlogAuthorRank, BlogPostSummary, ClickEffectMode } from '../types'
 
 /* ── 1. FloatingGroup with Live SVG Reading Progress Ring ── */
 function ReadingProgressBar({ progress }: { progress: number }) {
-  return <div aria-hidden className="pointer-events-none fixed inset-x-0 top-0 z-[90] h-[3px] origin-left bg-gradient-to-r from-[#ed6ea0] to-[#ec8c69] print:hidden"
-    style={{ transform: `scaleX(${progress})` }} />
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none fixed inset-x-0 top-0 z-[90] h-[3px] origin-left bg-gradient-to-r from-[#ed6ea0] to-[#ec8c69] print:hidden"
+      style={{ transform: `scaleX(${progress})` }}
+    />
+  )
 }
 
 export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?: boolean }) {
   const { user } = useAuth()
-  const { dark, toggleDark, setSettingsOpen, bgmOpen, setBgmOpen } = useKoharu()
+  const { dark, toggleDark, setSettingsOpen, bgmOpen, setBgmOpen, setMobileDrawerOpen } = useKoharu()
   const navigate = useNavigate()
-  const [expanded, setExpanded] = useState(true)
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true
+  )
+  const [expanded, setExpanded] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true
+  )
   const [progress, setProgress] = useState(0)
+
+  useEffect(() => {
+    const media = window.matchMedia?.('(min-width: 768px)')
+    if (!media) return
+    const onChange = () => {
+      setIsDesktop(media.matches)
+      setExpanded(media.matches)
+    }
+    setIsDesktop(media.matches)
+    if (media.addEventListener) {
+      media.addEventListener('change', onChange)
+      return () => media.removeEventListener('change', onChange)
+    }
+    media.addListener(onChange)
+    return () => media.removeListener(onChange)
+  }, [])
 
   useEffect(() => {
     const onScroll = () => {
@@ -65,24 +97,28 @@ export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?:
     }
   }, [])
 
+  if (!isDesktop && bgmOpen) {
+    return <ReadingProgressBar progress={progress} />
+  }
+
   const r = 20
   const circ = 2 * Math.PI * r
   const offset = circ * (1 - progress)
 
   const btnCls =
-    'flex h-10 w-10 items-center justify-center rounded-full border border-[hsl(var(--primary)/0.16)] bg-[hsl(var(--card)/0.88)] text-[hsl(var(--primary))] shadow-md backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-90'
+    'flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[hsl(var(--primary)/0.16)] bg-[hsl(var(--card)/0.88)] text-[hsl(var(--primary))] shadow-md backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-90'
 
   return (
-    <div className="fixed right-4 bottom-5 z-40 flex flex-col items-center gap-2 sm:right-6">
+    <div className="fixed right-4 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-40 flex flex-col items-center gap-2 sm:right-6 print:hidden">
       <ReadingProgressBar progress={progress} />
       {expanded && (
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex max-h-[calc(100dvh-7.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex-col items-center gap-2 overflow-y-auto py-1">
           {user && (
             <button
               type="button"
               onClick={() => navigate('/write')}
               title="写新博客"
-              className="btn-shoka flex h-10 w-10 items-center justify-center rounded-full shadow-md"
+              className="btn-shoka flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-md"
             >
               <PenSquare className="h-4 w-4" />
             </button>
@@ -111,6 +147,17 @@ export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?:
           >
             <SlidersHorizontal className="h-4 w-4" />
           </button>
+          {showCommentsJump && (
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              title="目录 / 博主"
+              aria-label="目录 / 博主"
+              className={`${btnCls} lg:hidden`}
+            >
+              <ListTree className="h-4 w-4" />
+            </button>
+          )}
           {showCommentsJump && (
             <button
               type="button"
@@ -148,6 +195,7 @@ export function FloatingGroup({ showCommentsJump = false }: { showCommentsJump?:
         type="button"
         onClick={() => setExpanded((v) => !v)}
         title={expanded ? '收起工具栏' : '展开工具栏'}
+        aria-expanded={expanded}
         className="relative flex h-11 w-11 items-center justify-center rounded-full border border-[hsl(var(--primary)/0.2)] bg-[hsl(var(--card)/0.95)] text-[hsl(var(--primary))] shadow-lg backdrop-blur-md transition hover:scale-105 active:scale-90"
       >
         <svg className="pointer-events-none absolute -inset-0.5 -rotate-90" viewBox="0 0 44 44">
@@ -208,7 +256,7 @@ export function SettingsDrawer() {
         className="fixed inset-0 bg-black/35 backdrop-blur-xs"
         onClick={() => setSettingsOpen(false)}
       />
-      <div className="nav-popover relative z-10 m-3 flex h-[calc(100%-1.5rem)] w-80 max-w-[90vw] flex-col justify-between overflow-y-auto p-5">
+      <div className="nav-popover relative z-10 m-3 flex max-h-[calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-80 max-w-[90vw] flex-col justify-between overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-koharu-round flex items-center gap-2 text-base font-bold">
@@ -336,111 +384,296 @@ export function SettingsDrawer() {
 }
 
 /* ── 3. Cmd+K Quick Search Dialog ── */
-export function SearchDialog() {
-  const { user, loading: authLoading, sessionVersion } = useAuth()
-  const viewerId = user?.id ?? null
-  const searchSeq = useRef(0)
-  const { searchOpen, setSearchOpen } = useKoharu()
-  const [query, setQuery] = useState('')
-  const [searchState, setSearchState] = useState<{
-    items: BlogPostSummary[]
-    viewerId: number | null
-    sessionVersion: number
-    query: string
-  } | null>(null)
-  const [loading, setLoading] = useState(false)
+type SearchScope = 'plaza' | 'space'
+
+interface SearchFreshnessTuple {
+  openEpoch: number
+  viewerId: number | null
+  sessionVersion: number
+  scope: SearchScope
+  authorKey: string | null
+  query: string
+}
+
+function isTupleEqual(a: SearchFreshnessTuple, b: SearchFreshnessTuple): boolean {
+  return (
+    a.openEpoch === b.openEpoch &&
+    a.viewerId === b.viewerId &&
+    a.sessionVersion === b.sessionVersion &&
+    a.scope === b.scope &&
+    a.authorKey === b.authorKey &&
+    a.query === b.query
+  )
+}
+
+interface SearchDialogBodyProps {
+  openEpoch: number
+  spaceAuthorKey: string | null
+  sessionVersion: number
+  viewerId: number | null
+  authLoading: boolean
+  onClose: () => void
+}
+
+function SearchDialogBody({
+  openEpoch,
+  spaceAuthorKey,
+  sessionVersion,
+  viewerId,
+  authLoading,
+  onClose,
+}: SearchDialogBodyProps) {
   const navigate = useNavigate()
+  const [query, setQuery] = useState('')
+  const [scope, setScope] = useState<SearchScope>(spaceAuthorKey ? 'space' : 'plaza')
+
+  const postsSeqRef = useRef(0)
+  const authorsSeqRef = useRef(0)
+
+  const [postsState, setPostsState] = useState<{
+    items: BlogPostSummary[]
+    error: string | null
+    tuple: SearchFreshnessTuple
+  } | null>(null)
+  const [postsLoading, setPostsLoading] = useState(false)
+
+  const [authorsState, setAuthorsState] = useState<{
+    items: BlogAuthorRank[]
+    error: string | null
+    tuple: SearchFreshnessTuple
+  } | null>(null)
+  const [authorsLoading, setAuthorsLoading] = useState(false)
+
+  const effectiveScope: SearchScope = scope === 'space' && spaceAuthorKey ? 'space' : 'plaza'
+  const effectiveAuthorKey = effectiveScope === 'space' ? spaceAuthorKey : null
 
   useEffect(() => {
-    const seq = ++searchSeq.current
-    setLoading(searchOpen)
-    if (!searchOpen || authLoading) return
-    const targetViewerId = viewerId
-    const targetSession = sessionVersion
-    const targetQuery = query
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  useEffect(() => {
+    if (authLoading) return
+    const pSeq = ++postsSeqRef.current
+    const aSeq = ++authorsSeqRef.current
+    const tuple: SearchFreshnessTuple = {
+      openEpoch,
+      viewerId,
+      sessionVersion,
+      scope: effectiveScope,
+      authorKey: effectiveAuthorKey,
+      query,
+    }
+    const trimmed = query.trim()
+
+    setPostsLoading(true)
+    const shouldSearchAuthors = effectiveScope === 'plaza' && trimmed.length > 0
+    if (shouldSearchAuthors) {
+      setAuthorsLoading(true)
+    } else {
+      setAuthorsLoading(false)
+      setAuthorsState({ items: [], error: null, tuple })
+    }
+
     const timer = window.setTimeout(() => {
       api
-        .listPosts({ q: targetQuery.trim() || undefined, page_size: 8 })
+        .listPosts({
+          author: effectiveAuthorKey ?? undefined,
+          q: trimmed || undefined,
+          page_size: 8,
+        })
         .then((res) => {
-          if (seq === searchSeq.current) {
-            setSearchState({
-              items: res.items,
-              viewerId: targetViewerId,
-              sessionVersion: targetSession,
-              query: targetQuery,
-            })
+          if (pSeq === postsSeqRef.current) {
+            setPostsState({ items: res.items, error: null, tuple })
           }
         })
-        .catch(() => {
-          if (seq === searchSeq.current) {
-            setSearchState({
+        .catch((err) => {
+          if (pSeq === postsSeqRef.current) {
+            setPostsState({
               items: [],
-              viewerId: targetViewerId,
-              sessionVersion: targetSession,
-              query: targetQuery,
+              error: err instanceof Error ? err.message : '检索文章失败',
+              tuple,
             })
           }
         })
-        .finally(() => seq === searchSeq.current && setLoading(false))
+        .finally(() => {
+          if (pSeq === postsSeqRef.current) setPostsLoading(false)
+        })
+
+      if (shouldSearchAuthors) {
+        api
+          .listAuthors(1, 4, trimmed)
+          .then((res) => {
+            if (aSeq === authorsSeqRef.current) {
+              setAuthorsState({ items: res.items, error: null, tuple })
+            }
+          })
+          .catch((err) => {
+            if (aSeq === authorsSeqRef.current) {
+              setAuthorsState({
+                items: [],
+                error: err instanceof Error ? err.message : '检索博主失败',
+                tuple,
+              })
+            }
+          })
+          .finally(() => {
+            if (aSeq === authorsSeqRef.current) setAuthorsLoading(false)
+          })
+      }
     }, 180)
+
     return () => {
-      ++searchSeq.current
+      ++postsSeqRef.current
+      ++authorsSeqRef.current
       window.clearTimeout(timer)
     }
-  }, [query, searchOpen, viewerId, sessionVersion, authLoading])
+  }, [openEpoch, viewerId, sessionVersion, effectiveScope, effectiveAuthorKey, query, authLoading])
 
-  if (!searchOpen) return null
+  const currentTuple: SearchFreshnessTuple = {
+    openEpoch,
+    viewerId,
+    sessionVersion,
+    scope: effectiveScope,
+    authorKey: effectiveAuthorKey,
+    query,
+  }
 
-  // Associate rendered results synchronously with viewer, sessionVersion, and query so
-  // previous-session results can never flash during account transitions or sign-out.
-  const isFresh =
-    !authLoading &&
-    searchState !== null &&
-    searchState.viewerId === viewerId &&
-    searchState.sessionVersion === sessionVersion &&
-    searchState.query === query
-  const results = isFresh ? searchState.items : []
-  const isLoading = authLoading || loading || !isFresh
+  const postsFresh = !authLoading && postsState !== null && isTupleEqual(postsState.tuple, currentTuple)
+  const authorsFresh = !authLoading && authorsState !== null && isTupleEqual(authorsState.tuple, currentTuple)
+  const posts = postsFresh ? postsState.items : []
+  const postsError = postsFresh ? postsState.error : null
+  const authors = authorsFresh ? authorsState.items : []
+  const authorsError = authorsFresh ? authorsState.error : null
+  const isPostsLoading = authLoading || postsLoading || !postsFresh
+  const isAuthorsLoading =
+    effectiveScope === 'plaza' && query.trim().length > 0 && (authLoading || authorsLoading || !authorsFresh)
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh]">
+    <div className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-[10vh] sm:px-4 sm:pt-[12vh]">
+      <div className="fixed inset-0 bg-black/45 backdrop-blur-xs" onClick={onClose} />
       <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-xs"
-        onClick={() => setSearchOpen(false)}
-      />
-      <div className="nav-popover relative z-10 w-full max-w-xl overflow-hidden">
+        role="dialog"
+        aria-modal="true"
+        aria-label="站内搜索"
+        className="nav-popover relative z-10 flex max-h-[calc(100dvh-6rem)] w-full max-w-xl flex-col overflow-hidden"
+      >
         <div className="flex items-center gap-3 border-b border-[hsl(var(--border))] px-4 py-3.5">
-          <Search className="h-5 w-5 text-[hsl(var(--primary))]" />
+          <Search className="h-5 w-5 shrink-0 text-[hsl(var(--primary))]" />
           <input
             autoFocus
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索博客标题、正文、分类、标签或博主..."
+            placeholder={
+              effectiveScope === 'space'
+                ? '搜索当前博主空间的文章标题、正文或标签...'
+                : '搜索博客标题、正文、分类、标签或博主...'
+            }
             className="min-w-0 flex-1 bg-transparent text-sm text-[hsl(var(--foreground))] placeholder:text-[hsl(var(--muted-foreground))] focus:outline-none"
           />
           <button
             type="button"
-            onClick={() => setSearchOpen(false)}
+            onClick={onClose}
             className="rounded-lg bg-[hsl(var(--muted))] px-2 py-0.5 font-mono text-xs text-[hsl(var(--muted-foreground))]"
           >
             ESC
           </button>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-2.5">
-          {isLoading ? (
+        {spaceAuthorKey && (
+          <div className="flex items-center gap-2 border-b border-[hsl(var(--border)/0.6)] px-4 py-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setScope('space')}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                effectiveScope === 'space'
+                  ? 'btn-shoka'
+                  : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]'
+              }`}
+            >
+              当前博主空间
+            </button>
+            <button
+              type="button"
+              onClick={() => setScope('plaza')}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                effectiveScope === 'plaza'
+                  ? 'btn-shoka'
+                  : 'bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]'
+              }`}
+            >
+              全站广场
+            </button>
+          </div>
+        )}
+
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5">
+          {/* Matched Bloggers Section */}
+          {effectiveScope === 'plaza' && query.trim().length > 0 && (isAuthorsLoading || authors.length > 0 || authorsError) && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 px-2 text-xs font-semibold text-[hsl(var(--muted-foreground))]">
+                <Users className="h-3.5 w-3.5 text-[hsl(var(--primary))]" />
+                <span>匹配博主</span>
+              </div>
+              {isAuthorsLoading ? (
+                <p className="px-2 py-2 text-xs text-[hsl(var(--muted-foreground))]">检索博主中...</p>
+              ) : authorsError ? (
+                <p className="px-2 py-1 text-xs text-rose-500">{authorsError}</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {authors.map((item) => {
+                    const av = resolveAssetUrl(item.author.avatar_url)
+                    const name = item.author.nickname || item.author.display_name
+                    return (
+                      <Link
+                        key={item.author.id}
+                        to={`/u/${encodeURIComponent(item.author_key)}`}
+                        onClick={onClose}
+                        className="flex items-center gap-2.5 rounded-xl bg-[hsl(var(--muted)/0.65)] px-3 py-2 transition hover:bg-[hsl(var(--primary)/0.12)]"
+                      >
+                        {av ? (
+                          <img src={av} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" />
+                        ) : (
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-xs font-bold text-white">
+                            {name.slice(0, 1)}
+                          </span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-bold text-[hsl(var(--foreground))]">{name}</p>
+                          <p className="truncate text-[11px] text-[hsl(var(--muted-foreground))]">
+                            {item.post_count} 篇 · {item.total_likes} 赞
+                          </p>
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Matched Posts Section */}
+          {isPostsLoading ? (
             <p className="py-10 text-center text-xs text-[hsl(var(--muted-foreground))]">
               正在检索博客园...
             </p>
-          ) : results.length > 0 ? (
+          ) : postsError ? (
+            <p className="py-8 text-center text-xs text-rose-500">{postsError}</p>
+          ) : posts.length > 0 ? (
             <div className="space-y-1">
-              {results.map((post) => (
+              {posts.map((post) => (
                 <button
                   key={post.id}
                   type="button"
                   onClick={() => {
-                    setSearchOpen(false)
+                    onClose()
                     navigate(`/post/${encodeURIComponent(post.slug)}`)
                   }}
                   className="flex w-full flex-col items-start gap-1 rounded-xl px-3.5 py-2.5 text-left transition hover:bg-[hsl(var(--primary)/0.1)]"
@@ -459,14 +692,49 @@ export function SearchDialog() {
                 </button>
               ))}
             </div>
-          ) : (
+          ) : authors.length === 0 ? (
             <p className="py-10 text-center text-xs text-[hsl(var(--muted-foreground))]">
               没有找到匹配的文章
+            </p>
+          ) : (
+            <p className="py-6 text-center text-xs text-[hsl(var(--muted-foreground))]">
+              暂无匹配文章，可点击上方博主卡片访问个人主页
             </p>
           )}
         </div>
       </div>
     </div>
+  )
+}
+
+export function SearchDialog() {
+  const { user, loading: authLoading, sessionVersion } = useAuth()
+  const { searchOpen, setSearchOpen } = useKoharu()
+  const spaceMatch = useMatch('/u/:authorKey/*')
+  const spaceAuthorKey = spaceMatch?.params.authorKey ?? null
+
+  const [openEpoch, setOpenEpoch] = useState(0)
+  const wasOpenRef = useRef(false)
+
+  useEffect(() => {
+    if (searchOpen && !wasOpenRef.current) {
+      setOpenEpoch((n) => n + 1)
+    }
+    wasOpenRef.current = searchOpen
+  }, [searchOpen])
+
+  if (!searchOpen) return null
+
+  return (
+    <SearchDialogBody
+      key={JSON.stringify([sessionVersion, openEpoch])}
+      openEpoch={openEpoch}
+      spaceAuthorKey={spaceAuthorKey}
+      sessionVersion={sessionVersion}
+      viewerId={user?.id ?? null}
+      authLoading={authLoading}
+      onClose={() => setSearchOpen(false)}
+    />
   )
 }
 
@@ -593,7 +861,17 @@ export function GlobalBGMPlayer() {
 
   useEffect(() => {
     return () => {
+      ++playAttemptRef.current
       stopSynth()
+      const audio = audioRef.current
+      audioRef.current = null
+      loadedTrackKeyRef.current = null
+      if (audio) {
+        audio.onended = null
+        audio.pause()
+        audio.removeAttribute('src')
+        audio.load()
+      }
       masterGainRef.current = null
       const ctx = audioCtxRef.current
       audioCtxRef.current = null
@@ -801,7 +1079,7 @@ export function GlobalBGMPlayer() {
   if (!bgmOpen) return null
 
   return (
-    <div className="bgm-panel nav-popover fixed bottom-5 left-4 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col rounded-2xl shadow-xl sm:left-6">
+    <div className="bgm-panel nav-popover fixed bottom-5 left-4 z-40 flex w-80 max-w-[calc(100vw-2rem)] flex-col rounded-2xl shadow-xl sm:left-6 max-sm:inset-x-3 max-sm:bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-sm:w-auto max-sm:max-w-none print:hidden">
       <div className="bgm-panel-player audio-player flex h-full flex-col p-4">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 pb-2.5">
