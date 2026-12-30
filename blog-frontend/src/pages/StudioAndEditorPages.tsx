@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePage, useRequest, Pagination, ErrorCard } from '../components/Pagination'
 import { Link, UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
@@ -43,7 +43,10 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { api, COVER_PRESETS } from '../api'
+import { api, COVER_PRESETS, getAssetUrlEnv } from '../api'
+import { resolveCliBaseUrl } from '../utils/cliConfig'
+import { beginImport, classifyFiles, importBlockedReason } from '../utils/editorImport'
+import { prepareImport, type PreparedImportResult } from '../utils/markdownImport'
 import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
@@ -780,7 +783,17 @@ function PostEditor() {
   const recoveredSourcesRef = useRef<RetiredDraftSource[]>([])
 
   const coverGuardRef = useRef(createOperationGuard<'cover'>())
-  const busyTrackerRef = useRef(createScopedBusyTracker<'cover' | 'body'>())
+  const busyTrackerRef = useRef(createScopedBusyTracker<'cover' | 'body' | 'import'>())
+  const importingRef = useRef(false)
+  const editorMutationGenRef = useRef(0)
+  const renderGeneration = editorMutationGenRef.current
+  const importJobRef = useRef<ReturnType<typeof beginImport> | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+  const [importing, setImporting] = useState(false)
+  const [progress, setProgress] = useState({ done: 0, count: 0 })
+  const [importNotice, setImportNotice] = useState('')
+  // PostEditor is keyed by both article and session version.
+  useLayoutEffect(() => () => { importJobRef.current?.cancel() }, [])
   const [, setBusyTick] = useState(0)
   const uploadingCount = busyTrackerRef.current.totalCount()
   const coverUploading = busyTrackerRef.current.isBusy('cover')
@@ -1366,6 +1379,8 @@ function PostEditor() {
   }
 
   const insert = (before: string, after = '', ph = '') => {
+    if (importingRef.current) return
+    if (renderGeneration !== editorMutationGenRef.current) return
     const el = textareaRef.current
     if (!el) return setContentMd((s) => `${s}${before}${ph}${after}`)
     const s = el.selectionStart
@@ -1373,12 +1388,15 @@ function PostEditor() {
     const sel = el.value.slice(s, e) || ph
     setContentMd(prev => prev.slice(0, s) + before + (prev.slice(s, e) || ph) + after + prev.slice(e))
     window.requestAnimationFrame(() => {
+      if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
       el.focus()
       el.setSelectionRange(s + before.length, s + before.length + sel.length)
     })
   }
 
   const openCoverCropModal = (source: CoverCropSource) => {
+    if (importingRef.current) return
+    if (renderGeneration !== editorMutationGenRef.current) return
     if (savingRef.current) return
     if (!verifyActiveSession()) {
       flushLocalDraft()
@@ -1408,6 +1426,7 @@ function PostEditor() {
   }
 
   const handleConfirmCroppedCover = async (file: File, cropRect: NormalizedCropRect) => {
+    if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
     if (!cropModalState) return
     const { handle } = cropModalState
     if (
@@ -1425,6 +1444,7 @@ function PostEditor() {
     setError(null)
     try {
       const res = await api.uploadImage(file, handle.token, handle.sessionVersion)
+      if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
       if (
         !coverGuardRef.current.isCurrent(
           handle,
@@ -1444,11 +1464,14 @@ function PostEditor() {
   }
 
   const handleConfirmFramedCoverUrl = (framedUrl: string) => {
+    if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
     cropCompletedRef.current = true
     setCoverUrl(framedUrl)
   }
 
   const handleSelectFromMediaLibrary = (item: BlogMediaItem) => {
+    if (importingRef.current) return
+    if (renderGeneration !== editorMutationGenRef.current) return
     if (savingRef.current) return
     if (mediaPickerTarget === 'cover') {
       openCoverCropModal({ kind: 'url', url: item.url })
@@ -1458,6 +1481,8 @@ function PostEditor() {
   }
 
   const uploadBodyImage = async (file: File) => {
+    if (importingRef.current) return
+    if (renderGeneration !== editorMutationGenRef.current || pendingDraft !== null || !mounted.current) return
     if (savingRef.current) return
     if (!verifyActiveSession()) {
       flushLocalDraft()
@@ -1472,6 +1497,7 @@ function PostEditor() {
     setError(null)
     try {
       const res = await api.uploadImage(file, startToken, startSession)
+      if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
       if (!mounted.current || startSession !== getSessionVersion() || startToken !== getActiveToken()) {
         return
       }
@@ -1486,7 +1512,98 @@ function PostEditor() {
     }
   }
 
+  function cancelImport() {
+    importJobRef.current?.cancel()
+    importJobRef.current = null
+    setImporting(false)
+    setImportNotice('导入已取消，原文未改动。已上传图片保留在媒体库中。')
+  }
+
+  function applyImport({ snapshot, categoryTouched, summaryTouched, stats, ignored }: PreparedImportResult) {
+    // Only apply draft fields. Preserve postPassword, clearPassword and the
+    // server/draft conflict baselines, including staleDraftNeedsConfirm.
+    categoryTouchedRef.current = categoryTouched
+    summaryTouchedRef.current = summaryTouched
+    setSummaryTouched(summaryTouched)
+    setTitle(snapshot.title)
+    setSummary(snapshot.summary)
+    setContentMd(snapshot.contentMd)
+    setCoverUrl(snapshot.coverUrl)
+    setCategory(snapshot.category)
+    setSeriesName(snapshot.seriesName)
+    setTags(snapshot.tags)
+    setTagInput('')
+    setVisibility(snapshot.visibility)
+    setAuthorPinned(snapshot.authorPinned)
+    setShowInPlaza(snapshot.showInPlaza)
+    setRelatedUrl(snapshot.relatedUrl)
+    setCommentsEnabled(snapshot.commentsEnabled)
+    setLocalSavedAt(null)
+    if (staleDraftNeedsConfirm) setStaleDraftConfirmed(false)
+    setImportNotice(
+      `已导入编辑器，尚未提交。上传 ${stats.uploaded} 张图片，复用 ${stats.reused} 张，跳过 ${stats.skipped} 张。` +
+      (stats.skipped ? '缺失或不支持的正文图片保留原路径，缺失的本地封面沿用原设置。' : '') +
+      (ignored.length ? '网页未导入字段：' + ignored.join('、') + '。' : '') +
+      '请核对可见性、摘要和访问密码设置。'
+    )
+  }
+
+  async function handleFiles(files: File[]) {
+    if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
+    const kind = classifyFiles(files)
+    if (kind === 'unsupported') return setError('请单独选择一个 .md 或 .zip 文件，或仅拖入 JPG、PNG、WebP、GIF 图片。')
+    if (kind === 'images') {
+      if (pendingDraft || savingRef.current) return setError('请先完成保存或处理本地草稿')
+      for (const file of files) await uploadBodyImage(file)
+      return
+    }
+    const blocked = importBlockedReason(
+      saving || savingRef.current, pendingDraft !== null, busyTrackerRef.current.totalCount(),
+      cropModalState !== null, mediaPickerTarget !== null
+    )
+    if (blocked) return setError(blocked)
+    if (hasUnsavedChanges && !window.confirm('导入将替换当前正文和相关字段，保留访问密码及清除密码的选择。确定覆盖未保存的修改吗？')) return
+    const session = getSessionVersion()
+    const token = getActiveToken()
+    const sameSession = () => session === getSessionVersion() && token === getActiveToken() && verifyActiveSession()
+    if (!sameSession()) return setError('登录状态已变更，请确认账号后重试')
+    const job = beginImport(busyTrackerRef.current, importingRef, editorMutationGenRef)
+    importJobRef.current = job
+    coverGuardRef.current.invalidate()
+    setImporting(true)
+    setImportNotice('')
+    setError(null)
+    setProgress({ done: 0, count: 0 })
+    try {
+      const result = await prepareImport(files[0], {
+        current: currentSnapshot, isEdit, categoryTouched: categoryTouchedRef.current,
+        summaryTouched, defaultCategory: defaultNewCategory,
+      }, {
+        base: resolveCliBaseUrl(getAssetUrlEnv(), window.location.origin),
+        signal: job.signal,
+        progress: (done, count) => { if (job.current()) setProgress({ done, count }) },
+        upload: (file, signal) => {
+          if (!job.current() || !sameSession()) throw new Error('登录状态已变更，已停止导入')
+          return api.uploadImage(file, signal)
+        },
+      })
+      if (!job.current() || !mounted.current) return
+      if (!sameSession()) throw new Error('登录状态已变更，已停止导入')
+      applyImport(result)
+    } catch (err) {
+      if (job.current() && mounted.current) {
+        setError((err instanceof Error ? err.message : '导入失败') + '。原文未改动，已上传图片保留在媒体库中。')
+      }
+    } finally {
+      if (job.finish()) {
+        importJobRef.current = null
+        setImporting(false)
+      }
+    }
+  }
+
   const save = async (overrideVis?: BlogVisibility) => {
+    if (importingRef.current || renderGeneration !== editorMutationGenRef.current) return
     if (!ready || !draftChecked || pendingDraft !== null || savingRef.current) return
     const { effectiveVis, effectiveAuthorPinned, effectiveShowInPlaza } = resolveEffectiveSaveFlags({
       visibility,
@@ -1755,6 +1872,7 @@ function PostEditor() {
             <input
               type="checkbox"
               checked={staleDraftConfirmed}
+              disabled={importing}
               onChange={(e) => setStaleDraftConfirmed(e.target.checked)}
               className="h-4 w-4 rounded accent-[hsl(var(--primary))]"
             />
@@ -1762,7 +1880,37 @@ function PostEditor() {
           </label>
         </div>
       )}
-      <fieldset disabled={saving || pendingDraft !== null} className="min-w-0 space-y-5">
+      <input
+        ref={importInputRef}
+        type="file"
+        hidden
+        accept=".md,.zip"
+        onChange={e => {
+          const files = Array.from(e.target.files ?? [])
+          e.target.value = ''
+          if (files.length) void handleFiles(files)
+        }}
+      />
+      {importing && <div className="koharu-surface sticky top-16 z-20 mb-4 flex flex-wrap items-center gap-3 rounded-xl p-3 text-sm">
+        <span role="status">{progress.count ? `正在上传图片 ${progress.done + 1}/${progress.count}` : '正在读取并检查文章…'}</span>
+        <progress className="w-24" aria-label="导入进度" max={progress.count || 1} value={progress.count ? progress.done : undefined} />
+        <button type="button" className="btn-shoka rounded-full px-3 py-2" onClick={cancelImport}>取消导入</button>
+        <button type="button" onClick={() => { cancelImport(); importInputRef.current?.click() }}>重新选择</button>
+        <span className="text-xs">取消后已上传图片保留在媒体库中。</span>
+      </div>}
+      {importNotice && <p role="status" className="koharu-surface mb-4 rounded-xl p-3 text-sm [overflow-wrap:anywhere]">{importNotice}</p>}
+      <div
+        onDragOver={e => {
+          if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+        }}
+        onDrop={e => {
+          if (!e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          if (importingRef.current) return
+          void handleFiles(Array.from(e.dataTransfer.files))
+        }}
+      >
+      <fieldset disabled={saving || pendingDraft !== null || importing} className="min-w-0 space-y-5">
         <div className="koharu-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 sm:px-5">
           <Link
             to="/studio"
@@ -1770,6 +1918,10 @@ function PostEditor() {
           >
             <ArrowLeft className="h-4 w-4" /> 返回写作室
           </Link>
+          <button type="button" className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--muted))] px-3 py-2 text-xs font-semibold hover:text-[hsl(var(--primary))]"
+            onClick={() => importInputRef.current?.click()}>
+            <Upload className="h-4 w-4" /> 导入 .md / .zip
+          </button>
           <div className="flex flex-wrap items-center gap-2">
             {draftPersistFailed ? (
               <span className="rounded-full bg-rose-500/12 px-3 py-1 text-xs font-medium text-rose-500">
@@ -1803,7 +1955,7 @@ function PostEditor() {
                 )
               })}
             </div>
-            {uploadingCount > 0 && <span role="status" className="text-sm">正在上传 {uploadingCount} 张图片…</span>}
+            {!importing && uploadingCount > 0 && <span role="status" className="text-sm">正在上传 {uploadingCount} 张图片…</span>}
             <button
               type="button"
               disabled={saving || uploadingCount > 0 || allCategoriesDisabled || (isEdit && staleDraftNeedsConfirm && !staleDraftConfirmed)}
@@ -1818,7 +1970,7 @@ function PostEditor() {
               onClick={() => void save()}
               className="btn-shoka inline-flex items-center gap-1 rounded-full px-5 py-1.5 text-xs font-semibold disabled:opacity-50"
             >
-              <Send className="h-3.5 w-3.5" /> {saving ? '保存中...' : isEdit ? '保存更新' : '发布文章'}
+              <Send className="h-3.5 w-3.5" /> {saving ? '保存中...' : isEdit ? '保存更新' : visibility === 'draft' ? '保存草稿' : '发布文章'}
             </button>
           </div>
         </div>
@@ -2199,7 +2351,7 @@ function PostEditor() {
                 <Upload className="h-3.5 w-3.5" /> 媒体库
               </button>
             </div>
-            <span className="text-xs text-[hsl(var(--muted-foreground))]">支持直接 Ctrl/Cmd+V 粘贴截图</span>
+            <span className="text-xs text-[hsl(var(--muted-foreground))]">可拖入 .md、含配图的 .zip 或图片，也可用 Ctrl/Cmd+V 粘贴截图</span>
           </div>
           <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-[hsl(var(--border))] bg-[hsl(var(--muted)/0.25)] px-3 py-2 text-xs sm:flex-wrap sm:overflow-visible sm:px-4">
             <span className="mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-[hsl(var(--muted-foreground))]">
@@ -2238,6 +2390,7 @@ function PostEditor() {
                 value={contentMd}
                 onChange={(e) => setContentMd(e.target.value)}
                 onPaste={(e) => {
+                  if (importingRef.current) return
                   if (savingRef.current) return
                   const img = Array.from(e.clipboardData.items).find((i) => i.type.startsWith('image/'))
                   const f = img?.getAsFile()
@@ -2264,6 +2417,7 @@ function PostEditor() {
           </div>
         </div>
       </fieldset>
+      </div>
       <CoverCropModal
         open={cropModalState !== null}
         source={cropModalState?.source ?? null}

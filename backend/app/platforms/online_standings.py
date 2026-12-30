@@ -192,11 +192,9 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
         row.participation_type = row.participation_type or "official"
         if row.participation_type != "official":
             row.team_rank = row.global_rank = None
-    # Only rank official rows by global_rank when every official contestant has one;
-    # otherwise (e.g., CF Div.3 before ratingChanges omits probationary contestants)
-    # compare everyone by score and penalty so unranked newcomers aren't pushed behind lower scores.
-    use_global_rank = all(r.global_rank is not None for r in rows if r.participation_type == "official")
-    for row in sorted(rows, key=lambda r: _result_key(r, platform=platform, use_global_rank=use_global_rank)):
+    # Keep a user's ranked official account and merge solves from their other handles.
+    # Missing ranks for other competitors must not change which account is selected.
+    for row in sorted(rows, key=lambda r: _result_key(r, platform=platform)):
         best.setdefault(row.user_id, row)
     for row in rows:
         chosen = best[row.user_id]
@@ -217,6 +215,7 @@ def rank_results(rows: list[ExternalContestResult], *, platform: str | None = No
                 merged.update(status="upsolved", time_seconds=None)
             chosen.problems_json[index] = merged
     deduped = list(best.values())
+    # Across users, fall back to scores and penalties if any official rank is missing.
     use_global_rank = all(r.global_rank is not None for r in deduped if r.participation_type == "official")
     deduped.sort(key=lambda r: _result_key(r, platform=platform, use_global_rank=use_global_rank))
     previous = None

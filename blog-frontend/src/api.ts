@@ -1,4 +1,7 @@
 import type {
+  ApiTokenCreate,
+  ApiTokenCreated,
+  ApiTokenList,
   BlogAdminCommentListResponse,
   BlogAnalyticsSummary,
   BlogAuthorListResponse,
@@ -41,7 +44,7 @@ const BASE_PREFIX = normalizeBasePrefix(import.meta.env.BASE_URL)
 const RAW_API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) ?? '').trim().replace(/\/+$/, '')
 const API_BASE = normalizeApiBase(RAW_API_BASE, BASE_PREFIX)
 
-function getAssetUrlEnv(): AssetUrlEnv {
+export function getAssetUrlEnv(): AssetUrlEnv {
   return {
     baseUrl: import.meta.env.BASE_URL,
     apiBase: RAW_API_BASE,
@@ -376,6 +379,24 @@ export const api = {
   },
 
   // Blog Garden APIs
+  listApiTokens(): Promise<ApiTokenList> {
+    return request('/api/blogs/api-tokens', { requiresAuthSession: true, cache: 'no-store' })
+  },
+
+  createApiToken(payload: ApiTokenCreate): Promise<ApiTokenCreated> {
+    return request('/api/blogs/api-tokens', {
+      method: 'POST', requiresAuthSession: true, body: JSON.stringify(payload),
+    })
+  },
+
+  revokeApiToken(id: number): Promise<{ revoked: boolean; id: number }> {
+    return request(`/api/blogs/api-tokens/${id}`, { method: 'DELETE', requiresAuthSession: true })
+  },
+
+  revokeAllApiTokens(): Promise<{ revoked: number }> {
+    return request('/api/blogs/api-tokens/revoke-all', { method: 'POST', requiresAuthSession: true })
+  },
+
   getOverview(): Promise<BlogOverviewResponse> {
     return request('/api/blogs/overview')
   },
@@ -577,14 +598,15 @@ export const api = {
 
   uploadImage(
     file: File,
-    explicitToken?: string | null,
+    tokenOrSignal?: string | null | AbortSignal,
     sessionVersion?: number
-  ): Promise<{ id: string; url: string; content_type: string; size_bytes: number }> {
+  ): Promise<{ id: string; url: string; content_type: string; size_bytes: number; deduplicated?: boolean }> {
     const form = new FormData()
     form.append('file', file)
     return request('/api/blogs/images', {
       method: 'POST',
-      explicitToken,
+      explicitToken: typeof tokenOrSignal === 'object' && tokenOrSignal !== null ? undefined : tokenOrSignal,
+      signal: typeof tokenOrSignal === 'object' ? tokenOrSignal : undefined,
       sessionVersion,
       requiresAuthSession: true,
       body: form,

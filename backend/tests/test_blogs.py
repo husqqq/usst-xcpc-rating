@@ -1,4 +1,6 @@
 """Blog Garden integration tests against the migrated local PostgreSQL fixture."""
+from base64 import b64decode
+from hashlib import sha256
 from datetime import datetime, time, timedelta, timezone
 import pytest
 from sqlalchemy import select, text
@@ -8,6 +10,8 @@ from app.models import BlogImage, BlogPost, User, utcnow
 from app.security import create_access_token
 
 ROOT = "/api/blogs"
+BLACK_PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==")
+WHITE_PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")
 
 
 @pytest.fixture(autouse=True)
@@ -743,16 +747,16 @@ def test_post_password_protection(client, actors):
 
 def test_media_library_and_quota(client, actors):
     me, other, admin = actors
-    png = b"\x89PNG\r\n\x1a\n" + b"x" * 24
+    png = BLACK_PNG
     img1 = client.post(ROOT + "/images", headers=me, files={"file": ("one.png", png)}).json()
-    img2 = client.post(ROOT + "/images", headers=me, files={"file": ("two.png", png)}).json()
+    img2 = client.post(ROOT + "/images", headers=me, files={"file": ("two.png", WHITE_PNG)}).json()
 
     create(client, me, cover_url=img1["url"], content_md=f"![pic]({img1['url']})")
     client.post(ROOT + "/moments", headers=me, json={"content": "pic", "images": [img1["url"]]})
     client.patch(ROOT + "/profile/me", headers=me, json={"theme_config": {"bg_image_url": img1["url"]}})
 
     mine = client.get(ROOT + "/images/mine", headers=me).json()
-    assert mine["total"] == 2 and mine["total_bytes"] == 2 * len(png)
+    assert mine["total"] == 2 and mine["total_bytes"] == len(png) + len(WHITE_PNG)
     assert mine["quota_bytes"] == 100 * 1024 * 1024
     refs = {item["id"]: item["ref_count"] for item in mine["items"]}
     assert refs == {img1["id"]: 3, img2["id"]: 0}
@@ -766,7 +770,7 @@ def test_media_library_and_quota(client, actors):
         me_user = db.scalar(select(User).where(User.username == "1001"))
         db.add(BlogImage(
             id="quota-filler", uploader_id=me_user.id, content_type="image/png",
-            filename="big.png", size_bytes=100 * 1024 * 1024 - 10, data=b"x",
+            filename="big.png", size_bytes=100 * 1024 * 1024 - 10, data=b"x", sha256=sha256(b"x").hexdigest(),
         ))
         db.commit()
     assert client.post(ROOT + "/images", headers=me, files={"file": ("over.png", png)}).status_code == 413
@@ -1788,9 +1792,9 @@ def test_plaza_style_validation_redaction_refs_and_concurrent_jsonb_merge(client
     assert client.patch(path, headers=me, json={"theme_config": {"plaza_style": None}}).status_code == 422
 
     # Upload images for plaza_style ref_count check.
-    png = b"\x89PNG\r\n\x1a\n" + b"x" * 24
+    png = BLACK_PNG
     img_hero = client.post(ROOT + "/images", headers=me, files={"file": ("plaza-hero.png", png)}).json()
-    img_bg = client.post(ROOT + "/images", headers=me, files={"file": ("plaza-bg.png", png)}).json()
+    img_bg = client.post(ROOT + "/images", headers=me, files={"file": ("plaza-bg.png", WHITE_PNG)}).json()
 
     saved = client.patch(
         path,

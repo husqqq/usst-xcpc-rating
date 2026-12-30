@@ -3,14 +3,16 @@ from datetime import datetime, timezone
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator, model_validator
+from app.security import BLOG_PAT_SCOPES
+
+from pydantic import AwareDatetime, AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, field_validator, model_validator
 
 Visibility = Literal["public", "team", "private", "draft"]
 MomentVisibility = Literal["public", "team", "private"]
 BroadcastLevel = Literal["info", "tip", "warning"]
 FestivalMode = Literal["none", "christmas", "spring", "sakura-fest"]
 Reserved = set(
-    "overview random activity new mine u images authors comments moments profile archives categories tags "
+    "me api-tokens overview random activity new mine u images authors comments moments profile archives categories tags "
     "about music bangumi settings studio login site-config rss.xml sitemap.xml notifications analytics admin".split()
 )
 Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
@@ -59,6 +61,47 @@ Cover = Annotated[str, Field(max_length=512), AfterValidator(cover)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class ApiTokenCreate(Input):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    scopes: list[str] = Field(default_factory=lambda: list(BLOG_PAT_SCOPES), min_length=1, max_length=3)
+    expires_at: AwareDatetime | None = None
+
+    @field_validator("scopes")
+    @classmethod
+    def validate_scopes(cls, scopes):
+        if len(set(scopes)) != len(scopes) or not set(scopes).issubset(BLOG_PAT_SCOPES):
+            raise ValueError("Invalid or duplicate scopes")
+        return scopes
+
+    @field_validator("expires_at")
+    @classmethod
+    def validate_expiry(cls, value):
+        if value is not None and value <= datetime.now(timezone.utc):
+            raise ValueError("Expiration must be in the future")
+        return value
+
+
+class ApiTokenItem(BaseModel):
+    id: int
+    name: str
+    token_prefix: str
+    scopes: list[str]
+    created_at: datetime
+    expires_at: datetime | None
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+    status: Literal["active", "expired", "revoked", "invalidated"]
+
+
+class ApiTokenCreated(BaseModel):
+    token: str
+    item: ApiTokenItem
+
+
+class ApiTokenList(BaseModel):
+    items: list[ApiTokenItem]
 
 
 def _expand_hex_color(value: str | None) -> str | None:

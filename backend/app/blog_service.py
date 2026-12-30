@@ -74,9 +74,9 @@ def lookup(db, model, key, viewer, lock=True):
     return item
 
 
-def can_delete(item, viewer):
+def can_delete(item, viewer, *, can_admin):
     return bool(viewer and (viewer.id == item.author_id or
-                            (viewer.role == "admin" and item.visibility in COMMUNITY)))
+                            (can_admin and item.visibility in COMMUNITY)))
 
 
 def author_by_key(db, key):
@@ -156,7 +156,7 @@ def paginate(db, stmt, page, page_size, render):
                 page_size=page_size, total_pages=ceil(total / page_size))
 
 
-def moments(db, rows, people, viewer):
+def moments(db, rows, people, viewer, *, can_admin):
     liked = set()
     if viewer and rows:
         liked = set(db.scalars(select(BlogMomentLike.moment_id).where(
@@ -165,7 +165,7 @@ def moments(db, rows, people, viewer):
     return [
         dict(fields(row, "id content mood visibility like_count created_at updated_at"),
              images=row.images_json, tags=row.tags_json, author=people[row.author_id],
-             viewer_has_liked=row.id in liked, can_delete=can_delete(row, viewer))
+             viewer_has_liked=row.id in liked, can_delete=can_delete(row, viewer, can_admin=can_admin))
         for row in rows
     ]
 
@@ -221,9 +221,9 @@ def is_post_unlocked(post: BlogPost, viewer: User | None, unlock_token: str | No
     )
 
 
-def detail(db, post, viewer, unlock_token=None):
+def detail(db, post, viewer, unlock_token=None, *, can_admin):
     own = bool(viewer and viewer.id == post.author_id)
-    moderate = bool(viewer and viewer.role == "admin" and post.visibility in COMMUNITY)
+    moderate = bool(viewer and can_admin and post.visibility in COMMUNITY)
     unlocked = is_post_unlocked(post, viewer, unlock_token)
     result = summary(post, authors(db, [post.author_id]), viewer=viewer)
     result.update(
@@ -232,7 +232,7 @@ def detail(db, post, viewer, unlock_token=None):
         summary_confirmed=bool(post.summary_confirmed) if own else None,
         content_md=post.content_md if unlocked else "",
         is_unlocked=unlocked,
-        can_edit=own, can_delete=can_delete(post, viewer),
+        can_edit=own, can_delete=can_delete(post, viewer, can_admin=can_admin),
         can_moderate=moderate,
         viewer_has_liked=bool(viewer and db.get(BlogPostLike, (post.id, viewer.id))),
         viewer_has_bookmarked=bool(viewer and db.get(BlogPostBookmark, (post.id, viewer.id))),
@@ -309,7 +309,7 @@ def excerpt(content: str) -> str:
     return " ".join(" ".join(blocks).split())[:180].rstrip()
 
 
-def save_post(db, post, payload, viewer):
+def save_post(db, post, payload, viewer, *, can_admin):
     is_new = post.id is None
     old_summary = (post.summary or "").strip()
     values = payload.model_dump(exclude_unset=True)
@@ -376,7 +376,7 @@ def save_post(db, post, payload, viewer):
         if getattr(exc.orig, "sqlstate", None) == "23505":
             raise HTTPException(409, "Slug already in use") from exc
         raise
-    result = detail(db, post, viewer)
+    result = detail(db, post, viewer, can_admin=can_admin)
     db.commit()
     return result
 

@@ -627,8 +627,32 @@ class BlogComment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class BlogApiToken(Base):
+    __tablename__ = "blog_api_tokens"
+    __table_args__ = (
+        Index("ix_blog_api_tokens_user_active", "user_id", "revoked_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    token_prefix: Mapped[str] = mapped_column(String(20))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    scopes_json: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("""'["blog:read","blog:write","media:write"]'::jsonb""")
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class BlogImage(Base):
     __tablename__ = "blog_images"
+    __table_args__ = (Index("ix_blog_images_uploader_sha256", "uploader_id", "sha256"),)
+
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     uploader_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

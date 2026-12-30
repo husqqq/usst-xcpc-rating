@@ -1,3 +1,32 @@
+export type ApiTokenScope = 'blog:read' | 'blog:write' | 'media:write'
+
+export interface ApiTokenCreate {
+  name: string
+  scopes?: ApiTokenScope[]
+  expires_at?: string | null
+}
+
+export interface ApiTokenItem {
+  id: number
+  name: string
+  token_prefix: string
+  scopes: ApiTokenScope[]
+  created_at: string
+  expires_at: string | null
+  last_used_at: string | null
+  revoked_at: string | null
+  status: 'active' | 'expired' | 'revoked' | 'invalidated'
+}
+
+export interface ApiTokenCreated {
+  token: string
+  item: ApiTokenItem
+}
+
+export interface ApiTokenList {
+  items: ApiTokenItem[]
+}
+
 export type BlogVisibility = 'public' | 'team' | 'private' | 'draft'
 export type MomentVisibility = 'public' | 'team' | 'private'
 export type BlogSortOption = 'latest' | 'hot' | 'likes' | 'updated' | 'archive'

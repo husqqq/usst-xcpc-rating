@@ -19,6 +19,22 @@ SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 
 
+PAT_PREFIX = "usst_pat_"
+BLOG_PAT_SCOPES = ("blog:read", "blog:write", "media:write")
+
+
+def generate_pat() -> str:
+    return PAT_PREFIX + secrets.token_urlsafe(32)
+
+
+def hash_pat(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def verify_pat_hash(raw: str, stored_hash: str) -> bool:
+    return hmac.compare_digest(hash_pat(raw), stored_hash)
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
     dk = hashlib.scrypt(

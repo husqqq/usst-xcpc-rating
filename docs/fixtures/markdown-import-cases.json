@@ -1,0 +1,211 @@
+{
+  "apiBase": "https://example.org/blog",
+  "uploadUrl": "/api/blogs/images/00000000-0000-4000-8000-000000000001",
+  "cases": [
+    {
+      "name": "bom-crlf",
+      "input": "﻿---\r\ntitle: 笔记\r\n---\r\n甲\r\n乙",
+      "frontmatter": {
+        "title": "笔记"
+      },
+      "body": "甲\n乙",
+      "uploads": [],
+      "rewritten": "甲\n乙",
+      "cover_url": null
+    },
+    {
+      "name": "plain",
+      "input": "# 标题\n\n正文\n",
+      "frontmatter": {},
+      "body": "# 标题\n\n正文\n",
+      "uploads": [],
+      "rewritten": "# 标题\n\n正文\n",
+      "cover_url": null
+    },
+    {
+      "name": "quotes-inline-tags",
+      "input": "---\ntitle: \"图论: 入门\"\nsummary: 'A: B'\ntags: [\"A,B\", 'C: D', DP]\n---\nx",
+      "frontmatter": {
+        "title": "图论: 入门",
+        "summary": "A: B",
+        "tags": [
+          "A,B",
+          "C: D",
+          "DP"
+        ]
+      },
+      "body": "x",
+      "uploads": [],
+      "rewritten": "x",
+      "cover_url": null
+    },
+    {
+      "name": "list-tags-bool-null",
+      "input": "---\ntags:\n  - \"a,b\"\n  - 'true'\nshow_in_plaza: false\ncomments_enabled: true\nsummary: null\ncover:\n---\n",
+      "frontmatter": {
+        "tags": [
+          "a,b",
+          "true"
+        ],
+        "show_in_plaza": false,
+        "comments_enabled": true,
+        "summary": null,
+        "cover": null
+      },
+      "body": "",
+      "uploads": [],
+      "rewritten": "",
+      "cover_url": null
+    },
+    {
+      "name": "fence3",
+      "input": "```js\n![x](no.png)\n```\n![y](ok.png)",
+      "frontmatter": {},
+      "body": "```js\n![x](no.png)\n```\n![y](ok.png)",
+      "uploads": [
+        "ok.png"
+      ],
+      "rewritten": "```js\n![x](no.png)\n```\n![y](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "fence4",
+      "input": "````md\n```\n![x](no.png)\n```\n````\n![y](ok.png)",
+      "frontmatter": {},
+      "body": "````md\n```\n![x](no.png)\n```\n````\n![y](ok.png)",
+      "uploads": [
+        "ok.png"
+      ],
+      "rewritten": "````md\n```\n![x](no.png)\n```\n````\n![y](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "tilde",
+      "input": "~~~\n<img src='no.png'>\n~~~~\n![y](ok.png)",
+      "frontmatter": {},
+      "body": "~~~\n<img src='no.png'>\n~~~~\n![y](ok.png)",
+      "uploads": [
+        "ok.png"
+      ],
+      "rewritten": "~~~\n<img src='no.png'>\n~~~~\n![y](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "indent",
+      "input": "    ![[no.png]]\n\t![x](no.png)\n![y](ok.png)",
+      "frontmatter": {},
+      "body": "    ![[no.png]]\n\t![x](no.png)\n![y](ok.png)",
+      "uploads": [
+        "ok.png"
+      ],
+      "rewritten": "    ![[no.png]]\n\t![x](no.png)\n![y](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "inline",
+      "input": "`![x](no.png)` and ``foo `\n<img src='no.png'> ![[no.png]] ``\n![y](ok.png)",
+      "frontmatter": {},
+      "body": "`![x](no.png)` and ``foo `\n<img src='no.png'> ![[no.png]] ``\n![y](ok.png)",
+      "uploads": [
+        "ok.png"
+      ],
+      "rewritten": "`![x](no.png)` and ``foo `\n<img src='no.png'> ![[no.png]] ``\n![y](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "paths-obsidian",
+      "input": "![A](dir/a (1).png) ![B](<dir/图 (2).png> \"说明\") ![[图.png|图]]",
+      "frontmatter": {},
+      "body": "![A](dir/a (1).png) ![B](<dir/图 (2).png> \"说明\") ![[图.png|图]]",
+      "uploads": [
+        "dir/a (1).png",
+        "dir/图 (2).png",
+        "图.png"
+      ],
+      "rewritten": "![A](/api/blogs/images/00000000-0000-4000-8000-000000000001) ![B](/api/blogs/images/00000000-0000-4000-8000-000000000001 \"说明\") ![图](/api/blogs/images/00000000-0000-4000-8000-000000000001)",
+      "cover_url": null
+    },
+    {
+      "name": "html",
+      "input": "<img src=\"图 1.png\" alt=\"测试\" title=\"标题\"> <img alt='x' src='https://example.org/blog/api/blogs/images/abc'/>",
+      "frontmatter": {},
+      "body": "<img src=\"图 1.png\" alt=\"测试\" title=\"标题\"> <img alt='x' src='https://example.org/blog/api/blogs/images/abc'/>",
+      "uploads": [
+        "图 1.png"
+      ],
+      "rewritten": "![测试](/api/blogs/images/00000000-0000-4000-8000-000000000001 \"标题\") ![x](/api/blogs/images/abc)",
+      "cover_url": null
+    },
+    {
+      "name": "crop-local",
+      "input": "---\ncover: a.png#crop=0.10,0,0.8,1.0000\n---\nx",
+      "frontmatter": {
+        "cover": "a.png#crop=0.10,0,0.8,1.0000"
+      },
+      "body": "x",
+      "uploads": [
+        "a.png"
+      ],
+      "rewritten": "x",
+      "cover_url": "/api/blogs/images/00000000-0000-4000-8000-000000000001#crop=0.10,0,0.8,1.0000"
+    },
+    {
+      "name": "crop-same",
+      "input": "---\ncover_url: https://example.org/blog/api/blogs/images/abc#crop=0.10,0,0.8,1.0000\n---\nx",
+      "frontmatter": {
+        "cover_url": "https://example.org/blog/api/blogs/images/abc#crop=0.10,0,0.8,1.0000"
+      },
+      "body": "x",
+      "uploads": [],
+      "rewritten": "x",
+      "cover_url": "/api/blogs/images/abc#crop=0.10,0,0.8,1.0000"
+    },
+    {
+      "name": "crop-external",
+      "input": "---\ncover: https://cdn.example.org/x.jpg#crop=0.10,0,0.8,1.0000\n---\nx",
+      "frontmatter": {
+        "cover": "https://cdn.example.org/x.jpg#crop=0.10,0,0.8,1.0000"
+      },
+      "body": "x",
+      "uploads": [],
+      "rewritten": "x",
+      "cover_url": "https://cdn.example.org/x.jpg#crop=0.10,0,0.8,1.0000"
+    },
+    {
+      "name": "crop-preset",
+      "input": "---\ncover_url: preset:sky#crop=0.10,0,0.8,1.0000\n---\nx",
+      "frontmatter": {
+        "cover_url": "preset:sky#crop=0.10,0,0.8,1.0000"
+      },
+      "body": "x",
+      "uploads": [],
+      "rewritten": "x",
+      "cover_url": "preset:sky#crop=0.10,0,0.8,1.0000"
+    },
+    {
+      "name": "unclosed",
+      "input": "---\ntitle: A\nx",
+      "error": "未闭合"
+    },
+    {
+      "name": "nested",
+      "input": "---\ntitle:\n  foo: bar\n---",
+      "error": "嵌套"
+    },
+    {
+      "name": "nested-inline",
+      "input": "---\ntags: [{x: y}]\n---",
+      "error": "嵌套"
+    },
+    {
+      "name": "anchor",
+      "input": "---\ntitle: &a Test\nsummary: *a\n---",
+      "error": "锚点"
+    },
+    {
+      "name": "alias",
+      "input": "---\ntitle: *unknown\n---",
+      "error": "别名"
+    }
+  ]
+}

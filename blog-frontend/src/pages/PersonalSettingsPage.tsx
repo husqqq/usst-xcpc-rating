@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Globe,
   Image as ImageIcon,
+  KeyRound,
   Lock,
   Palette,
   Plus,
@@ -21,6 +22,7 @@ import {
   User as UserIcon,
 } from 'lucide-react'
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
+import { ApiTokensPanel } from '../components/ApiTokensPanel'
 import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
 import { MediaLibraryPickerModal } from '../components/MediaLibraryPickerModal'
@@ -80,7 +82,7 @@ const ACCENT_SWATCHES = [
   { name: '玫红', hex: '#db2777' },
 ]
 
-type TabId = 'theme' | 'plaza' | 'profile' | 'bangumi'
+type TabId = 'theme' | 'plaza' | 'profile' | 'bangumi' | 'api'
 type UploadTarget =
   | 'avatar'
   | 'space-hero'
@@ -236,7 +238,7 @@ function SettingsForm() {
   const [searchParams, setSearchParams] = useSearchParams()
   const rawTab = searchParams.get('tab')
   const tab: TabId =
-    rawTab === 'plaza' || rawTab === 'profile' || rawTab === 'bangumi'
+    rawTab === 'plaza' || rawTab === 'profile' || rawTab === 'bangumi' || rawTab === 'api'
       ? rawTab
       : 'theme'
 
@@ -843,7 +845,7 @@ function SettingsForm() {
           className="motion-rise shadow-text mt-2 text-xs text-white/90 sm:text-sm"
           style={{ '--i': 1 } as React.CSSProperties}
         >
-          自由定制你的全站浏览视图、个人资料与追番墙
+          {tab === 'api' ? '管理个人 API 密钥，连接本地写作工具' : '自由定制你的全站浏览视图、个人资料与追番墙'}
         </p>
       </HeroCover>
     )
@@ -896,19 +898,15 @@ function SettingsForm() {
     { id: 'plaza', label: '全站浏览样式', icon: Globe },
     { id: 'profile', label: '个人资料与关于', icon: UserIcon },
     { id: 'bangumi', label: '我的追番', icon: Tv },
+    { id: 'api', label: 'API 密钥与工具', icon: KeyRound },
   ]
 
   return (
     <TwoColumnLayout cover={cover}>
-      <div
-        onChangeCapture={() => {
-          dirty.current = true
-        }}
-        className="mx-auto max-w-4xl space-y-6"
-      >
+      <div className="mx-auto min-w-0 max-w-4xl space-y-6">
         {/* Top 5-Tab Bar + Actions */}
         <div className="koharu-surface flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {navTabs.map((t) => {
               const Icon = t.icon
               return (
@@ -934,7 +932,7 @@ function SettingsForm() {
             >
               预览我的主页 →
             </Link>
-            <button
+            {tab !== 'api' && <button
               type="button"
               disabled={isBusy}
               onClick={() => void saveAll()}
@@ -942,10 +940,12 @@ function SettingsForm() {
             >
               <Save className="h-3.5 w-3.5" />{' '}
               {uploading ? '图片上传中...' : isSaving ? '保存中...' : '保存设置'}
-            </button>
+            </button>}
           </div>
         </div>
 
+        {tab === 'api' ? <ApiTokensPanel key={sessionVersion} /> : (
+        <div className="space-y-6" onChangeCapture={() => { dirty.current = true }}>
         {msg && (
           <div
             role="status"
@@ -2030,6 +2030,8 @@ function SettingsForm() {
               })}
             </div>
           </div>
+        )}
+        </div>
         )}
       </div>
 
