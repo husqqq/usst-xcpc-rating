@@ -1,15 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import type { BlogPlazaStyle, BlogThemeConfig, PlaylistItem } from '../src/types.ts'
+import type { BlogPlazaStyle, BlogThemeConfig } from '../src/types.ts'
 import {
-  createDefaultSessionBgmState,
-  DEFAULT_PLAYLIST,
   DEFAULT_VISUAL_THEME,
   resolveEffectivePlazaStyle,
   resolveEffectiveVisualTheme,
   resolveHeroCoverUrl,
-  resolveSessionBgmState,
-  updateSessionBgmState,
 } from '../src/utils/themeScope.ts'
 
 describe('themeScope', () => {
@@ -174,38 +170,5 @@ describe('themeScope', () => {
       }),
       'preset:misty-sky'
     )
-  })
-
-  it('isolates BGM playlist and playback across sessionVersion switches', () => {
-    const accountASongs: PlaylistItem[] = [
-      { id: 'private-a', title: 'Private Song A', artist: 'Alice' },
-    ]
-    let state = createDefaultSessionBgmState(1)
-    state = updateSessionBgmState(state, 1, {
-      type: 'playTrack',
-      playlist: accountASongs,
-      index: 0,
-    })
-    assert.equal(state.isPlaying, true)
-    assert.equal(state.bgmOpen, true)
-    assert.equal(state.playlist[0].id, 'private-a')
-
-    // Render-time resolution immediately after switching to sessionVersion=2
-    const syncView = resolveSessionBgmState(state, 2)
-    assert.deepEqual(syncView.activePlaylist, DEFAULT_PLAYLIST)
-    assert.equal(syncView.currentTrackIndex, 0)
-    assert.equal(syncView.isPlaying, false)
-    assert.equal(syncView.bgmOpen, false)
-
-    // Opening player or toggling play in session 2 NEVER resurrects account A's playlist
-    const afterOpen = updateSessionBgmState(state, 2, { type: 'setOpen', open: true })
-    assert.equal(afterOpen.sessionVersion, 2)
-    assert.equal(afterOpen.bgmOpen, true)
-    assert.equal(afterOpen.isPlaying, false)
-    assert.deepEqual(afterOpen.playlist, DEFAULT_PLAYLIST)
-
-    const afterPlay = updateSessionBgmState(afterOpen, 2, { type: 'setPlaying', playing: true })
-    assert.equal(afterPlay.isPlaying, true)
-    assert.deepEqual(afterPlay.playlist, DEFAULT_PLAYLIST)
   })
 })

@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { Check, Copy, Maximize2 } from 'lucide-react'
 import { resolveAssetUrl } from '../api'
+import { copyTextToClipboard } from '../utils/clipboard'
 import type { TocHeading } from './HomeSider'
 import {
   CollapseBlock,
@@ -727,12 +728,8 @@ function MacCodeBlock({ language, rawCode, children }: { language: string; rawCo
   const [feedback, setFeedback] = useState('')
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(rawCode)
-      setFeedback('已复制')
-    } catch {
-      setFeedback('复制失败')
-    }
+    const ok = await copyTextToClipboard(rawCode)
+    setFeedback(ok ? '已复制' : '复制失败')
     window.setTimeout(() => setFeedback(''), 1800)
   }
 

@@ -25,6 +25,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, resolveAssetUrl, rssUrl } from '../api'
+import { copyTextToClipboard } from '../utils/clipboard'
 import { CommentsSection } from '../components/CommentsSection'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
@@ -636,12 +637,10 @@ function PostContent({
   }
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href)
+    const ok = await copyTextToClipboard(window.location.href)
+    if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      // ignore
     }
   }
 

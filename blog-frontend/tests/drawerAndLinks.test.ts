@@ -64,7 +64,7 @@ describe('drawerAndLinks', () => {
         } else {
           // no-sider
           assert.equal(plan.showClonedSider, false)
-          assert.equal(plan.plazaLinks.length, 9)
+          assert.equal(plan.plazaLinks.length, 8)
           if (viewerRole === 'guest') {
             assert.deepEqual(plan.accountLinks.map((x) => x.to), ['/studio', '/login'])
           } else if (viewerRole === 'admin') {

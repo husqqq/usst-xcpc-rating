@@ -439,7 +439,7 @@ export function BloggersPage() {
             className="motion-rise shadow-text mt-3 text-sm text-white/90"
             style={{ '--i': 1 } as React.CSSProperties}
           >
-            = 每位队员都拥有独立的个人主页、歌单与追番墙 =
+            = 每位队员都拥有独立的个人主页与追番墙 =
           </p>
         </HeroCover>
       }

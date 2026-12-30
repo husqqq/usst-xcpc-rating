@@ -3,11 +3,9 @@ import { ErrorCard, Pagination, usePage, useRequest } from '../components/Pagina
 import { WritingHeatmap } from '../components/WritingHeatmap'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
-  Disc3,
   FilePenLine,
   Lock,
   PenSquare,
-  Play,
   Rss,
   Settings,
   Tv,
@@ -17,19 +15,19 @@ import { api, resolveAssetUrl, rssUrl } from '../api'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
-import { BangumiGrid, PlaylistGrid } from '../components/MediaShowcase'
+import { BangumiGrid } from '../components/MediaShowcase'
 import { MomentCard, MomentComposer, useMomentsFeed } from '../components/MomentFeed'
 import { PostCard } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
-import { DEFAULT_PLAYLIST, useKoharu } from '../context/KoharuContext'
+import { useKoharu } from '../context/KoharuContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import type { BlogVisibility } from '../types'
 import { authorSpaceBasePath, canVisitAuthorArchives } from '../utils/blogLinks'
 import { formatShanghaiDate, groupPostsByShanghaiYear } from '../utils/dateFormat'
 
 interface AuthorSpacePageProps {
-  section?: 'home' | 'moments' | 'archives' | 'categories' | 'tags' | 'about' | 'music' | 'bangumi'
+  section?: 'home' | 'moments' | 'archives' | 'categories' | 'tags' | 'about' | 'bangumi'
 }
 
 function AuthorSpaceMomentsSection({
@@ -79,7 +77,7 @@ function AuthorSpaceMomentsSection({
 export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
   const { authorKey } = useParams<{ authorKey: string }>()
   const { user, sessionVersion } = useAuth()
-  const { playTrack, setSpaceThemeEntry, clearSpaceThemeEntry } = useKoharu()
+  const { setSpaceThemeEntry, clearSpaceThemeEntry } = useKoharu()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const { page } = usePage()
@@ -162,7 +160,6 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
     [section, posts?.items]
   )
 
-  const songs = space?.profile.playlist?.length ? space.profile.playlist : DEFAULT_PLAYLIST
   const displayName =
     space?.profile.nickname || space?.author.nickname || space?.author.display_name || authorKey || ''
   const siteTitle = space?.profile.site_title || `${displayName} 的物语`
@@ -193,11 +190,9 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
             ? `${displayName} · 杂谈`
             : section === 'about'
               ? `关于 ${displayName}`
-              : section === 'music'
-                ? `${displayName} 的歌单`
-                : section === 'bangumi'
-                  ? `${displayName} 的追番`
-                  : `${displayName} · 文章`}
+              : section === 'bangumi'
+                ? `${displayName} 的追番`
+                : `${displayName} · 文章`}
       </h1>
       <p
         className="motion-rise shadow-text mt-3 text-sm tracking-wider text-white/90"
@@ -235,7 +230,7 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-white/18 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur-md transition hover:bg-white/28"
               >
                 <Settings className="h-3.5 w-3.5" />
-                自定义主页背景 / 歌单 / 追番
+                自定义主页背景 / 追番
               </Link>
             </>
           )}
@@ -503,27 +498,6 @@ export function AuthorSpacePage({ section = 'home' }: AuthorSpacePageProps) {
                     )}
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* Section: Music Playlist */}
-            {section === 'music' && (
-              <div className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-8">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
-                    <Disc3 className="h-5 w-5 text-[hsl(var(--primary))]" />
-                    {displayName} 的歌单
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => playTrack(songs, 0)}
-                    className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    打开悬浮唱片播放器
-                  </button>
-                </div>
-                <PlaylistGrid songs={songs} onPlayTrack={playTrack} />
               </div>
             )}
 

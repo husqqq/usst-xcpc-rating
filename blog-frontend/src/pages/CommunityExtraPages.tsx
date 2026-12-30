@@ -1,87 +1,13 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Disc3, LogIn, Play, Sparkles, Tv } from 'lucide-react'
+import { LogIn, Sparkles, Tv } from 'lucide-react'
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
-import { BangumiGrid, PlaylistGrid } from '../components/MediaShowcase'
+import { BangumiGrid } from '../components/MediaShowcase'
 import { useOverviewRequest } from '../components/Pagination'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
-import { DEFAULT_PLAYLIST, useKoharu } from '../context/KoharuContext'
 import { authorSpaceBasePath } from '../utils/blogLinks'
-
-export function MusicHubPage() {
-  const { data: overview, error: overviewError, loading: overviewLoading } = useOverviewRequest()
-  const { user, myProfile } = useAuth()
-  const { playTrack } = useKoharu()
-  const songs = myProfile?.playlist?.length ? myProfile.playlist : DEFAULT_PLAYLIST
-  const myKey = user ? user.student_id || user.username : ''
-
-  return (
-    <TwoColumnLayout
-      cover={
-        <HeroCover scope="plaza" presetKey="starry-night" compact>
-          <h1 className="motion-rise cover-title-shadow font-koharu-round max-w-full break-words text-2xl font-extrabold tracking-widest sm:text-4xl">
-            歌单 · BGM
-          </h1>
-          <p
-            className="motion-rise shadow-text mt-2 text-sm text-white/90"
-            style={{ '--i': 1 } as React.CSSProperties}
-          >
-            = 戴上耳机，在旋律里刷题与写作 =
-          </p>
-        </HeroCover>
-      }
-      sider={
-        <HomeSider
-          variant="plaza"
-          statsStatus={overviewLoading ? 'loading' : overviewError ? 'error' : 'ready'}
-          stats={{
-            articles: overview?.total_posts ?? 0,
-            categories: overview?.total_categories ?? 0,
-            tags: overview?.total_tags ?? 0,
-          }}
-        />
-      }
-    >
-      <div className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-koharu-round flex items-center gap-2 text-xl font-bold">
-            <Disc3 className="h-5 w-5 text-[hsl(var(--primary))]" />
-            {myProfile?.playlist?.length ? '我的专属歌单' : '博客园推荐歌单'}
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => playTrack(songs, 0)}
-              className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold"
-            >
-              <Play className="h-3.5 w-3.5" /> 播放全部
-            </button>
-            {user && (
-              <>
-                <Link
-                  to="/settings?tab=music"
-                  className="rounded-full bg-[hsl(var(--muted))] px-3.5 py-1.5 text-xs font-semibold hover:text-[hsl(var(--primary))]"
-                >
-                  编辑歌单
-                </Link>
-                <Link
-                  to={authorSpaceBasePath(myKey)}
-                  className="text-xs font-semibold text-[hsl(var(--primary))] hover:underline"
-                >
-                  前往我的主页 →
-                </Link>
-              </>
-            )}
-          </div>
-        </div>
-
-        <PlaylistGrid songs={songs} onPlayTrack={playTrack} />
-      </div>
-    </TwoColumnLayout>
-  )
-}
 
 export function BangumiHubPage() {
   const { data: overview, error: overviewError, loading: overviewLoading } = useOverviewRequest()

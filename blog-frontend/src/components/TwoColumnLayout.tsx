@@ -37,7 +37,6 @@ const STATIC_ANALYTICS_PATHS = new Set([
   '/admin',
   '/login',
   '/about',
-  '/music',
   '/bangumi',
   '/write',
 ])

@@ -48,11 +48,12 @@ import { CoverCropModal, type CoverCropSource } from '../components/CoverCropMod
 import { HeroCover } from '../components/HeroCover'
 import { HomeSider } from '../components/HomeSider'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
+import { MediaLibraryPickerModal } from '../components/MediaLibraryPickerModal'
 import { formatDate, visibilityLabel } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
-import type { BlogPostPayload, BlogPostSummary, BlogVisibility } from '../types'
+import type { BlogMediaItem, BlogPostPayload, BlogPostSummary, BlogVisibility } from '../types'
 import {
   buildEditPostPatch,
   draftsDiffer,
@@ -783,6 +784,7 @@ function PostEditor() {
     handle: OperationHandle<'cover'>
   } | null>(null)
   const cropCompletedRef = useRef(false)
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<'cover' | 'body' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const instanceIdRef = useRef<string | null>(null)
@@ -1433,6 +1435,20 @@ function PostEditor() {
     } finally {
       release()
       if (mounted.current) setBusyTick((t) => t + 1)
+    }
+  }
+
+  const handleUseOriginalCoverUrl = (url: string) => {
+    cropCompletedRef.current = true
+    setCoverUrl(url)
+  }
+
+  const handleSelectFromMediaLibrary = (item: BlogMediaItem) => {
+    if (savingRef.current) return
+    if (mediaPickerTarget === 'cover') {
+      openCoverCropModal({ kind: 'url', url: item.url })
+    } else if (mediaPickerTarget === 'body') {
+      insert(`\n![${item.filename}](${item.url})\n`)
     }
   }
 
@@ -2109,6 +2125,14 @@ function PostEditor() {
                 }}
               />
             </label>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setMediaPickerTarget('cover')}
+              className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--primary)/0.12)] px-3 py-1.5 font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+            >
+              <ImageIcon className="h-3.5 w-3.5" /> 从媒体库选择
+            </button>
             {coverUrl && (
               <button
                 type="button"
@@ -2161,6 +2185,14 @@ function PostEditor() {
                   }}
                 />
               </label>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setMediaPickerTarget('body')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.12)] disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" /> 媒体库
+              </button>
             </div>
             <span className="text-xs text-[hsl(var(--muted-foreground))]">支持直接 Ctrl/Cmd+V 粘贴截图</span>
           </div>
@@ -2235,6 +2267,18 @@ function PostEditor() {
         previewSubtitle={summary.trim() || 'Markdown · KaTeX 数学公式 · Mac 代码高亮'}
         onClose={handleCloseCoverCropModal}
         onConfirmFile={handleConfirmCroppedCover}
+        onUseOriginalUrl={handleUseOriginalCoverUrl}
+      />
+      <MediaLibraryPickerModal
+        open={mediaPickerTarget !== null}
+        title={mediaPickerTarget === 'cover' ? '从媒体库选择文章封面' : '从媒体库插入图片到正文'}
+        description={
+          mediaPickerTarget === 'cover'
+            ? '选中图片后可预览文章头图效果，支持直接使用原图或框选裁剪'
+            : '点击任意已上传图片即可插入 Markdown 图片语法到当前光标位置'
+        }
+        onClose={() => setMediaPickerTarget(null)}
+        onSelect={handleSelectFromMediaLibrary}
       />
     </TwoColumnLayout>
   )

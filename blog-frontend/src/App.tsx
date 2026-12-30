@@ -1,18 +1,18 @@
 import { useEffect, useLayoutEffect } from 'react'
-import { FloatingGroup, GlobalBGMPlayer, SearchDialog, SettingsDrawer } from './components/InteractiveWidgets'
+import { FloatingGroup, SearchDialog, SettingsDrawer } from './components/InteractiveWidgets'
 import { TwoColumnLayout } from './components/TwoColumnLayout'
 import { HeroCover } from './components/HeroCover'
 import { AmbientEffects } from "./components/AmbientEffects"
-import { createBrowserRouter, Link, Outlet, RouterProvider, useLocation, useMatch } from 'react-router-dom'
+import { createBrowserRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useMatch, useParams } from 'react-router-dom'
 import { ClickEffectsCanvas } from './components/ClickEffectsCanvas'
-import { AuthProvider, useAuth } from './context/AuthContext'
+import { AuthProvider } from './context/AuthContext'
 import { I18nProvider } from './context/I18nContext'
 import { KoharuProvider, useKoharu } from './context/KoharuContext'
 import { SiteConfigProvider } from './context/SiteConfigContext'
 import { AdminPlazaPage } from './pages/AdminPlazaPage'
 import { ArchivesPage, BloggersPage, CategoriesPage, TagsPage } from './pages/ArchiveBrowsePages'
 import { AuthorSpacePage } from './pages/AuthorSpacePage'
-import { BangumiHubPage, LoginPage, MusicHubPage } from './pages/CommunityExtraPages'
+import { BangumiHubPage, LoginPage } from './pages/CommunityExtraPages'
 import { HomePage } from './pages/HomePage'
 import { MediaLibraryPage } from './pages/MediaLibraryPage'
 import { MomentsPage } from './pages/MomentsPage'
@@ -61,14 +61,17 @@ function RouteScopeBridge() {
   return null
 }
 
+function AuthorSpaceFallbackRedirect() {
+  const { authorKey } = useParams<{ authorKey: string }>()
+  return <Navigate to={authorKey ? `/u/${encodeURIComponent(authorKey)}` : '/'} replace />
+}
+
 function Widgets() {
   const post = useMatch('/post/:slug')
-  const { sessionVersion } = useAuth()
   return <>
     <FloatingGroup showCommentsJump={!!post} />
     <SettingsDrawer />
     <SearchDialog />
-    <GlobalBGMPlayer key={sessionVersion} />
   </>
 }
 
@@ -93,7 +96,7 @@ const router = createBrowserRouter(
         { path: '/categories', element: <CategoriesPage /> },
         { path: '/tags', element: <TagsPage /> },
         { path: '/bloggers', element: <BloggersPage /> },
-        { path: '/music', element: <MusicHubPage /> },
+        { path: '/music', element: <Navigate to="/" replace /> },
         { path: '/bangumi', element: <BangumiHubPage /> },
         { path: '/studio', element: <StudioPage /> },
         { path: '/write', element: <WritePostPage /> },
@@ -111,7 +114,7 @@ const router = createBrowserRouter(
         { path: '/u/:authorKey/categories', element: <AuthorSpacePage section="categories" /> },
         { path: '/u/:authorKey/tags', element: <AuthorSpacePage section="tags" /> },
         { path: '/u/:authorKey/about', element: <AuthorSpacePage section="about" /> },
-        { path: '/u/:authorKey/music', element: <AuthorSpacePage section="music" /> },
+        { path: '/u/:authorKey/music', element: <AuthorSpaceFallbackRedirect /> },
         { path: '/u/:authorKey/bangumi', element: <AuthorSpacePage section="bangumi" /> },
         { path: '*', element: <NotFoundPage /> },
       ],

@@ -7,6 +7,7 @@ import {
   Crop,
   Edit3,
   FolderOpen,
+  Image as ImageIcon,
   Info,
   Lock,
   Megaphone,
@@ -24,6 +25,7 @@ import {
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
 import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
+import { MediaLibraryPickerModal } from '../components/MediaLibraryPickerModal'
 import { ErrorCard, Pagination, usePage, useRequest } from '../components/Pagination'
 import { formatDateTime, visibilityLabel } from '../components/PostCard'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
@@ -229,6 +231,7 @@ function SiteConfigTab() {
     handle: OperationHandle<'admin-cover'>
   } | null>(null)
   const cropCompletedRef = useRef(false)
+  const [mediaPickerOpen, setMediaPickerOpen] = useState(false)
 
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -530,6 +533,15 @@ function SiteConfigTab() {
               <button
                 type="button"
                 disabled={saving}
+                onClick={() => setMediaPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary)/0.12)] px-3.5 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] transition hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                从媒体库选择
+              </button>
+              <button
+                type="button"
+                disabled={saving}
                 onClick={() => openCoverCropModal({ kind: 'url', url: rawPreviewCover })}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--border))] px-3.5 py-1.5 text-xs font-semibold transition hover:text-[hsl(var(--primary))] disabled:opacity-50"
               >
@@ -796,6 +808,19 @@ function SiteConfigTab() {
       previewSubtitle={siteSubtitle.trim() || '记录每一道 AC 与每一次成长'}
       onClose={handleCloseCoverCropModal}
       onConfirmFile={handleConfirmCroppedCover}
+      onUseOriginalUrl={(url) => {
+        cropCompletedRef.current = true
+        dirtyRef.current = true
+        setHeroCoverUrl(url)
+        setMsg('已直接使用所选媒体库图片作为广场默认封面，记得点击底部「保存站点配置」生效')
+      }}
+    />
+    <MediaLibraryPickerModal
+      open={mediaPickerOpen}
+      title="从媒体库选择广场默认封面"
+      description="选中图片后将进入头图预览与框选窗口，可直接应用原图或重新裁剪构图"
+      onClose={() => setMediaPickerOpen(false)}
+      onSelect={(item) => openCoverCropModal({ kind: 'url', url: item.url })}
     />
     </>
   )

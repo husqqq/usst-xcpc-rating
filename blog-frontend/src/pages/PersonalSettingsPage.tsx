@@ -7,10 +7,9 @@ import {
   Copy,
   Crop,
   ExternalLink,
-  FileText,
   Globe,
+  Image as ImageIcon,
   Lock,
-  Music,
   Palette,
   Plus,
   RotateCcw,
@@ -24,6 +23,7 @@ import {
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
 import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
 import { HeroCover } from '../components/HeroCover'
+import { MediaLibraryPickerModal } from '../components/MediaLibraryPickerModal'
 import { ReaderSettings } from '../components/ReaderSettings'
 import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
@@ -32,13 +32,13 @@ import { useSiteConfig } from '../context/SiteConfigContext'
 import { sanitizeCustomFont } from '../customFont'
 import type {
   BangumiItem,
+  BlogMediaItem,
   BlogProfile,
   BlogProfilePatch,
   BlogSocialLinks,
   ClickEffectMode,
   ModuleKey,
   PageBgMode,
-  PlaylistItem,
 } from '../types'
 import {
   DEFAULT_PLAZA_STYLE,
@@ -55,9 +55,10 @@ import {
   type OperationHandle,
 } from '../utils/uploadGuard'
 
-const modules: Record<ModuleKey, string> = {
+type VisibleModuleSettingKey = Exclude<ModuleKey, 'music'>
+
+const modules: Record<VisibleModuleSettingKey, string> = {
   moments: '杂谈',
-  music: '歌单',
   bangumi: '追番',
   about: '关于',
   archives: '文章归档 / 分类 / 标签',
@@ -74,15 +75,15 @@ const ACCENT_SWATCHES = [
   { name: '玫红', hex: '#db2777' },
 ]
 
-type TabId = 'theme' | 'plaza' | 'profile' | 'music' | 'bangumi'
+type TabId = 'theme' | 'plaza' | 'profile' | 'bangumi'
 type UploadTarget =
   | 'avatar'
   | 'space-hero'
   | 'space-bg'
   | 'plaza-hero'
   | 'plaza-bg'
-  | 'song-cover'
   | 'bangumi-cover'
+type MediaPickerTarget = 'space-hero' | 'space-bg' | 'plaza-hero' | 'plaza-bg' | 'bangumi-cover'
 
 function canonicalSocialLinks(links?: BlogSocialLinks | null): Record<string, string> {
   if (!links) return {}
@@ -106,7 +107,6 @@ function normalizeProfile(profile: BlogProfile) {
     about_md: profile.about_md,
     hero_cover_url: profile.hero_cover_url?.trim() || null,
     social_links: canonicalSocialLinks(profile.social_links),
-    playlist: profile.playlist.map((item) => ({ ...item, note: item.note ?? '' })),
     bangumi: profile.bangumi,
   }
 }
@@ -231,7 +231,7 @@ function SettingsForm() {
   const [searchParams, setSearchParams] = useSearchParams()
   const rawTab = searchParams.get('tab')
   const tab: TabId =
-    rawTab === 'plaza' || rawTab === 'profile' || rawTab === 'music' || rawTab === 'bangumi'
+    rawTab === 'plaza' || rawTab === 'profile' || rawTab === 'bangumi'
       ? rawTab
       : 'theme'
 
@@ -244,32 +244,20 @@ function SettingsForm() {
   const displayedSpaceCover = heroCover || 'preset:sakura-spring'
   const [social, setSocial] = useState<BlogSocialLinks>({})
   const [themeCfg, setThemeCfg] = useState<NormalizedThemeConfig>(() => normalizeThemeConfig(DEFAULT_THEME))
-  const [playlist, setPlaylist] = useState<PlaylistItem[]>([])
   const [bangumi, setBangumi] = useState<BangumiItem[]>([])
   const socialRef = useRef(social)
   socialRef.current = social
-  const playlistRef = useRef(playlist)
-  playlistRef.current = playlist
   const bangumiRef = useRef(bangumi)
   bangumiRef.current = bangumi
   const collectionBasesRef = useRef<{
     social_links: { updatedAt: string | null }
-    playlist: { updatedAt: string | null }
     bangumi: { updatedAt: string | null }
   }>({
     social_links: { updatedAt: null },
-    playlist: { updatedAt: null },
     bangumi: { updatedAt: null },
   })
 
-  // Quick-add song & bangumi inputs
-  const [songTitle, setSongTitle] = useState('')
-  const [songArtist, setSongArtist] = useState('')
-  const [songCover, setSongCover] = useState('')
-  const [songAudio, setSongAudio] = useState('')
-  const [songNote, setSongNote] = useState('')
-  const [songLyrics, setSongLyrics] = useState('')
-
+  // Quick-add bangumi inputs
   const [bgTitle, setBgTitle] = useState('')
   const [bgStatus, setBgStatus] = useState<'watching' | 'watched' | 'wish'>('watching')
   const [bgScore, setBgScore] = useState(9)
@@ -284,16 +272,16 @@ function SettingsForm() {
   const savingRef = useRef(false)
   const [saving, setSaving] = useState(false)
 
-  // 5 independent upload guards (+ song-cover / bangumi-cover) & scoped busy tracker
+  // Independent upload guards & scoped busy tracker
   const avatarGuardRef = useRef(createOperationGuard<UploadTarget>())
   const spaceHeroGuardRef = useRef(createOperationGuard<UploadTarget>())
   const spaceBgGuardRef = useRef(createOperationGuard<UploadTarget>())
   const plazaHeroGuardRef = useRef(createOperationGuard<UploadTarget>())
   const plazaBgGuardRef = useRef(createOperationGuard<UploadTarget>())
-  const songCoverGuardRef = useRef(createOperationGuard<UploadTarget>())
   const bangumiCoverGuardRef = useRef(createOperationGuard<UploadTarget>())
   const busyTrackerRef = useRef(createScopedBusyTracker<UploadTarget>())
   const [, setBusyTick] = useState(0)
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<MediaPickerTarget | null>(null)
 
   const [cropModalState, setCropModalState] = useState<{
     target: 'space-hero' | 'plaza-hero'
@@ -328,7 +316,6 @@ function SettingsForm() {
       setLoadedProfile(myProfile)
       collectionBasesRef.current = {
         social_links: { updatedAt: myProfile.updated_at },
-        playlist: { updatedAt: myProfile.updated_at },
         bangumi: { updatedAt: myProfile.updated_at },
       }
       setNickname(myProfile.nickname || '')
@@ -339,7 +326,6 @@ function SettingsForm() {
       setHeroCover(myProfile.hero_cover_url || '')
       setSocial(myProfile.social_links || {})
       setThemeCfg(normalizeThemeConfig(myProfile.theme_config))
-      setPlaylist(myProfile.playlist || [])
       setBangumi(myProfile.bangumi || [])
       return
     }
@@ -359,10 +345,6 @@ function SettingsForm() {
     if (sameSocialLinks(socialRef.current, prev.social_links)) {
       collectionBasesRef.current.social_links = { updatedAt: myProfile.updated_at }
       setSocial(myProfile.social_links || {})
-    }
-    if (JSON.stringify(playlistRef.current) === JSON.stringify(prev.playlist || [])) {
-      collectionBasesRef.current.playlist = { updatedAt: myProfile.updated_at }
-      setPlaylist(myProfile.playlist || [])
     }
     if (JSON.stringify(bangumiRef.current) === JSON.stringify(prev.bangumi || [])) {
       collectionBasesRef.current.bangumi = { updatedAt: myProfile.updated_at }
@@ -416,12 +398,11 @@ function SettingsForm() {
   const spaceBgUploading = busyTrackerRef.current.isBusy('space-bg')
   const plazaHeroUploading = busyTrackerRef.current.isBusy('plaza-hero')
   const plazaBgUploading = busyTrackerRef.current.isBusy('plaza-bg')
-  const songCoverUploading = busyTrackerRef.current.isBusy('song-cover')
   const bangumiCoverUploading = busyTrackerRef.current.isBusy('bangumi-cover')
   const isSaving = saving || profileSaving
   const isBusy = isSaving || uploading || avatarUploading
 
-  const saveAll = async (override?: { playlist?: PlaylistItem[]; bangumi?: BangumiItem[] }) => {
+  const saveAll = async (override?: { bangumi?: BangumiItem[] }) => {
     if (!ready || savingRef.current || profileSavingRef.current || !loadedProfile) return
     if (busyTrackerRef.current.totalCount() > 0 || avatarUploadingRef.current) {
       setError('图片仍在上传中，请稍候完成后再保存')
@@ -438,7 +419,6 @@ function SettingsForm() {
       about_md: aboutMd,
       hero_cover_url: heroCover,
       social_links: social,
-      playlist,
       bangumi,
       ...override,
     })
@@ -451,8 +431,8 @@ function SettingsForm() {
         Object.assign(patch, { [field]: submitted[field] })
       }
     }
-    // Enforce optimistic concurrency whenever replacing whole collections/maps (social_links / playlist / bangumi)
-    const collectionFields = (['social_links', 'playlist', 'bangumi'] as const).filter(
+    // Enforce optimistic concurrency whenever replacing whole collections/maps (social_links / bangumi)
+    const collectionFields = (['social_links', 'bangumi'] as const).filter(
       (f) => f in patch
     )
     if (collectionFields.length > 0) {
@@ -521,16 +501,6 @@ function SettingsForm() {
         setSocial(updated.social_links)
       }
 
-      const playlistSubmitted = override?.playlist ?? playlist
-      const playlistCanAdopt =
-        JSON.stringify(playlistRef.current) === JSON.stringify(playlistSubmitted) &&
-        ('playlist' in patch ||
-          JSON.stringify(playlistSubmitted) === JSON.stringify(loadedProfile.playlist || []))
-      if (playlistCanAdopt) {
-        collectionBasesRef.current.playlist = { updatedAt: updated.updated_at }
-        setPlaylist(updated.playlist)
-      }
-
       const bangumiSubmitted = override?.bangumi ?? bangumi
       const bangumiCanAdopt =
         JSON.stringify(bangumiRef.current) === JSON.stringify(bangumiSubmitted) &&
@@ -583,7 +553,7 @@ function SettingsForm() {
         const status = (err as { status?: number })?.status
         if (status === 409) {
           setError(
-            '保存冲突：个人资料、社交链接、歌单或追番已在其他标签页更新。你当前的修改已保留在表单中，请刷新核对后再保存。'
+            '保存冲突：个人资料、社交链接或追番已在其他标签页更新。你当前的修改已保留在表单中，请刷新核对后再保存。'
           )
         } else {
           setError(err instanceof Error ? err.message : '保存失败')
@@ -731,12 +701,11 @@ function SettingsForm() {
     }
   }
 
-  const uploadMediaImage = async (file: File, target: 'song-cover' | 'bangumi-cover') => {
+  const uploadMediaImage = async (file: File) => {
     if (savingRef.current || profileSavingRef.current) return
-    const guard =
-      target === 'song-cover' ? songCoverGuardRef.current : bangumiCoverGuardRef.current
-    const handle = guard.begin(getSessionVersion(), getActiveToken(), target)
-    const release = busyTrackerRef.current.start(target)
+    const guard = bangumiCoverGuardRef.current
+    const handle = guard.begin(getSessionVersion(), getActiveToken(), 'bangumi-cover')
+    const release = busyTrackerRef.current.start('bangumi-cover')
     setBusyTick((t) => t + 1)
     setError(null)
     setMsg(null)
@@ -746,11 +715,7 @@ function SettingsForm() {
         return
       }
       dirty.current = true
-      if (target === 'song-cover') {
-        setSongCover(res.url)
-      } else {
-        setBgCover(res.url)
-      }
+      setBgCover(res.url)
     } catch (err) {
       if (guard.isCurrent(handle, getSessionVersion(), getActiveToken(), mounted.current)) {
         setError(classifyUploadError(err).message)
@@ -759,6 +724,62 @@ function SettingsForm() {
       guard.finish(handle)
       release()
       if (mounted.current) setBusyTick((t) => t + 1)
+    }
+  }
+
+  const handleSelectFromMediaLibrary = (item: BlogMediaItem) => {
+    const target = mediaPickerTarget
+    if (!target || savingRef.current || profileSavingRef.current) return
+    setError(null)
+    setMsg(null)
+    if (target === 'space-hero') {
+      openHeroCropModal('space-hero', { kind: 'url', url: item.url })
+    } else if (target === 'plaza-hero') {
+      openHeroCropModal('plaza-hero', { kind: 'url', url: item.url })
+    } else if (target === 'space-bg') {
+      spaceBgGuardRef.current.invalidate()
+      dirty.current = true
+      setThemeCfg((prev) => ({ ...prev, bg_mode: 'wallpaper', bg_image_url: item.url }))
+      setMsg('已从媒体库导入空间背景壁纸，记得点击「保存设置」生效')
+    } else if (target === 'plaza-bg') {
+      plazaBgGuardRef.current.invalidate()
+      dirty.current = true
+      setThemeCfg((prev) => ({
+        ...prev,
+        plaza_style: {
+          ...prev.plaza_style,
+          enabled: true,
+          bg_mode: 'wallpaper',
+          bg_image_url: item.url,
+        },
+      }))
+      setMsg('已从媒体库导入全站背景壁纸，记得点击「保存设置」生效')
+    } else if (target === 'bangumi-cover') {
+      bangumiCoverGuardRef.current.invalidate()
+      dirty.current = true
+      setBgCover(item.url)
+    }
+  }
+
+  const handleUseOriginalHeroUrl = (url: string) => {
+    if (!cropModalState) return
+    const { target } = cropModalState
+    cropCompletedRef.current = true
+    dirty.current = true
+    setError(null)
+    if (target === 'space-hero') {
+      setHeroCover(url)
+      setMsg('已直接使用所选个人主页头图，记得点击「保存设置」生效')
+    } else {
+      setThemeCfg((prev) => ({
+        ...prev,
+        plaza_style: {
+          ...prev.plaza_style,
+          enabled: true,
+          hero_cover_url: url,
+        },
+      }))
+      setMsg('已直接使用所选全站浏览头图，记得点击「保存设置」生效')
     }
   }
 
@@ -816,7 +837,7 @@ function SettingsForm() {
           className="motion-rise shadow-text mt-2 text-xs text-white/90 sm:text-sm"
           style={{ '--i': 1 } as React.CSSProperties}
         >
-          自由定制你的全站浏览视图、个人资料、歌单与追番墙
+          自由定制你的全站浏览视图、个人资料与追番墙
         </p>
       </HeroCover>
     )
@@ -868,7 +889,6 @@ function SettingsForm() {
     { id: 'theme', label: '个人主页样式', icon: Palette },
     { id: 'plaza', label: '全站浏览样式', icon: Globe },
     { id: 'profile', label: '个人资料与关于', icon: UserIcon },
-    { id: 'music', label: '我的歌单', icon: Music },
     { id: 'bangumi', label: '我的追番', icon: Tv },
   ]
 
@@ -996,6 +1016,14 @@ function SettingsForm() {
                 <button
                   type="button"
                   disabled={isSaving}
+                  onClick={() => setMediaPickerTarget('space-hero')}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary)/0.12)] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" /> 从媒体库选择
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
                   onClick={() =>
                     openHeroCropModal('space-hero', { kind: 'url', url: displayedSpaceCover })
                   }
@@ -1070,6 +1098,14 @@ function SettingsForm() {
                         }}
                       />
                     </label>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() => setMediaPickerTarget('space-bg')}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary)/0.12)] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" /> 从媒体库选择
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1177,7 +1213,7 @@ function SettingsForm() {
                 <p className="text-sm text-[hsl(var(--muted-foreground))]">
                   关闭后，访客在你的个人主页、社区动态和排行榜中都看不到该模块的数据，你仍可预览。
                 </p>
-                {(Object.keys(modules) as ModuleKey[]).map((key) => (
+                {(Object.keys(modules) as VisibleModuleSettingKey[]).map((key) => (
                   <label
                     key={key}
                     className="flex cursor-pointer items-center justify-between gap-3 text-sm"
@@ -1307,6 +1343,14 @@ function SettingsForm() {
                   <button
                     type="button"
                     disabled={isSaving}
+                    onClick={() => setMediaPickerTarget('plaza-hero')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary)/0.12)] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" /> 从媒体库选择
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
                     onClick={() =>
                       openHeroCropModal('plaza-hero', { kind: 'url', url: displayedPlazaCover })
                     }
@@ -1387,6 +1431,14 @@ function SettingsForm() {
                           }}
                         />
                       </label>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => setMediaPickerTarget('plaza-bg')}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--primary)/0.12)] px-3 py-1.5 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" /> 从媒体库选择
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1695,170 +1747,7 @@ function SettingsForm() {
           </div>
         )}
 
-        {/* TAB 4: Music Playlist */}
-        {tab === 'music' && (
-          <div className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
-            <h2 className="font-koharu-round text-base font-bold">
-              管理我的个人歌单（同步至「歌单」页与悬浮播放器）
-            </h2>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input
-                disabled={isSaving}
-                value={songTitle}
-                onChange={(e) => setSongTitle(e.target.value)}
-                placeholder="歌名 *"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
-              />
-              <input
-                disabled={isSaving}
-                value={songArtist}
-                onChange={(e) => setSongArtist(e.target.value)}
-                placeholder="歌手 *"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
-              />
-              <div className="flex gap-2">
-                <input
-                  disabled={isSaving}
-                  value={songCover}
-                  onChange={(e) => {
-                    songCoverGuardRef.current.invalidate()
-                    setSongCover(e.target.value)
-                  }}
-                  placeholder="专辑封面 URL（选填）"
-                  className="min-w-0 flex-1 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
-                />
-                <label
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-xl bg-[hsl(var(--muted))] px-3 py-2 text-xs font-semibold ${
-                    isSaving
-                      ? 'cursor-not-allowed opacity-50'
-                      : 'cursor-pointer hover:text-[hsl(var(--primary))]'
-                  }`}
-                >
-                  <Upload className="h-3.5 w-3.5" /> {songCoverUploading ? '上传中...' : '上传封面'}
-                  <input
-                    type="file"
-                    disabled={isSaving}
-                    accept="image/jpeg,image/png,image/webp,image/gif"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0]
-                      e.target.value = ''
-                      if (f) void uploadMediaImage(f, 'song-cover')
-                    }}
-                  />
-                </label>
-              </div>
-              <input
-                disabled={isSaving}
-                value={songAudio}
-                onChange={(e) => setSongAudio(e.target.value)}
-                placeholder="音频 MP3 URL（留空使用内置氛围旋律）"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs disabled:opacity-60"
-              />
-              <input
-                disabled={isSaving}
-                value={songNote}
-                onChange={(e) => setSongNote(e.target.value)}
-                placeholder="推荐语 / 备注"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-3 py-2 text-xs sm:col-span-2 disabled:opacity-60"
-              />
-              <textarea
-                disabled={isSaving}
-                rows={3}
-                value={songLyrics}
-                onChange={(e) => setSongLyrics(e.target.value)}
-                placeholder="歌词（选填，支持 LRC [00:12.00] 或纯文本歌词）"
-                className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3 font-mono text-xs leading-5 sm:col-span-2 disabled:opacity-60"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                if (!songTitle.trim()) return
-                songCoverGuardRef.current.invalidate()
-                const next: PlaylistItem[] = [
-                  ...playlist,
-                  {
-                    id: String(Date.now()),
-                    title: songTitle.trim(),
-                    artist: songArtist.trim() || '未知歌手',
-                    cover_url: songCover.trim() || null,
-                    audio_url: songAudio.trim() || null,
-                    note: songNote.trim(),
-                    lyrics: songLyrics.trim() || undefined,
-                  },
-                ]
-                setPlaylist(next)
-                setSongTitle('')
-                setSongArtist('')
-                setSongCover('')
-                setSongAudio('')
-                setSongNote('')
-                setSongLyrics('')
-                void saveAll({ playlist: next })
-              }}
-              className="btn-shoka inline-flex items-center gap-1 rounded-full px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" /> 添加并保存
-            </button>
-
-            <div className="space-y-2">
-              {playlist.map((s) => {
-                const thumb = resolveAssetUrl(s.cover_url)
-                return (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-2.5 text-xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      {thumb ? (
-                        <img
-                          src={thumb}
-                          alt={s.title}
-                          className="h-10 w-10 shrink-0 rounded-lg object-cover"
-                        />
-                      ) : (
-                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[hsl(var(--primary)/0.12)] text-[hsl(var(--primary))]">
-                          <Music className="h-4 w-4" />
-                        </span>
-                      )}
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="truncate font-bold">
-                            {s.title} · {s.artist}
-                          </p>
-                          {s.lyrics && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--primary)/0.12)] px-2 py-0.5 text-xs font-medium text-[hsl(var(--primary))]">
-                              <FileText className="h-3 w-3" /> 含歌词
-                            </span>
-                          )}
-                        </div>
-                        {s.note && (
-                          <p className="truncate text-[hsl(var(--muted-foreground))]">{s.note}</p>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => {
-                        const next = playlist.filter((x) => x.id !== s.id)
-                        setPlaylist(next)
-                        void saveAll({ playlist: next })
-                      }}
-                      className="shrink-0 text-rose-500 hover:opacity-80 disabled:opacity-40"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 5: Bangumi */}
+        {/* TAB 4: Bangumi */}
         {tab === 'bangumi' && (
           <div className="koharu-surface space-y-5 rounded-2xl p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2016,10 +1905,18 @@ function SettingsForm() {
                     onChange={(e) => {
                       const f = e.target.files?.[0]
                       e.target.value = ''
-                      if (f) void uploadMediaImage(f, 'bangumi-cover')
+                      if (f) void uploadMediaImage(f)
                     }}
                   />
                 </label>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => setMediaPickerTarget('bangumi-cover')}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[hsl(var(--primary)/0.12)] px-3 py-2 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.2)] disabled:opacity-50"
+                >
+                  <ImageIcon className="h-3.5 w-3.5" /> 媒体库
+                </button>
               </div>
               <input
                 disabled={isSaving}
@@ -2150,6 +2047,29 @@ function SettingsForm() {
         }
         onClose={handleCloseCropModal}
         onConfirmFile={handleConfirmCroppedHero}
+        onUseOriginalUrl={handleUseOriginalHeroUrl}
+      />
+
+      <MediaLibraryPickerModal
+        open={mediaPickerTarget !== null}
+        title={
+          mediaPickerTarget === 'space-hero'
+            ? '从媒体库选择个人主页头图'
+            : mediaPickerTarget === 'plaza-hero'
+              ? '从媒体库选择全站浏览头图'
+              : mediaPickerTarget === 'space-bg'
+                ? '从媒体库选择空间背景壁纸'
+                : mediaPickerTarget === 'plaza-bg'
+                  ? '从媒体库选择全站背景壁纸'
+                  : '从媒体库选择追番封面'
+        }
+        description={
+          mediaPickerTarget === 'space-hero' || mediaPickerTarget === 'plaza-hero'
+            ? '选中图片后将进入头图预览与框选窗口，可直接应用原图或重新裁剪构图'
+            : '点击任意已上传图片即可直接导入，也可在此上传新图片'
+        }
+        onClose={() => setMediaPickerTarget(null)}
+        onSelect={handleSelectFromMediaLibrary}
       />
     </TwoColumnLayout>
   )

@@ -36,9 +36,6 @@
   --code-surface: color-mix(in oklab, hsl(var(--card)) 97%, hsl(var(--primary)));
   --code-toolbar: color-mix(in oklab, var(--code-surface) 96%, hsl(var(--foreground)));
   --code-border: hsl(var(--border) / 0.8);
-
-  --bgm-panel-bg: hsl(var(--popover));
-  --bgm-panel-border: hsl(var(--border));
 }
 
 .dark {
@@ -53,9 +50,6 @@
   --code-surface: color-mix(in oklab, hsl(var(--card)) 80%, #000);
   --code-toolbar: color-mix(in oklab, color-mix(in oklab, hsl(var(--card)) 88%, #000) 93%, hsl(var(--primary)));
   --code-border: hsl(var(--border) / 0.9);
-
-  --bgm-panel-bg: hsl(var(--popover));
-  --bgm-panel-border: hsl(var(--border));
 }
 
 /* ========== Mac Window Chrome (Code / Mermaid / Infographic) ========== */
@@ -943,27 +937,6 @@ li.quiz.quiz-enhanced::before {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* ========== BGM Panel Tokens & Placeholder Rules ========== */
-.bgm-panel {
-  border: 1px solid var(--bgm-panel-border);
-  background: var(--bgm-panel-bg);
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  height: auto;
-  max-height: min(560px, calc(100dvh - 5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
-  overflow-y: auto;
-}
-
-.bgm-panel::-webkit-scrollbar {
-  display: none;
-}
-
-.bgm-panel-placeholder {
-  background: hsl(var(--muted));
-  border-radius: 0.5em;
-  display: block;
 }
 
 /* ========== Ruby / Furigana Sizing & Alignment ========== */

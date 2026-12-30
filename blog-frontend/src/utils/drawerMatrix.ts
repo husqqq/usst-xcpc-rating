@@ -61,7 +61,6 @@ export function resolveDrawerPlan(input: DrawerMatrixInput): DrawerMatrixPlan {
           { id: 'categories', to: '/categories', labelKey: 'categories' },
           { id: 'tags', to: '/tags', labelKey: 'tags' },
           { id: 'bloggers', to: '/bloggers', labelKey: 'authors' },
-          { id: 'music', to: '/music', labelKey: 'music' },
           { id: 'bangumi', to: '/bangumi', labelKey: 'bangumi' },
           { id: 'plaza-rss', to: rssHref, labelKey: 'plazaRss', external: true },
         ]

@@ -768,15 +768,6 @@ html.motion-off .wave-wrap .parallax > use {
     radial-gradient(at 52% 84%, rgba(236, 140, 105, 0.1) 0px, transparent 50%);
 }
 
-/* ── Spinning Vinyl Disc (BGM Player) ── */
-@keyframes koharu-spin {
-  to { transform: rotate(360deg); }
-}
-
-.animate-vinyl {
-  animation: koharu-spin 14s linear infinite;
-}
-
 /* ── Shoka Markdown Prose & Mac Code Block ── */
 .koharu-prose {
   color: hsl(var(--foreground));

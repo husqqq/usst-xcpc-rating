@@ -44,6 +44,7 @@ export interface CoverCropModalProps {
   defaultAspect?: 'desktop' | 'mobile' | 'free'
   onClose: () => void
   onConfirmFile: (file: File) => Promise<void> | void
+  onUseOriginalUrl?: (url: string) => void
 }
 
 type AspectPreset = 'desktop' | 'wide' | 'free'
@@ -100,6 +101,7 @@ export function CoverCropModal({
   defaultAspect = 'desktop',
   onClose,
   onConfirmFile,
+  onUseOriginalUrl,
 }: CoverCropModalProps) {
   const { sessionVersion } = useAuth()
   const headingId = useId()
@@ -919,15 +921,31 @@ export function CoverCropModal({
           >
             取消
           </button>
-          {isGif && source.kind === 'url' ? (
+          {source.kind === 'url' && onUseOriginalUrl && (
             <button
               type="button"
-              onClick={onClose}
-              className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
+              disabled={submitting || loadingSource}
+              onClick={() => {
+                onUseOriginalUrl(source.url)
+                onClose()
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[hsl(var(--primary)/0.45)] bg-[hsl(var(--primary)/0.1)] px-4 py-2 text-xs font-semibold text-[hsl(var(--primary))] hover:bg-[hsl(var(--primary)/0.18)] disabled:opacity-40"
             >
               <Check className="h-3.5 w-3.5" />
-              关闭预览（保留当前原图）
+              {isGif ? '直接使用原图（保留动效）' : '直接使用原图'}
             </button>
+          )}
+          {isGif && source.kind === 'url' ? (
+            !onUseOriginalUrl ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-shoka inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
+              >
+                <Check className="h-3.5 w-3.5" />
+                关闭预览（保留当前原图）
+              </button>
+            ) : null
           ) : (
             <button
               type="button"

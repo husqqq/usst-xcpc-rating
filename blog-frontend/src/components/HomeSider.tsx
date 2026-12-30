@@ -219,7 +219,6 @@ export function HomeSider({
       location.pathname.startsWith('/categories') ||
       location.pathname.startsWith('/tags') ||
       location.pathname.startsWith('/bloggers') ||
-      location.pathname.startsWith('/music') ||
       location.pathname.startsWith('/bangumi')
   )
   const [activeHeading, setActiveHeading] = useState<string>(headings[0]?.id || '')
@@ -440,15 +439,6 @@ export function HomeSider({
             <span>{t('about')}</span>
           </Link>
           <Link
-            to={`${myBasePath}/music`}
-            onClick={onNavigate}
-            aria-current={isExact(`${myBasePath}/music`) ? 'page' : undefined}
-            className="home-nav-row"
-          >
-            <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>{t('music')}</span>
-          </Link>
-          <Link
             to={`${myBasePath}/bangumi`}
             onClick={onNavigate}
             aria-current={isExact(`${myBasePath}/bangumi`) ? 'page' : undefined}
@@ -531,15 +521,6 @@ export function HomeSider({
                 >
                   <Users className="h-4 w-4 shrink-0 opacity-70" />
                   <span>{t('authors')}</span>
-                </Link>
-                <Link
-                  to="/music"
-                  onClick={onNavigate}
-                  aria-current={isExact('/music') ? 'page' : undefined}
-                  className="home-nav-child"
-                >
-                  <Music className="h-4 w-4 shrink-0 opacity-70" />
-                  <span>{t('music')}</span>
                 </Link>
                 <Link
                   to="/bangumi"
@@ -709,15 +690,6 @@ export function HomeSider({
             <span>{t('authors')}</span>
           </Link>
           <Link
-            to="/music"
-            onClick={onNavigate}
-            aria-current={isExact('/music') ? 'page' : undefined}
-            className="home-nav-row"
-          >
-            <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
-            <span>{t('music')}</span>
-          </Link>
-          <Link
             to="/studio"
             onClick={onNavigate}
             aria-current={isExact('/studio') || isExact('/write') ? 'page' : undefined}
@@ -760,7 +732,6 @@ export function HomeSider({
     const categoriesPath = `${prefix}/categories`
     const tagsPath = `${prefix}/tags`
     const aboutPath = `${prefix}/about`
-    const musicPath = `${prefix}/music`
     const bangumiPath = `${prefix}/bangumi`
 
     const displayName =
@@ -959,19 +930,6 @@ export function HomeSider({
               <Info className="h-[18px] w-[18px] shrink-0 opacity-75" />
               <span>{t('about')}</span>
               {visible.about === false && isOwner && renderHiddenBadge()}
-            </Link>
-          )}
-
-          {(visible.music !== false || isOwner) && (
-            <Link
-              to={musicPath}
-              onClick={onNavigate}
-              aria-current={isExact(musicPath) ? 'page' : undefined}
-              className="home-nav-row"
-            >
-              <Music className="h-[18px] w-[18px] shrink-0 opacity-75" />
-              <span>{t('music')}</span>
-              {visible.music === false && isOwner && renderHiddenBadge()}
             </Link>
           )}
 

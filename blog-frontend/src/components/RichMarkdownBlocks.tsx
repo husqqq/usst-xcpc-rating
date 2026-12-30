@@ -29,6 +29,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { resolveAssetUrl } from '../api'
+import { copyTextToClipboard } from '../utils/clipboard'
 
 export type NoteVariant = 'default' | 'primary' | 'info' | 'success' | 'warning' | 'danger'
 
@@ -86,13 +87,11 @@ function useCopyFeedback() {
   }, [])
 
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
+    const ok = await copyTextToClipboard(text)
+    setCopied(ok)
+    if (ok) {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current)
       timerRef.current = window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      setCopied(false)
     }
   }
 

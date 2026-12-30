@@ -19,6 +19,7 @@ import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { usePageMeta } from '../hooks/usePageMeta'
 import type { BlogMediaItem } from '../types'
+import { copyTextToClipboard } from '../utils/clipboard'
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
@@ -101,14 +102,15 @@ function MediaLibraryContent() {
   }
 
   const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
+    setActionError(null)
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
       setCopiedKey(key)
       window.setTimeout(() => {
         setCopiedKey((cur) => (cur === key ? null : cur))
       }, 2000)
-    } catch {
-      setActionError('复制失败，请检查浏览器剪贴板权限')
+    } else {
+      setActionError('复制失败，请手动选中复制或检查浏览器剪贴板权限')
     }
   }
 

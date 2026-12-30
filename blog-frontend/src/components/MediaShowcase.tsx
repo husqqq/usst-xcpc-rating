@@ -1,52 +1,7 @@
 import type { ReactNode } from 'react'
-import { ExternalLink, Music, Star, Tv } from 'lucide-react'
+import { ExternalLink, Star, Tv } from 'lucide-react'
 import { resolveAssetUrl } from '../api'
-import type { BangumiItem, PlaylistItem } from '../types'
-
-export interface PlaylistGridProps {
-  songs: PlaylistItem[]
-  onPlayTrack: (songs: PlaylistItem[], index: number) => void
-}
-
-export function PlaylistGrid({ songs, onPlayTrack }: PlaylistGridProps) {
-  if (!songs.length) return null
-  return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {songs.map((song, i) => {
-        const trackCover = resolveAssetUrl(song.cover_url)
-        return (
-          <button
-            type="button"
-            key={song.id || i}
-            onClick={() => onPlayTrack(songs, i)}
-            className="flex cursor-pointer items-center gap-3.5 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-3.5 text-left transition hover:-translate-y-0.5 hover:border-[hsl(var(--primary)/0.45)]"
-          >
-            {trackCover ? (
-              <img
-                src={trackCover}
-                alt={song.title}
-                className="h-12 w-12 shrink-0 rounded-xl object-cover shadow-sm"
-              />
-            ) : (
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#ed6ea0] to-[#ec8c69] text-white shadow-sm">
-                <Music className="h-5 w-5" />
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-bold">{song.title}</p>
-              <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">
-                {song.artist || 'USST XCPC'}
-              </p>
-              {song.note && (
-                <p className="mt-0.5 truncate text-xs text-[hsl(var(--primary))]">{song.note}</p>
-              )}
-            </div>
-          </button>
-        )
-      })}
-    </div>
-  )
-}
+import type { BangumiItem } from '../types'
 
 export interface BangumiGridProps {
   items: BangumiItem[]

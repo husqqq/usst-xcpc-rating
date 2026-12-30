@@ -5,6 +5,7 @@ import { api } from '../api'
 import { useKoharu } from '../context/KoharuContext'
 import { useRequest } from './Pagination'
 import type { BlogPostDetail } from '../types'
+import { copyTextToClipboard } from '../utils/clipboard'
 
 interface DiscoveryItem {
   slug: string
@@ -19,12 +20,8 @@ export function ArticleTools({ post }: { post: BlogPostDetail }) {
   const series = post.series_posts ?? []
   const index = series.findIndex(item => item.slug === post.slug)
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(post.content_md)
-      setFeedback('已复制')
-    } catch {
-      setFeedback('复制失败，请检查剪贴板权限')
-    }
+    const ok = await copyTextToClipboard(post.content_md)
+    setFeedback(ok ? '已复制' : '复制失败，请检查剪贴板权限')
     window.setTimeout(() => setFeedback(''), 2200)
   }
   const download = () => {

@@ -20,20 +20,14 @@ import type {
   BlogThemeConfig,
   ClickEffectMode,
   EffectiveVisualTheme,
-  PlaylistItem,
 } from '../types'
 import {
-  createDefaultSessionBgmState,
-  DEFAULT_PLAYLIST,
   DEFAULT_VISUAL_THEME,
   resolveEffectivePlazaStyle,
   resolveEffectiveVisualTheme,
-  resolveSessionBgmState,
-  updateSessionBgmState,
   type PlazaPreviewEntry,
   type RouteScope,
   type RouteScopeKind,
-  type SessionBgmState,
   type SpaceThemeEntry,
 } from '../utils/themeScope.ts'
 
@@ -78,19 +72,10 @@ interface KoharuContextValue {
   clearPlazaPreviewEntry: (sessionVersion?: number) => void
   effectivePlazaStyle: BlogPlazaStyle | null
   effectiveVisualTheme: EffectiveVisualTheme
-  bgmOpen: boolean
-  setBgmOpen: (v: boolean) => void
   /** @deprecated Use effectiveVisualTheme / setSpaceThemeEntry instead */
   activeSpaceTheme: EffectiveVisualTheme | null
   /** @deprecated Use setSpaceThemeEntry / setPlazaPreviewEntry instead */
   setActiveSpaceTheme: (cfg: BlogThemeConfig | null) => void
-  currentTrackIndex: number
-  isPlaying: boolean
-  setPlaying: React.Dispatch<React.SetStateAction<boolean>>
-  setTrackIndex: React.Dispatch<React.SetStateAction<number>>
-  playTrack: (list: PlaylistItem[], index: number) => void
-  activePlaylist: PlaylistItem[]
-  setActivePlaylist: (list: PlaylistItem[]) => void
 }
 
 const KoharuContext = createContext<KoharuContextValue>({
@@ -125,13 +110,8 @@ const KoharuContext = createContext<KoharuContextValue>({
   clearPlazaPreviewEntry: () => {},
   effectivePlazaStyle: null,
   effectiveVisualTheme: DEFAULT_VISUAL_THEME,
-  bgmOpen: false,
-  setBgmOpen: () => {},
   activeSpaceTheme: null,
   setActiveSpaceTheme: () => {},
-  currentTrackIndex: 0, isPlaying: false, setPlaying: () => {}, setTrackIndex: () => {}, playTrack: () => {},
-  activePlaylist: DEFAULT_PLAYLIST,
-  setActivePlaylist: () => {},
 })
 
 function readStorage<T extends string = string>(key: string, fallback: T): T {
@@ -363,17 +343,7 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
   const [spaceThemeEntry, setSpaceThemeEntry] = useState<SpaceThemeEntry | null>(null)
   const [plazaPreviewEntry, setPlazaPreviewEntry] = useState<PlazaPreviewEntry | null>(null)
 
-  const sessionVersionRef = useRef(sessionVersion)
-  sessionVersionRef.current = sessionVersion
-
-  const [bgmState, setBgmState] = useState<SessionBgmState>(() =>
-    createDefaultSessionBgmState(sessionVersion)
-  )
-
   useEffect(() => {
-    setBgmState((prev) =>
-      prev.sessionVersion === sessionVersion ? prev : createDefaultSessionBgmState(sessionVersion)
-    )
     setMobileDrawerOpen(false)
   }, [sessionVersion])
 
@@ -440,42 +410,6 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
       }),
     [routeScope, sessionVersion, saved, spaceThemeEntry, plazaPreviewEntry]
   )
-
-  const resolvedBgm = resolveSessionBgmState(bgmState, sessionVersion)
-
-  const setBgmOpen = useCallback((open: boolean) => {
-    setBgmState((prev) =>
-      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setOpen', open })
-    )
-  }, [])
-
-  const setPlaying: React.Dispatch<React.SetStateAction<boolean>> = useCallback((value) => {
-    setBgmState((prev) =>
-      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setPlaying', playing: value })
-    )
-  }, [])
-
-  const setTrackIndex: React.Dispatch<React.SetStateAction<number>> = useCallback((value) => {
-    setBgmState((prev) =>
-      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setTrackIndex', index: value })
-    )
-  }, [])
-
-  const setActivePlaylist = useCallback((list: PlaylistItem[]) => {
-    setBgmState((prev) =>
-      updateSessionBgmState(prev, sessionVersionRef.current, { type: 'setPlaylist', playlist: list })
-    )
-  }, [])
-
-  const playTrack = useCallback((list: PlaylistItem[], index: number) => {
-    setBgmState((prev) =>
-      updateSessionBgmState(prev, sessionVersionRef.current, {
-        type: 'playTrack',
-        playlist: list,
-        index,
-      })
-    )
-  }, [])
 
   const setActiveSpaceTheme = useCallback((_cfg: BlogThemeConfig | null) => {
     // Deprecated no-op shim; callers migrate to setSpaceThemeEntry / setPlazaPreviewEntry.
@@ -606,17 +540,8 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
         clearPlazaPreviewEntry,
         effectivePlazaStyle,
         effectiveVisualTheme,
-        bgmOpen: resolvedBgm.bgmOpen,
-        setBgmOpen,
         activeSpaceTheme: effectiveVisualTheme,
         setActiveSpaceTheme,
-        currentTrackIndex: resolvedBgm.currentTrackIndex,
-        isPlaying: resolvedBgm.isPlaying,
-        setPlaying,
-        setTrackIndex,
-        playTrack,
-        activePlaylist: resolvedBgm.activePlaylist,
-        setActivePlaylist,
       }}
     >
       {children}
@@ -627,5 +552,3 @@ export function KoharuProvider({ children }: { children: ReactNode }) {
 export function useKoharu() {
   return useContext(KoharuContext)
 }
-
-export { DEFAULT_PLAYLIST }
