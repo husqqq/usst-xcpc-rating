@@ -17,6 +17,7 @@
 
 ## 文档目录
 
+- [平台用户使用帮助手册（Rating 系统 + 博客园）](docs/user-guide.md)
 - [系统整体设计与技术规格（PostgreSQL + Elo-MMR + 扩展架构）](docs/system-design.md)
 - [统一榜单导入格式规范与转换指南（DOMjudge & Excel）](docs/import-format-guide.md)
 - [个人主页绑定与同步 Codeforces / AtCoder Rating 实现文档](docs/cf-atcoder-sync-guide.md)
