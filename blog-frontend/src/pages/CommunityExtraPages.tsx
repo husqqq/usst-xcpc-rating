@@ -181,10 +181,10 @@ export function LoginPage() {
       cover={
         <HeroCover presetKey="sakura-spring" compact>
           <h1 className="motion-rise cover-title-shadow font-koharu-round text-4xl font-extrabold tracking-widest">
-            登录博客园
+            登录 USST XCPC 博客园
           </h1>
           <p className="motion-rise shadow-text mt-2 text-sm text-white/90" style={{ '--i': 1 } as React.CSSProperties}>
-            使用你的 USST XCPC 集训队学号账号登录，开启专属个人博客主页
+            本系统不开放自助注册，请使用管理员下发的学号与密码登录
           </p>
         </HeroCover>
       }
@@ -192,29 +192,48 @@ export function LoginPage() {
       <form onSubmit={submit} className="koharu-surface mx-auto max-w-md space-y-5 rounded-2xl p-8">
         <div className="text-center">
           <Sparkles className="mx-auto h-8 w-8 text-[hsl(var(--primary))]" />
-          <h2 className="font-koharu-round mt-2 text-xl font-bold">欢迎回来</h2>
+          <h2 className="font-koharu-round mt-2 text-xl font-bold">登录 USST XCPC 博客园</h2>
+          <p className="mt-1.5 text-sm text-[hsl(var(--muted-foreground))]">
+            本系统不开放自助注册，请使用管理员下发的学号与密码登录
+          </p>
         </div>
 
-        <div className="space-y-3">
-          <input
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            required
-            placeholder="学号 / 管理员账号（如 2023000101）"
-            className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
-          />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            placeholder="密码"
-            className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
-          />
-        </div>
+        {error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            {error}
+          </div>
+        )}
 
-        {error && <p className="text-xs text-rose-500">{error}</p>}
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="blog-login-username" className="mb-1.5 block text-sm font-medium">
+              学号
+            </label>
+            <input
+              id="blog-login-username"
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+              placeholder="请输入学号"
+              className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label htmlFor="blog-login-password" className="mb-1.5 block text-sm font-medium">
+              密码
+            </label>
+            <input
+              id="blog-login-password"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              placeholder="请输入密码"
+              className="w-full rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] px-4 py-3 text-sm focus:border-[hsl(var(--primary))] focus:outline-none"
+            />
+          </div>
+        </div>
 
         <button
           type="submit"
