@@ -1,6 +1,11 @@
-import { isSameOriginAssetUrl, resolveAssetUrlWithEnv, type AssetUrlEnv } from './assetUrl.ts'
+import {
+  isSameOriginAssetUrl,
+  resolveAssetUrlWithEnv,
+  stripCoverCropFragment,
+  type AssetUrlEnv,
+} from './assetUrl.ts'
 
-export { isSameOriginAssetUrl, resolveAssetUrlWithEnv }
+export { isSameOriginAssetUrl, resolveAssetUrlWithEnv, stripCoverCropFragment }
 export type { AssetUrlEnv }
 
 export const MAX_COVER_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -37,6 +42,133 @@ export interface NormalizedCropRect {
   y: number
   width: number
   height: number
+}
+
+export interface CroppedImageLayout {
+  width: number
+  height: number
+  left: number
+  top: number
+}
+
+const CROP_FRAGMENT_RE =
+  /#crop=(0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/
+
+export function parseCoverCrop(rawUrl: string | null | undefined): NormalizedCropRect | null {
+  const trimmed = rawUrl?.trim()
+  if (!trimmed) return null
+  const match = CROP_FRAGMENT_RE.exec(trimmed)
+  if (!match) return null
+  const x = Number(match[1])
+  const y = Number(match[2])
+  const width = Number(match[3])
+  const height = Number(match[4])
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    x < 0 ||
+    x >= 1 ||
+    y < 0 ||
+    y >= 1 ||
+    width < 0.05 ||
+    width > 1 ||
+    height < 0.05 ||
+    height > 1 ||
+    x + width > 1.0005 ||
+    y + height > 1.0005
+  ) {
+    return null
+  }
+  return clampCropRect({ x, y, width, height })
+}
+
+export function stripCoverCrop(rawUrl: string | null | undefined): string {
+  return stripCoverCropFragment(rawUrl)
+}
+
+export function isFullImageCrop(rect: NormalizedCropRect | null | undefined): boolean {
+  if (!rect) return true
+  return rect.x <= 0.0005 && rect.y <= 0.0005 && rect.width >= 0.9995 && rect.height >= 0.9995
+}
+
+function formatCropNum(v: number): string {
+  const clamped = Math.min(1, Math.max(0, v))
+  const fixed = clamped.toFixed(4)
+  return fixed.replace(/\.?0+$/, '') || '0'
+}
+
+export function withCoverCrop(
+  rawUrl: string,
+  rect: NormalizedCropRect | null | undefined
+): string {
+  const base = stripCoverCropFragment(rawUrl)
+  if (!base) return ''
+  if (!rect || isFullImageCrop(rect)) return base
+  const clamped = clampCropRect(rect)
+  if (isFullImageCrop(clamped)) return base
+  return `${base}#crop=${formatCropNum(clamped.x)},${formatCropNum(clamped.y)},${formatCropNum(clamped.width)},${formatCropNum(clamped.height)}`
+}
+
+/**
+ * Computes exact rendered image dimensions and offsets inside an overflow-hidden
+ * container so the normalized `crop` rectangle covers 100% of the container
+ * without letterboxing, centered on the crop box and clamped within image bounds.
+ */
+export function computeCroppedImageLayout(
+  crop: NormalizedCropRect,
+  naturalWidth: number,
+  naturalHeight: number,
+  boxWidth: number,
+  boxHeight: number
+): CroppedImageLayout | null {
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    !Number.isFinite(boxWidth) ||
+    !Number.isFinite(boxHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0 ||
+    boxWidth <= 0 ||
+    boxHeight <= 0
+  ) {
+    return null
+  }
+  const safe = clampCropRect(crop)
+  const cropW = safe.width * naturalWidth
+  const cropH = safe.height * naturalHeight
+  const cropAspect = cropW / cropH
+  const boxAspect = boxWidth / boxHeight
+  const natAspect = naturalWidth / naturalHeight
+
+  let width: number
+  let height: number
+  if (cropAspect >= boxAspect) {
+    height = boxHeight / safe.height
+    width = height * natAspect
+  } else {
+    width = boxWidth / safe.width
+    height = width / natAspect
+  }
+
+  // Guard against floating-point undershoot leaving a 1px seam
+  if (width < boxWidth) {
+    width = boxWidth
+    height = width / natAspect
+  }
+  if (height < boxHeight) {
+    height = boxHeight
+    width = height * natAspect
+  }
+
+  const cx = safe.x + safe.width / 2
+  const cy = safe.y + safe.height / 2
+  const rawLeft = boxWidth / 2 - cx * width
+  const rawTop = boxHeight / 2 - cy * height
+  const left = Math.min(0, Math.max(boxWidth - width, rawLeft))
+  const top = Math.min(0, Math.max(boxHeight - height, rawTop))
+  return { width, height, left, top }
 }
 
 export interface PixelCropRect {

@@ -1872,3 +1872,44 @@ def test_plaza_style_validation_redaction_refs_and_concurrent_jsonb_merge(client
         db.commit()
     assert client.get(path, headers=me).status_code == 200
 
+
+def test_cover_non_destructive_crop_fragment_and_ref_counts(client, actors):
+    me, _, _ = actors
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    up = client.post(f"{ROOT}/images", headers=me, files={"file": ("banner.png", png_bytes, "image/png")})
+    assert up.status_code == 201
+    img = up.json()
+
+    cropped_url = f"{img['url']}#crop=0.1,0.2,0.75,0.5"
+    # Valid #crop fragment accepted on post cover, profile hero cover, and plaza_style hero cover
+    post = create(client, me, "public", slug="cropped-cover-post", cover_url=cropped_url)
+    assert post["cover_url"] == cropped_url
+
+    prof = client.patch(
+        f"{ROOT}/profile/me",
+        headers=me,
+        json={
+            "hero_cover_url": "preset:sakura-spring#crop=0.05,0.1,0.9,0.6",
+            "theme_config": {"plaza_style": {"enabled": True, "hero_cover_url": cropped_url}},
+        },
+    )
+    assert prof.status_code == 200
+    assert prof.json()["hero_cover_url"] == "preset:sakura-spring#crop=0.05,0.1,0.9,0.6"
+    assert prof.json()["theme_config"]["plaza_style"]["hero_cover_url"] == cropped_url
+
+    # Image reference counting still tracks `/api/blogs/images/{id}#crop=...`
+    media = client.get(f"{ROOT}/images/mine", headers=me).json()
+    matched = [item for item in media["items"] if item["id"] == img["id"]][0]
+    assert matched["ref_count"] == 2
+
+    # Invalid / out-of-bounds crop fragments are rejected with 422
+    for bad in (
+        f"{img['url']}#crop=0.8,0.8,0.5,0.5",
+        f"{img['url']}#crop=0,0,0.01,0.5",
+        f"{img['url']}#crop=abc,0,1,1",
+        f"{img['url']}#other=1",
+    ):
+        resp = client.patch(f"{ROOT}/profile/me", headers=me, json={"hero_cover_url": bad})
+        assert resp.status_code == 422, f"expected 422 for {bad}, got {resp.status_code}"
+
+

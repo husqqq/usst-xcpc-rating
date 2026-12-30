@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { api, COVER_PRESETS, resolveAssetUrl } from '../api'
 import { CoverCropModal, type CoverCropSource } from '../components/CoverCropModal'
+import { CroppedImage } from '../components/CroppedImage'
 import { HeroCover } from '../components/HeroCover'
 import { MediaLibraryPickerModal } from '../components/MediaLibraryPickerModal'
 import { ErrorCard, Pagination, usePage, useRequest } from '../components/Pagination'
@@ -32,6 +33,11 @@ import { TwoColumnLayout } from '../components/TwoColumnLayout'
 import { useAuth } from '../context/AuthContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import { usePageMeta } from '../hooks/usePageMeta'
+import {
+  stripCoverCrop,
+  withCoverCrop,
+  type NormalizedCropRect,
+} from '../utils/coverCrop'
 import {
   createOperationGuard,
   createScopedBusyTracker,
@@ -301,7 +307,7 @@ function SiteConfigTab() {
     setCropModalState(null)
   }
 
-  const handleConfirmCroppedCover = async (croppedFile: File) => {
+  const handleConfirmCroppedCover = async (file: File, cropRect: NormalizedCropRect) => {
     if (!cropModalState) return
     const { handle } = cropModalState
     if (
@@ -318,7 +324,7 @@ function SiteConfigTab() {
     setCoverBusyTick((t) => t + 1)
     setError(null)
     try {
-      const res = await api.uploadImage(croppedFile, handle.token, handle.sessionVersion)
+      const res = await api.uploadImage(file, handle.token, handle.sessionVersion)
       if (
         !coverGuardRef.current.isCurrent(
           handle,
@@ -332,8 +338,8 @@ function SiteConfigTab() {
       }
       cropCompletedRef.current = true
       dirtyRef.current = true
-      setHeroCoverUrl(res.url)
-      setMsg('封面图片已上传，记得点击底部「保存站点配置」生效')
+      setHeroCoverUrl(withCoverCrop(res.url, cropRect))
+      setMsg('封面图片已上传并应用框选，记得点击底部「保存站点配置」生效')
     } finally {
       release()
       if (mountedRef.current) setCoverBusyTick((t) => t + 1)
@@ -554,7 +560,7 @@ function SiteConfigTab() {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
             <div className="relative h-32 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--muted))]">
               {previewCover && (
-                <img src={previewCover} alt="广场封面预览" className="h-full w-full object-cover" />
+                <CroppedImage rawUrl={rawPreviewCover} srcOverride={previewCover} alt="广场封面预览" />
               )}
               <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2.5 py-0.5 text-xs text-white backdrop-blur-xs">
                 当前预览
@@ -565,7 +571,7 @@ function SiteConfigTab() {
                 {COVER_PRESETS.map((preset) => {
                   const presetVal = `preset:${preset.key}`
                   const selected =
-                    heroCoverUrl === presetVal ||
+                    stripCoverCrop(heroCoverUrl) === presetVal ||
                     (!heroCoverUrl && preset.key === 'sakura-spring')
                   return (
                     <button
@@ -803,16 +809,16 @@ function SiteConfigTab() {
     <CoverCropModal
       open={cropModalState !== null}
       source={cropModalState?.source ?? null}
-      title="广场默认头图预览与框选裁剪"
+      title="广场默认头图预览与无损框选"
       previewTitle={siteTitle.trim() || 'USST XCPC 博客园'}
       previewSubtitle={siteSubtitle.trim() || '记录每一道 AC 与每一次成长'}
       onClose={handleCloseCoverCropModal}
       onConfirmFile={handleConfirmCroppedCover}
-      onUseOriginalUrl={(url) => {
+      onConfirmUrl={(framedUrl) => {
         cropCompletedRef.current = true
         dirtyRef.current = true
-        setHeroCoverUrl(url)
-        setMsg('已直接使用所选媒体库图片作为广场默认封面，记得点击底部「保存站点配置」生效')
+        setHeroCoverUrl(framedUrl)
+        setMsg('已应用广场默认封面与框选区域，记得点击底部「保存站点配置」生效')
       }}
     />
     <MediaLibraryPickerModal

@@ -21,6 +21,7 @@ import {
 import { COVER_PRESETS, resolveAssetUrl } from '../api'
 import type { BlogOverviewResponse, BlogPostSummary, BlogVisibility } from '../types'
 import { categoryHref, tagHref } from '../utils/blogLinks'
+import { CroppedImage } from './CroppedImage'
 
 function pickPresetUrl(seed: string): string {
   let h = 2166136261
@@ -102,11 +103,11 @@ export function PostCard({
           leftClip ? 'clip-path-post-img-left md:order-1' : 'clip-path-post-img-right md:order-2'
         }`}
       >
-        <img
-          src={coverSrc}
-          alt=""
+        <CroppedImage
+          rawUrl={post.cover_url}
+          srcOverride={coverSrc}
           loading="lazy"
-          className="post-item-cover-media h-full w-full object-cover"
+          imgClassName="post-item-cover-media"
         />
         {(showPinned || showFeatured) && (
           <div className={`absolute top-2.5 z-10 flex gap-1.5 ${leftClip ? 'left-2.5' : 'right-2.5'}`}>

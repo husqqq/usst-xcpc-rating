@@ -18,6 +18,26 @@ PostTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 
 
+_CROP_NUM = r"(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)"
+_CROP_FRAGMENT_RE = re.compile(rf"^#crop=({_CROP_NUM}),({_CROP_NUM}),({_CROP_NUM}),({_CROP_NUM})$")
+
+
+def _split_crop_fragment(value: str) -> tuple[str, str]:
+    idx = value.rfind("#crop=")
+    if idx < 0:
+        return value, ""
+    base, frag = value[:idx], value[idx:]
+    match = _CROP_FRAGMENT_RE.fullmatch(frag)
+    if not match:
+        raise ValueError("Invalid crop coordinates")
+    x, y, w, h = (float(part) for part in match.groups())
+    if not (0.0 <= x < 1.0 and 0.0 <= y < 1.0 and 0.05 <= w <= 1.0 and 0.05 <= h <= 1.0):
+        raise ValueError("Crop coordinates out of range")
+    if x + w > 1.0005 or y + h > 1.0005:
+        raise ValueError("Crop region exceeds image bounds")
+    return base, frag
+
+
 def url(value: str) -> str:
     if re.fullmatch(r"/api/blogs/images/[a-zA-Z0-9_-]{1,36}", value):
         return value
@@ -28,7 +48,9 @@ def url(value: str) -> str:
 
 
 def cover(value: str) -> str:
-    return value if re.fullmatch(r"preset:[a-zA-Z0-9_-]+", value) else url(value)
+    base, frag = _split_crop_fragment(value)
+    validated_base = base if re.fullmatch(r"preset:[a-zA-Z0-9_-]+", base) else url(base)
+    return validated_base + frag
 
 
 Url = Annotated[str, Field(max_length=512), AfterValidator(url)]

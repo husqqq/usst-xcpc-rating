@@ -3,6 +3,7 @@ import { resolveAssetUrl, resolvePresetCoverUrl } from '../api'
 import { useKoharu } from '../context/KoharuContext'
 import { useSiteConfig } from '../context/SiteConfigContext'
 import { resolveHeroCoverUrl, type HeroScope } from '../utils/themeScope'
+import { CroppedImage } from './CroppedImage'
 
 export function WaveSvg() {
   return (
@@ -83,13 +84,12 @@ export function HeroCover({
     >
       {/* Parallax Anime Landscape Background */}
       <div className="absolute inset-0 -z-10 overflow-hidden bg-[#1e1742]">
-        <img
-          src={imgSrc}
-          alt=""
-          className="h-full w-full object-cover will-change-transform"
-          style={{
-            transform: `translate3d(0, ${Math.round(scrollY * parallaxFactor)}px, 0) scale(1.06)`,
-          }}
+        <CroppedImage
+          rawUrl={rawCover}
+          srcOverride={imgSrc}
+          extraScale={1.06}
+          translateY={scrollY * parallaxFactor}
+          className="will-change-transform"
         />
       </div>
 

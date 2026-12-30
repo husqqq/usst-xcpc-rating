@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { isSameOriginAssetUrl, resolveAssetUrlWithEnv } from '../src/utils/assetUrl.ts'
 import {
+  computeCroppedImageLayout,
   computeOutputDimensions,
   COVER_FALLBACK_BG,
   CoverCropError,
@@ -13,8 +14,11 @@ import {
   MAX_COVER_OUTPUT_PIXELS,
   MAX_COVER_UPLOAD_BYTES,
   moveCropRect,
+  parseCoverCrop,
   resizeCropRectByHandle,
+  stripCoverCrop,
   toNaturalPixelCrop,
+  withCoverCrop,
   type EncodeRequest,
 } from '../src/utils/coverCrop.ts'
 
@@ -159,5 +163,45 @@ describe('coverCrop & assetUrl', () => {
         }),
       (err: unknown) => err instanceof CoverCropError && err.code === 'SIZE_LIMIT_EXCEEDED'
     )
+  })
+
+  it('round-trips non-destructive #crop fragments and computes exact container layouts', () => {
+    const raw = '/api/blogs/images/abc-123'
+    const framed = withCoverCrop(raw, { x: 0.125, y: 0.25, width: 0.5, height: 0.4 })
+    assert.equal(framed, '/api/blogs/images/abc-123#crop=0.125,0.25,0.5,0.4')
+    assert.equal(stripCoverCrop(framed), raw)
+    assert.deepEqual(parseCoverCrop(framed), { x: 0.125, y: 0.25, width: 0.5, height: 0.4 })
+
+    // Full-frame crop omits fragment to keep URL clean
+    assert.equal(withCoverCrop(framed, { x: 0, y: 0, width: 1, height: 1 }), raw)
+
+    // resolveAssetUrlWithEnv strips #crop fragment cleanly for <img> src & presets
+    assert.equal(
+      resolveAssetUrlWithEnv(framed, { baseUrl: '/blog/' }),
+      '/blog/api/blogs/images/abc-123'
+    )
+    assert.equal(
+      resolveAssetUrlWithEnv('preset:sakura-spring#crop=0.1,0.1,0.8,0.6', {
+        baseUrl: '/blog/',
+        presets: [{ key: 'sakura-spring', url: '/blog/covers/sakura-spring.jpg' }],
+      }),
+      '/blog/covers/sakura-spring.jpg'
+    )
+
+    // Invalid / out-of-bounds fragment returns null
+    assert.equal(parseCoverCrop('/api/blogs/images/abc#crop=0.8,0.8,0.5,0.5'), null)
+    assert.equal(parseCoverCrop('/api/blogs/images/abc#crop=bad'), null)
+
+    // Exact layout geometry: 1000x1000 image, 1000x500 container, top-half crop (0,0,1,0.5)
+    const topHalf = computeCroppedImageLayout({ x: 0, y: 0, width: 1, height: 0.5 }, 1000, 1000, 1000, 500)
+    assert.deepEqual(topHalf, { width: 1000, height: 1000, left: 0, top: 0 })
+
+    // Zoomed crop: bottom-right [0.6..1.0] x [0.7..0.9] -> width=2500, height=2500, left=-1500, top=-1750
+    const zoomed = computeCroppedImageLayout({ x: 0.6, y: 0.7, width: 0.4, height: 0.2 }, 1000, 1000, 1000, 500)
+    assert.ok(zoomed)
+    assert.ok(Math.abs(zoomed.width - 2500) < 1e-6)
+    assert.ok(Math.abs(zoomed.height - 2500) < 1e-6)
+    assert.ok(Math.abs(zoomed.left - -1500) < 1e-6)
+    assert.ok(Math.abs(zoomed.top - -1750) < 1e-6)
   })
 })

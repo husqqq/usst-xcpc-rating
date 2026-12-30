@@ -49,6 +49,11 @@ import {
   type NormalizedThemeConfig,
 } from '../utils/themeMerge'
 import {
+  stripCoverCrop,
+  withCoverCrop,
+  type NormalizedCropRect,
+} from '../utils/coverCrop'
+import {
   classifyUploadError,
   createOperationGuard,
   createScopedBusyTracker,
@@ -601,7 +606,7 @@ function SettingsForm() {
     setCropModalState(null)
   }
 
-  const handleConfirmCroppedHero = async (croppedFile: File) => {
+  const handleConfirmCroppedHero = async (file: File, cropRect: NormalizedCropRect) => {
     if (!cropModalState) return
     const { target, handle } = cropModalState
     const guard =
@@ -614,25 +619,26 @@ function SettingsForm() {
     setError(null)
     setMsg(null)
     try {
-      const res = await api.uploadImage(croppedFile, handle.token, handle.sessionVersion)
+      const res = await api.uploadImage(file, handle.token, handle.sessionVersion)
       if (!guard.isCurrent(handle, getSessionVersion(), getActiveToken(), mounted.current)) {
         return
       }
+      const framedUrl = withCoverCrop(res.url, cropRect)
       cropCompletedRef.current = true
       dirty.current = true
       if (target === 'space-hero') {
-        setHeroCover(res.url)
-        setMsg('个人主页头图已更新，记得点击「保存设置」生效')
+        setHeroCover(framedUrl)
+        setMsg('个人主页头图已上传并应用框选，记得点击「保存设置」生效')
       } else {
         setThemeCfg((prev) => ({
           ...prev,
           plaza_style: {
             ...prev.plaza_style,
             enabled: true,
-            hero_cover_url: res.url,
+            hero_cover_url: framedUrl,
           },
         }))
-        setMsg('全站浏览头图已更新，记得点击「保存设置」生效')
+        setMsg('全站浏览头图已上传并应用框选，记得点击「保存设置」生效')
       }
     } finally {
       release()
@@ -761,25 +767,25 @@ function SettingsForm() {
     }
   }
 
-  const handleUseOriginalHeroUrl = (url: string) => {
+  const handleConfirmFramedHeroUrl = (framedUrl: string) => {
     if (!cropModalState) return
     const { target } = cropModalState
     cropCompletedRef.current = true
     dirty.current = true
     setError(null)
     if (target === 'space-hero') {
-      setHeroCover(url)
-      setMsg('已直接使用所选个人主页头图，记得点击「保存设置」生效')
+      setHeroCover(framedUrl)
+      setMsg('已应用个人主页头图与框选区域，记得点击「保存设置」生效')
     } else {
       setThemeCfg((prev) => ({
         ...prev,
         plaza_style: {
           ...prev.plaza_style,
           enabled: true,
-          hero_cover_url: url,
+          hero_cover_url: framedUrl,
         },
       }))
-      setMsg('已直接使用所选全站浏览头图，记得点击「保存设置」生效')
+      setMsg('已应用全站浏览头图与框选区域，记得点击「保存设置」生效')
     }
   }
 
@@ -970,7 +976,7 @@ function SettingsForm() {
               <h2 className="font-koharu-round text-base font-bold">1. 我的空间头图（Hero Banner）</h2>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {COVER_PRESETS.map((p) => {
-                  const selected = displayedSpaceCover === `preset:${p.key}`
+                  const selected = stripCoverCrop(displayedSpaceCover) === `preset:${p.key}`
                   return (
                     <button
                       key={p.key}
@@ -1290,7 +1296,7 @@ function SettingsForm() {
                 <h2 className="font-koharu-round text-base font-bold">1. 全站浏览头图（Hero Banner）</h2>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {COVER_PRESETS.map((p) => {
-                    const selected = plazaStyle.hero_cover_url === `preset:${p.key}`
+                    const selected = stripCoverCrop(displayedPlazaCover) === `preset:${p.key}`
                     return (
                       <button
                         key={p.key}
@@ -2047,7 +2053,7 @@ function SettingsForm() {
         }
         onClose={handleCloseCropModal}
         onConfirmFile={handleConfirmCroppedHero}
-        onUseOriginalUrl={handleUseOriginalHeroUrl}
+        onConfirmUrl={handleConfirmFramedHeroUrl}
       />
 
       <MediaLibraryPickerModal

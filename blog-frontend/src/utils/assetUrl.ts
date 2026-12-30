@@ -33,8 +33,17 @@ export function resolvePresetCoverUrlWithEnv(key: string, env: AssetUrlEnv = {})
   return `${basePrefix}/covers/${cleanKey}.jpg`
 }
 
+const CROP_FRAGMENT_SUFFIX_RE =
+  /#crop=(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?),(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/
+
+export function stripCoverCropFragment(rawUrl: string | null | undefined): string {
+  const trimmed = rawUrl?.trim() ?? ''
+  if (!trimmed) return ''
+  return trimmed.replace(CROP_FRAGMENT_SUFFIX_RE, '')
+}
+
 export function resolveAssetUrlWithEnv(rawUrl: string | null | undefined, env: AssetUrlEnv = {}): string | null {
-  const url = rawUrl?.trim()
+  const url = stripCoverCropFragment(rawUrl)
   if (!url) return null
   if (url.startsWith('http://') || url.startsWith('https://')) return url
   if (url.startsWith('preset:')) {

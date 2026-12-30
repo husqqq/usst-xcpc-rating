@@ -62,6 +62,11 @@ import {
   type DraftSnapshotCore,
 } from '../utils/draftNormalize'
 import {
+  stripCoverCrop,
+  withCoverCrop,
+  type NormalizedCropRect,
+} from '../utils/coverCrop'
+import {
   classifyUploadError,
   createOperationGuard,
   createScopedBusyTracker,
@@ -1402,7 +1407,7 @@ function PostEditor() {
     setCropModalState(null)
   }
 
-  const handleConfirmCroppedCover = async (croppedFile: File) => {
+  const handleConfirmCroppedCover = async (file: File, cropRect: NormalizedCropRect) => {
     if (!cropModalState) return
     const { handle } = cropModalState
     if (
@@ -1419,7 +1424,7 @@ function PostEditor() {
     setBusyTick((t) => t + 1)
     setError(null)
     try {
-      const res = await api.uploadImage(croppedFile, handle.token, handle.sessionVersion)
+      const res = await api.uploadImage(file, handle.token, handle.sessionVersion)
       if (
         !coverGuardRef.current.isCurrent(
           handle,
@@ -1431,16 +1436,16 @@ function PostEditor() {
         return
       }
       cropCompletedRef.current = true
-      setCoverUrl(res.url)
+      setCoverUrl(withCoverCrop(res.url, cropRect))
     } finally {
       release()
       if (mounted.current) setBusyTick((t) => t + 1)
     }
   }
 
-  const handleUseOriginalCoverUrl = (url: string) => {
+  const handleConfirmFramedCoverUrl = (framedUrl: string) => {
     cropCompletedRef.current = true
-    setCoverUrl(url)
+    setCoverUrl(framedUrl)
   }
 
   const handleSelectFromMediaLibrary = (item: BlogMediaItem) => {
@@ -2103,7 +2108,7 @@ function PostEditor() {
                   setCoverUrl(`preset:${p.key}`)
                 }}
                 className={`overflow-hidden rounded-lg border-2 transition ${
-                  coverUrl === `preset:${p.key}` ? 'border-[hsl(var(--primary))] scale-105' : 'border-transparent opacity-80 hover:opacity-100'
+                  stripCoverCrop(coverUrl) === `preset:${p.key}` ? 'border-[hsl(var(--primary))] scale-105' : 'border-transparent opacity-80 hover:opacity-100'
                 }`}
                 title={p.name}
               >
@@ -2262,12 +2267,12 @@ function PostEditor() {
       <CoverCropModal
         open={cropModalState !== null}
         source={cropModalState?.source ?? null}
-        title="文章封面预览与框选裁剪"
+        title="文章封面预览与无损框选"
         previewTitle={title.trim() || (isEdit ? '编辑文章' : '创作新文章')}
         previewSubtitle={summary.trim() || 'Markdown · KaTeX 数学公式 · Mac 代码高亮'}
         onClose={handleCloseCoverCropModal}
         onConfirmFile={handleConfirmCroppedCover}
-        onUseOriginalUrl={handleUseOriginalCoverUrl}
+        onConfirmUrl={handleConfirmFramedCoverUrl}
       />
       <MediaLibraryPickerModal
         open={mediaPickerTarget !== null}
