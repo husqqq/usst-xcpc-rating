@@ -16,11 +16,17 @@ export interface ApiTokenItem {
   last_used_at: string | null
   revoked_at: string | null
   status: 'active' | 'expired' | 'revoked' | 'invalidated'
+  can_reveal?: boolean
 }
 
 export interface ApiTokenCreated {
   token: string
   item: ApiTokenItem
+}
+
+export interface ApiTokenRevealed {
+  id: number
+  token: string
 }
 
 export interface ApiTokenList {

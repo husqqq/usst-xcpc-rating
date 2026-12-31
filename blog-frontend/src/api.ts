@@ -2,6 +2,7 @@ import type {
   ApiTokenCreate,
   ApiTokenCreated,
   ApiTokenList,
+  ApiTokenRevealed,
   BlogAdminCommentListResponse,
   BlogAnalyticsSummary,
   BlogAuthorListResponse,
@@ -389,12 +390,21 @@ export const api = {
     })
   },
 
-  revokeApiToken(id: number): Promise<{ revoked: boolean; id: number }> {
+  revokeApiToken(id: number): Promise<{ revoked: boolean; deleted?: boolean; id: number }> {
     return request(`/api/blogs/api-tokens/${id}`, { method: 'DELETE', requiresAuthSession: true })
   },
 
-  revokeAllApiTokens(): Promise<{ revoked: number }> {
+  revokeAllApiTokens(): Promise<{ revoked: number; deleted?: number }> {
     return request('/api/blogs/api-tokens/revoke-all', { method: 'POST', requiresAuthSession: true })
+  },
+
+  revealApiToken(id: number, password: string): Promise<ApiTokenRevealed> {
+    return request(`/api/blogs/api-tokens/${id}/reveal`, {
+      method: 'POST',
+      requiresAuthSession: true,
+      cache: 'no-store',
+      body: JSON.stringify({ password }),
+    })
   },
 
   getOverview(): Promise<BlogOverviewResponse> {

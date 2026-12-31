@@ -638,6 +638,7 @@ class BlogApiToken(Base):
     name: Mapped[str] = mapped_column(String(64))
     token_prefix: Mapped[str] = mapped_column(String(20))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, server_default="0")
     scopes_json: Mapped[list[str]] = mapped_column(
         JSONB, server_default=text("""'["blog:read","blog:write","media:write"]'::jsonb""")

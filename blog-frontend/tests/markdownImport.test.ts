@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import { crc32, deflateRawSync } from 'node:zlib'
 import ts from 'typescript'
 import fixture from '../../docs/fixtures/markdown-import-cases.json' with { type: 'json' }
-import { resolveCliBaseUrl, toolSnippets } from '../src/utils/cliConfig.ts'
+import { resolveCliBaseUrl, resolveCliWheelUrl, toolSnippets } from '../src/utils/cliConfig.ts'
 import { beginImport, classifyFiles, importBlockedReason } from '../src/utils/editorImport.ts'
 import { unpackZip, MAX_ARCHIVE, MAX_ENTRY } from '../src/utils/importZip.ts'
 import { parseFrontmatter, rewriteImages, prepareImport } from '../src/utils/markdownImport.ts'
@@ -285,15 +285,25 @@ describe('导入与状态隔离', () => {
   })
 })
 
-it('resolves CLI deployment bases and keeps secrets opt-in', () => {
+it('resolves CLI deployment bases, wheel URL, and keeps secrets opt-in', () => {
   const origin = 'https://example.org'
   assert.equal(resolveCliBaseUrl({ baseUrl: '/' }, origin), origin)
   assert.equal(resolveCliBaseUrl({ baseUrl: '/blog/', apiBase: '' }, origin), fixture.apiBase)
   assert.equal(resolveCliBaseUrl({ baseUrl: '/blog/', apiBase: ' /backend/ ' }, origin), origin + '/backend')
   assert.equal(resolveCliBaseUrl({ apiBase: 'https://api.example.net/v1/' }, origin), 'https://api.example.net/v1')
-  const defaults = toolSnippets(fixture.apiBase)
+  assert.equal(
+    resolveCliWheelUrl({ baseUrl: '/blog/' }, origin),
+    'https://example.org/blog/downloads/usst_blog_cli-0.1.0-py3-none-any.whl',
+  )
+  assert.equal(
+    resolveCliWheelUrl({ baseUrl: '/' }, origin),
+    'https://example.org/downloads/usst_blog_cli-0.1.0-py3-none-any.whl',
+  )
+  const defaults = toolSnippets(fixture.apiBase, undefined, resolveCliWheelUrl({ baseUrl: '/blog/' }, origin))
   assert.equal(JSON.parse(defaults.cli).token, '<YOUR_API_KEY>')
   assert.equal(defaults.typora, 'usst-blog upload')
+  assert.ok(defaults.pipInstall.includes('usst_blog_cli-0.1.0-py3-none-any.whl'))
+  assert.ok(defaults.uvInstall.includes('usst_blog_cli-0.1.0-py3-none-any.whl'))
   const config = JSON.parse(toolSnippets(origin, 'fake').mcp).mcpServers['usst-blog']
   assert.deepEqual(config.env, { USST_BLOG_URL: origin, USST_BLOG_TOKEN: 'fake' })
 })

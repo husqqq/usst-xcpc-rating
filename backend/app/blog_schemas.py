@@ -93,11 +93,21 @@ class ApiTokenItem(BaseModel):
     last_used_at: datetime | None
     revoked_at: datetime | None
     status: Literal["active", "expired", "revoked", "invalidated"]
+    can_reveal: bool = False
 
 
 class ApiTokenCreated(BaseModel):
     token: str
     item: ApiTokenItem
+
+
+class ApiTokenRevealInput(Input):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ApiTokenRevealed(BaseModel):
+    id: int
+    token: str
 
 
 class ApiTokenList(BaseModel):

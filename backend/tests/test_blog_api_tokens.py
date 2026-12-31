@@ -251,25 +251,72 @@ def test_lifecycle_and_active_limit(client, actors):
     request(client, first, "GET", ROOT + "/me")
     post(client, first)
     listing = request(client, me, "GET", TOKENS)
-    assert raw not in listing.text and "token_hash" not in listing.text
+    assert raw not in listing.text and "token_hash" not in listing.text and "token_encrypted" not in listing.text
+    assert listing.json()["items"][0]["can_reveal"] is True
     assert request(client, other, "GET", TOKENS).json()["items"] == []
     request(client, other, "DELETE", f"{TOKENS}/{first_id}", 404)
     with SessionLocal() as db:
         db.get(BlogApiToken, first_id).expires_at = utcnow() - timedelta(seconds=1)
         db.commit()
     assert_invalid(client, first, slug)
-    assert client.get(TOKENS, headers=me).json()["items"][0]["status"] == "expired"
+    # Expired tokens are automatically purged on list refresh and never linger.
+    assert client.get(TOKENS, headers=me).json()["items"] == []
+    with SessionLocal() as db:
+        assert db.get(BlogApiToken, first_id) is None
     tokens = [issue(client, me) for _ in range(10)]
     request(client, me, "POST", TOKENS, 409, json={"name": "eleventh"})
     request(client, me, "DELETE", f"{TOKENS}/{tokens[0][1]}")
     assert_invalid(client, tokens[0][0], slug)
+    with SessionLocal() as db:
+        assert db.get(BlogApiToken, tokens[0][1]) is None
     replacement, _ = issue(client, me)
     foreign, _ = issue(client, other)
     request(client, me, "POST", TOKENS + "/revoke-all")
     for token in (tokens[1][0], replacement):
         assert_invalid(client, token, slug)
     request(client, foreign, "GET", ROOT + "/me")
-    assert all(item["status"] == "revoked" for item in client.get(TOKENS, headers=me).json()["items"])
+    assert client.get(TOKENS, headers=me).json()["items"] == []
+
+
+def test_reveal_api_token_with_password(client, actors):
+    me, other, admin = actors
+    token_hdr, token_id = issue(client, me)
+    admin_pat, _ = issue(client, admin)
+    raw = token_hdr["Authorization"].split()[1]
+
+    # PAT cannot call reveal even for itself or as admin.
+    request(client, token_hdr, "POST", f"{TOKENS}/{token_id}/reveal", 403, json={"password": "pass123"})
+    request(client, admin_pat, "POST", f"{TOKENS}/{token_id}/reveal", 403, json={"password": "pass123"})
+    # Wrong password rejected.
+    request(client, me, "POST", f"{TOKENS}/{token_id}/reveal", 401, json={"password": "wrong"})
+    # Other user cannot view someone else's token.
+    request(client, other, "POST", f"{TOKENS}/{token_id}/reveal", 404, json={"password": "pass123"})
+    # Valid password reveals exact original token with no-store header.
+    revealed = request(client, me, "POST", f"{TOKENS}/{token_id}/reveal", 200, json={"password": "pass123"})
+    assert revealed.headers["cache-control"] == "no-store"
+    assert revealed.json() == {"id": token_id, "token": raw}
+
+    # Tampered ciphertext fails MAC/integrity check.
+    with SessionLocal() as db:
+        row = db.get(BlogApiToken, token_id)
+        row.token_encrypted = row.token_encrypted[:-4] + "AAAA"
+        db.commit()
+    request(client, me, "POST", f"{TOKENS}/{token_id}/reveal", 409, json={"password": "pass123"})
+
+    # Legacy token without encrypted payload shows can_reveal=False and returns 409 on reveal.
+    with SessionLocal() as db:
+        db.get(BlogApiToken, token_id).token_encrypted = None
+        db.commit()
+    assert request(client, me, "GET", TOKENS).json()["items"][0]["can_reveal"] is False
+    request(client, me, "POST", f"{TOKENS}/{token_id}/reveal", 409, json={"password": "pass123"})
+
+    # Expired token is automatically purged on reveal attempt.
+    with SessionLocal() as db:
+        db.get(BlogApiToken, token_id).expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+    request(client, me, "POST", f"{TOKENS}/{token_id}/reveal", 404, json={"password": "pass123"})
+    with SessionLocal() as db:
+        assert db.get(BlogApiToken, token_id) is None
 
 
 @pytest.mark.parametrize("reset", [False, True])
@@ -291,7 +338,8 @@ def test_password_version_invalidates_without_using_slots(client, actors, reset)
         response = request(client, me, "POST", url, json=body)
     assert_invalid(client, old, slug)
     fresh = bearer(response.json()["access_token"])
-    assert request(client, fresh, "GET", TOKENS).json()["items"][0]["status"] == "invalidated"
+    # Password-invalidated tokens are purged automatically on refresh.
+    assert request(client, fresh, "GET", TOKENS).json()["items"] == []
     for _ in range(10):
         new, _ = issue(client, fresh)
     request(client, new, "GET", ROOT + "/me")
@@ -434,6 +482,8 @@ def test_0022_migration_roundtrip(client, actors, migrated_pg):
         with engine.connect() as conn:
             inspector = inspect(conn)
             assert inspector.has_table("blog_api_tokens")
+            token_cols = {col["name"]: col for col in inspector.get_columns("blog_api_tokens")}
+            assert "token_encrypted" in token_cols and token_cols["token_encrypted"]["nullable"]
             columns = {col["name"]: col for col in inspector.get_columns("blog_images")}
             assert not columns["sha256"]["nullable"]
             indexes = {idx["name"]: idx for idx in inspector.get_indexes("blog_images")}

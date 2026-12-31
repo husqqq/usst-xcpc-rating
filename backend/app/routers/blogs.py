@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, UploadFile
-from sqlalchemy import Date, Text, and_, case, cast, func, or_, select, text, update
+from sqlalchemy import Date, Text, and_, case, cast, delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB, array, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
@@ -24,7 +24,10 @@ from app.models import (
     BlogNotification, BlogPost, BlogPostBookmark, BlogPostLike, BlogProfile, BlogSiteSettings,
     User, utcnow,
 )
-from app.security import BLOG_PAT_SCOPES, generate_pat, hash_pat, verify_password
+from app.security import (
+    BLOG_PAT_SCOPES, decrypt_pat_for_reveal, encrypt_pat_for_reveal,
+    generate_pat, hash_pat, verify_password, verify_pat_hash,
+)
 
 IMAGE_QUOTA_BYTES = 100 * 1024 * 1024
 _FORWARDED_PREFIX_RE = re.compile(r"^/[a-zA-Z0-9_/-]*$")
@@ -87,7 +90,7 @@ Page = Annotated[int, Query(ge=1, le=2**31 - 1)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
 
 
-def _token_item(row: BlogApiToken, user: User, now: datetime) -> schema.ApiTokenItem:
+def _token_item(row: BlogApiToken, user: User, now: datetime, *, can_reveal: bool) -> schema.ApiTokenItem:
     if row.revoked_at is not None:
         status = "revoked"
     elif row.token_version != user.token_version:
@@ -99,18 +102,43 @@ def _token_item(row: BlogApiToken, user: User, now: datetime) -> schema.ApiToken
     return schema.ApiTokenItem(
         id=row.id, name=row.name, token_prefix=row.token_prefix, scopes=row.scopes_json,
         created_at=row.created_at, expires_at=row.expires_at, revoked_at=row.revoked_at,
-        last_used_at=row.last_used_at, status=status,
+        last_used_at=row.last_used_at, status=status, can_reveal=can_reveal,
     )
+
+
+def _purge_inactive_api_tokens(db: Session, user_id: int, token_version: int, now: datetime) -> int:
+    result = db.execute(
+        delete(BlogApiToken).where(
+            BlogApiToken.user_id == user_id,
+            or_(
+                BlogApiToken.revoked_at.is_not(None),
+                BlogApiToken.token_version != token_version,
+                and_(BlogApiToken.expires_at.is_not(None), BlogApiToken.expires_at <= now),
+            ),
+        )
+    )
+    return int(result.rowcount or 0)
 
 
 @router.get("/api-tokens")
 def list_api_tokens(db: WebDB, user: Member) -> schema.ApiTokenList:
-    rows = db.scalars(
-        select(BlogApiToken).options(defer(BlogApiToken.token_hash))
-        .where(BlogApiToken.user_id == user.id).order_by(BlogApiToken.id.desc())
-    )
     now = utcnow()
-    return schema.ApiTokenList(items=[_token_item(row, user, now) for row in rows])
+    if _purge_inactive_api_tokens(db, user.id, user.token_version, now):
+        db.commit()
+    rows = db.execute(
+        select(BlogApiToken, BlogApiToken.token_encrypted.is_not(None))
+        .options(defer(BlogApiToken.token_hash), defer(BlogApiToken.token_encrypted))
+        .where(
+            BlogApiToken.user_id == user.id,
+            BlogApiToken.revoked_at.is_(None),
+            BlogApiToken.token_version == user.token_version,
+            or_(BlogApiToken.expires_at.is_(None), BlogApiToken.expires_at > now),
+        )
+        .order_by(BlogApiToken.id.desc())
+    ).all()
+    return schema.ApiTokenList(
+        items=[_token_item(row, user, now, can_reveal=bool(has_secret)) for row, has_secret in rows]
+    )
 
 
 @router.post("/api-tokens", status_code=201)
@@ -120,6 +148,7 @@ def create_api_token(payload: schema.ApiTokenCreate, response: Response, db: Web
     if version != user.token_version:
         raise HTTPException(401, "Invalid or expired token")
     now = utcnow()
+    _purge_inactive_api_tokens(db, user.id, version, now)
     active = db.scalar(select(func.count()).select_from(BlogApiToken).where(
         BlogApiToken.user_id == user.id, BlogApiToken.revoked_at.is_(None),
         BlogApiToken.token_version == version,
@@ -130,12 +159,49 @@ def create_api_token(payload: schema.ApiTokenCreate, response: Response, db: Web
     raw = generate_pat()
     row = BlogApiToken(
         user_id=user.id, name=payload.name, token_prefix=raw[:20], token_hash=hash_pat(raw),
+        token_encrypted=encrypt_pat_for_reveal(raw, user.id),
         token_version=version, scopes_json=payload.scopes, expires_at=payload.expires_at, created_at=now,
     )
     db.add(row)
     db.commit()
     response.headers["Cache-Control"] = "no-store"
-    return schema.ApiTokenCreated(token=raw, item=_token_item(row, user, now))
+    return schema.ApiTokenCreated(token=raw, item=_token_item(row, user, now, can_reveal=True))
+
+
+@router.post("/api-tokens/{token_id}/reveal")
+def reveal_api_token(
+    token_id: int,
+    payload: schema.ApiTokenRevealInput,
+    response: Response,
+    db: WebDB,
+    user: Member,
+) -> schema.ApiTokenRevealed:
+    fresh_user = db.scalar(select(User).where(User.id == user.id))
+    if fresh_user is None or fresh_user.token_version != user.token_version:
+        raise HTTPException(401, "Invalid or expired token")
+    if not verify_password(payload.password, fresh_user.password_hash):
+        raise HTTPException(401, "登录密码错误，无法查看密钥")
+    row = db.scalar(select(BlogApiToken).where(
+        BlogApiToken.id == token_id, BlogApiToken.user_id == user.id
+    ))
+    if row is None:
+        raise HTTPException(404, "密钥不存在或已失效")
+    now = utcnow()
+    if (
+        row.revoked_at is not None
+        or row.token_version != fresh_user.token_version
+        or (row.expires_at is not None and row.expires_at <= now)
+    ):
+        db.delete(row)
+        db.commit()
+        raise HTTPException(404, "该密钥已失效并已自动删除")
+    if not row.token_encrypted:
+        raise HTTPException(409, "该旧密钥创建时未加密保存，请删除后重新创建")
+    plaintext = decrypt_pat_for_reveal(row.token_encrypted, user.id)
+    if not plaintext or not verify_pat_hash(plaintext, row.token_hash):
+        raise HTTPException(409, "密钥解密校验失败，请删除后重新创建")
+    response.headers["Cache-Control"] = "no-store"
+    return schema.ApiTokenRevealed(id=row.id, token=plaintext)
 
 
 @router.delete("/api-tokens/{token_id}")
@@ -145,19 +211,17 @@ def revoke_api_token(token_id: int, db: WebDB, user: Member):
     ).with_for_update())
     if row is None:
         raise HTTPException(404)
-    if row.revoked_at is None:
-        row.revoked_at = utcnow()
+    db.delete(row)
     db.commit()
-    return {"revoked": True, "id": token_id}
+    return {"revoked": True, "deleted": True, "id": token_id}
 
 
 @router.post("/api-tokens/revoke-all")
 def revoke_all_api_tokens(db: WebDB, user: Member):
-    result = db.execute(update(BlogApiToken).where(
-        BlogApiToken.user_id == user.id, BlogApiToken.revoked_at.is_(None)
-    ).values(revoked_at=utcnow()))
+    result = db.execute(delete(BlogApiToken).where(BlogApiToken.user_id == user.id))
     db.commit()
-    return {"revoked": result.rowcount}
+    count = int(result.rowcount or 0)
+    return {"revoked": count, "deleted": count}
 
 
 @router.get("/me")
